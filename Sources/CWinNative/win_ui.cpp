@@ -21,6 +21,7 @@
 #include <shellapi.h>
 
 #include <atomic>
+#include <new>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,7 @@
 namespace {
 
 constexpr UINT WM_APP_DRAIN = WM_APP + 1;
+constexpr UINT WM_APP_INPUT_THROUGH = WM_APP + 18;
 constexpr UINT_PTR IDT_PILL_ANIM = 1;
 constexpr UINT_PTR IDT_HIGHLIGHT_PULSE = 2;
 constexpr UINT_PTR IDT_POINTER_PULSE = 3;
@@ -131,8 +133,10 @@ const Gdiplus::Color kInfoBadgeBorder = Gdiplus::Color(72, 59, 130, 246);
 
 struct UiEngine {
     // Threading
-    HANDLE thread = nullptr;
-    DWORD threadId = 0;
+    std::atomic<unsigned> owners{1}; // caller; one more is handed to the native thread on launch
+    std::atomic<DWORD> threadId{0};
+    versailles_win_ui_release_context releaseContext = nullptr;
+    UINT_PTR dispatchCookie = 0;
     HANDLE readyEvent = nullptr;
     std::atomic<bool> stopRequested{false};
     bool enableShell = false;
@@ -298,7 +302,24 @@ struct UiEngine {
     ULONG_PTR gdiplusToken = 0;
 };
 
-UiEngine* g_engine = nullptr;
+// Window procedures run on their own UI thread; never publish an engine pointer to input threads.
+thread_local UiEngine* g_engine = nullptr;
+std::mutex g_inputHostLock;
+struct InputHostAddress { HWND window = nullptr; DWORD thread = 0; UINT_PTR cookie = 0; };
+InputHostAddress g_inputHost;
+std::atomic<UINT_PTR> g_nextCookie{1};
+
+void releaseEngine(UiEngine* e) {
+    if (e->owners.fetch_sub(1) != 1) return;
+    if (e->readyEvent) CloseHandle(e->readyEvent);
+    if (e->releaseContext) e->releaseContext(e->callbackContext);
+    delete e;
+}
+void requestStop(UiEngine* e) {
+    if (e->stopRequested.exchange(true)) return;
+    const DWORD id = e->threadId.load();
+    if (id) PostThreadMessageW(id, WM_QUIT, 0, 0);
+}
 
 void readVisualPreferences(UiEngine* e) {
     BOOL animate = FALSE, composition = FALSE;
@@ -372,7 +393,7 @@ std::wstring wideFromUtf8(const std::string& text) {
 }
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
-    if (engine && engine->callback) {
+    if (engine && !engine->stopRequested.load() && engine->callback) {
         engine->callback(actionId, payload ? payload : "", engine->callbackContext);
     }
 }
@@ -3626,6 +3647,13 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         }
         break;
+    case WM_APP_INPUT_THROUGH:
+        if (e && e->dispatchCookie == static_cast<UINT_PTR>(wParam) && !e->stopRequested.load()
+            && e->pillHwnd && e->pillState != 4) {
+            setInputThrough(e, true);
+            SetTimer(e->pillHwnd, IDT_INPUT_BACK, 400, nullptr);
+        }
+        return 0;
     case WM_APP_DRAIN: {
         if (!e) break;
         std::vector<std::function<void()>> commands;
@@ -3700,6 +3728,7 @@ void registerOverlayClasses() {
 DWORD WINAPI uiThreadProc(LPVOID param) {
     UiEngine* e = static_cast<UiEngine*>(param);
     g_engine = e;
+    e->threadId.store(GetCurrentThreadId());
     readVisualPreferences(e);
 
     GdiplusStartupInput gdiplusInput{};
@@ -3782,6 +3811,12 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         createSettingsWindow(e);
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_inputHostLock);
+        if (!e->stopRequested.load() && e->hostHwnd) {
+            g_inputHost = {e->hostHwnd, e->threadId.load(), e->dispatchCookie};
+        }
+    }
     SetEvent(e->readyEvent);
 
     MSG msg{};
@@ -3790,6 +3825,12 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
             && IsDialogMessageW(e->settingsHwnd, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+
+    e->stopRequested.store(true);
+    {
+        std::lock_guard<std::mutex> lock(g_inputHostLock);
+        if (g_inputHost.cookie == e->dispatchCookie) g_inputHost = {};
     }
 
     // Cleanup (timers die with their windows).
@@ -3812,13 +3853,13 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     if (e->invocationMonoFont) { DeleteObject(e->invocationMonoFont); e->invocationMonoFont = nullptr; }
     if (e->hostHwnd) {
         DestroyWindow(e->hostHwnd);
-        e->hostHwnd = nullptr;
     }
     if (e->gdiplusToken) {
         GdiplusShutdown(e->gdiplusToken);
         e->gdiplusToken = 0;
     }
     g_engine = nullptr;
+    releaseEngine(e);
     return 0;
 }
 
@@ -3826,35 +3867,41 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
 extern "C" {
 
-void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback, void* context) {
-    UiEngine* e = new UiEngine();
+void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback,
+                             void* context, versailles_win_ui_release_context release_context) {
+    UiEngine* e = new (std::nothrow) UiEngine();
+    if (!e) {
+        if (release_context) release_context(context);
+        return nullptr;
+    }
     e->enableShell = enable_shell != 0;
     e->callback = callback;
     e->callbackContext = context;
+    e->releaseContext = release_context;
+    e->dispatchCookie = g_nextCookie.fetch_add(1);
     e->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    e->thread = CreateThread(nullptr, 0, uiThreadProc, e, 0, &e->threadId);
-    if (!e->thread) {
-        delete e;
+    if (!e->readyEvent) { releaseEngine(e); return nullptr; }
+    e->owners.fetch_add(1);
+    HANDLE thread = CreateThread(nullptr, 0, uiThreadProc, e, 0, nullptr);
+    if (!thread) {
+        releaseEngine(e); // thread ownership never handed off
+        releaseEngine(e);
         return nullptr;
     }
-    WaitForSingleObject(e->readyEvent, 8000);
-    CloseHandle(e->readyEvent);
-    e->readyEvent = nullptr;
+    CloseHandle(thread); // no join under a Swift or Win32 callback
+    if (WaitForSingleObject(e->readyEvent, 8000) != WAIT_OBJECT_0 || !e->hostHwnd || e->stopRequested.load()) {
+        requestStop(e);
+        releaseEngine(e); // a slow startup keeps its own reference, event and callback context
+        return nullptr;
+    }
     return e;
 }
 
 void versailles_win_ui_stop(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    e->stopRequested.store(true);
-    if (e->hostHwnd) {
-        PostThreadMessageW(e->threadId, WM_QUIT, 0, 0);
-    }
-    if (e->thread) {
-        WaitForSingleObject(e->thread, 5000);
-        CloseHandle(e->thread);
-    }
-    delete e;
+    requestStop(e);
+    releaseEngine(e); // destruction is possible only when the UI thread has also returned from callbacks
 }
 
 void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
@@ -3991,6 +4038,8 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         e->readUntil = 0;
         e->pillAnimPhase = 0;
         e->confirmMonitor = activeMonitor();
+        setInputThrough(e, false);
+        if (e->pillHwnd) KillTimer(e->pillHwnd, IDT_INPUT_BACK);
         e->confirmId = id;
         SetWindowTextW(e->pillHwnd,L"Confirma\u00e7\u00e3o necess\u00e1ria");
         NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,e->pillHwnd,OBJID_WINDOW,CHILDID_SELF);
@@ -4027,11 +4076,18 @@ void versailles_win_ui_overlay_hide(void* handle) {
 }
 
 void versailles_win_ui_let_input_through(void) {
-    UiEngine* e = g_engine;
-    if (!e || !e->pillHwnd) return;
-    setInputThrough(e, true);
-    // ponytail: a person's click on "Parar" in these 400 ms also goes through; Esc twice still stops.
-    postCommand(e, [e] { SetTimer(e->pillHwnd, IDT_INPUT_BACK, 400, nullptr); });
+    InputHostAddress address;
+    {
+        std::lock_guard<std::mutex> lock(g_inputHostLock);
+        address = g_inputHost;
+    }
+    if (!address.window) return;
+    DWORD pid = 0;
+    if (GetWindowThreadProcessId(address.window, &pid) != address.thread || pid != GetCurrentProcessId()) return;
+    // No address/pointer or engine borrow crosses threads. A recycled HWND cannot pass the cookie check.
+    DWORD_PTR ignored = 0;
+    SendMessageTimeoutW(address.window, WM_APP_INPUT_THROUGH, address.cookie, 0,
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, &ignored);
 }
 
 int versailles_win_ui_is_own_point(void* handle, double x, double y) {

@@ -30,6 +30,50 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationCancelled
 }
 
+/// A strong borrow spans the entire native call, without holding the admission lock.
+final class WindowsNativeLeaseSlot<Resource: AnyObject>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resource: Resource?
+    private var closed = false
+
+    func install(_ value: Resource) {
+        lock.withLock {
+            guard !closed, resource == nil else { return }
+            resource = value
+        }
+    }
+
+    var isOpen: Bool { lock.withLock { resource != nil } }
+
+    func borrow<Result>(_ body: (Resource) -> Result) -> Result? {
+        guard let value = lock.withLock({ resource }) else { return nil }
+        return withExtendedLifetime(value) { body(value) }
+    }
+
+    func close() {
+        let retired: Resource? = lock.withLock {
+            closed = true
+            let previous = resource
+            resource = nil
+            return previous
+        }
+        // Never run the resource destructor under the admission lock (callbacks may re-enter).
+        withExtendedLifetime(retired) {}
+    }
+}
+
+private final class WindowsNativeUILease {
+    let handle: UnsafeMutableRawPointer
+    init(_ handle: UnsafeMutableRawPointer) { self.handle = handle }
+    deinit { versailles_win_ui_stop(handle) }
+}
+
+// The C engine owns this weak receiver until both its host and its UI thread have finished.
+private final class WindowsUIReceiver {
+    weak var owner: WindowsUIHost?
+    init(_ owner: WindowsUIHost) { self.owner = owner }
+}
+
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
 ///
 /// Every `versailles_win_ui_*` entry point is safe to call from any thread:
@@ -38,26 +82,24 @@ public enum WindowsUIAction: Sendable, Equatable {
 /// `onAction` handlers must hop to a `Task` before touching actors.
 public final class WindowsUIHost: @unchecked Sendable {
     private let lock = NSLock()
-    private var handle: UnsafeMutableRawPointer?
-    private var opaqueContext: UnsafeMutableRawPointer?
+    private let native = WindowsNativeLeaseSlot<WindowsNativeUILease>()
+    private var handler: (@Sendable (WindowsUIAction) -> Void)?
     /// Invoked on the native UI thread for every shell action.
-    public var onAction: (@Sendable (WindowsUIAction) -> Void)?
+    public var onAction: (@Sendable (WindowsUIAction) -> Void)? {
+        get { lock.withLock { handler } }
+        set { lock.withLock { handler = newValue } }
+    }
 
-    /// - Parameter enableShell: tray icon, global hotkey, invocation bar and
-    ///   settings window. The overlay pill, highlight and pointer guide exist
-    ///   either way.
     public init(enableShell: Bool = false) {
-        let retained = Unmanaged.passRetained(self)
-        let started = versailles_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, retained.toOpaque())
-        lock.withLock {
-            if let started {
-                handle = started
-                opaqueContext = retained.toOpaque()
-            }
+        let context = Unmanaged.passRetained(WindowsUIReceiver(self)).toOpaque()
+        // The native side assumes responsibility for the receiver even if startup fails.
+        if let started = versailles_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, context, Self.releaseContext) {
+            native.install(WindowsNativeUILease(started))
         }
-        if started == nil {
-            retained.release()
-        }
+    }
+
+    private static let releaseContext: versailles_win_ui_release_context = { context in
+        if let context { Unmanaged<WindowsUIReceiver>.fromOpaque(context).release() }
     }
 
     deinit {
@@ -66,8 +108,8 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     private static let actionCallback: versailles_win_ui_action_callback = { actionID, payload, context in
         guard let context else { return }
-        let host = Unmanaged<WindowsUIHost>.fromOpaque(context).takeUnretainedValue()
-        host.dispatch(actionID: Int(actionID), payload: payload)
+        let host = Unmanaged<WindowsUIReceiver>.fromOpaque(context).takeUnretainedValue().owner
+        host?.dispatch(actionID: Int(actionID), payload: payload)
     }
 
     private func dispatch(actionID: Int, payload: UnsafePointer<CChar>?) {
@@ -88,39 +130,23 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 12: action = .invocationCancelled
         default: return
         }
-        lock.lock()
-        let handler = onAction
-        lock.unlock()
-        handler?(action)
+        guard native.isOpen else { return }
+        let current = onAction
+        current?(action)
     }
 
-    /// False once `stop()` ran or when the native thread failed to start.
-    public var isRunning: Bool {
-        lock.withLock { handle != nil }
-    }
+    /// False as soon as shutdown closes admission, even if a command is still returning.
+    public var isRunning: Bool { native.isOpen }
 
-    /// Stops the native UI thread and releases the retained context. Idempotent.
+    /// Reject new calls immediately. Outstanding calls and the UI thread retire independently.
+    /// No lock or join is held across a user callback.
     public func stop() {
-        let (handle, context) = lock.withLock { () -> (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) in
-            let pair = (self.handle, self.opaqueContext)
-            self.handle = nil
-            self.opaqueContext = nil
-            return pair
-        }
-        if let handle {
-            versailles_win_ui_stop(handle)
-        }
-        if let context {
-            Unmanaged<WindowsUIHost>.fromOpaque(context).release()
-        }
+        native.close()
+        onAction = nil
     }
 
     private func withHandle(_ body: (UnsafeMutableRawPointer) -> Void) {
-        lock.lock()
-        let handle = self.handle
-        lock.unlock()
-        guard let handle else { return }
-        body(handle)
+        _ = native.borrow { body($0.handle) }
     }
 
     // MARK: - Overlay
@@ -178,11 +204,7 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// True when `(x, y)` lands on one of our overlay windows (pill, card,
     /// invocation bar). Clicks there must not count as user activity.
     public func isOwnPoint(x: Double, y: Double) -> Bool {
-        lock.lock()
-        let handle = self.handle
-        lock.unlock()
-        guard let handle else { return false }
-        return versailles_win_ui_is_own_point(handle, x, y) != 0
+        native.borrow { versailles_win_ui_is_own_point($0.handle, x, y) != 0 } ?? false
     }
 
     // MARK: - Invocation bar & settings
@@ -214,11 +236,7 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// `modifiers`/`vk` are Win32 `MOD_*`/`VK_*` values.
     @discardableResult
     public func setHotkey(modifiers: UInt32, vk: UInt32) -> Bool {
-        lock.lock()
-        let handle = self.handle
-        lock.unlock()
-        guard let handle else { return false }
-        return versailles_win_ui_set_hotkey(handle, modifiers, vk) != 0
+        native.borrow { versailles_win_ui_set_hotkey($0.handle, modifiers, vk) != 0 } ?? false
     }
 }
 

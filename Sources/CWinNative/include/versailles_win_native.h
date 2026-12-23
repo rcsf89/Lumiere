@@ -134,7 +134,11 @@ typedef void (*versailles_win_ui_action_callback)(
     void* context
 );
 
-void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback, void* context);
+// Releases the callback context exactly once, including on startup failure. Stop withdraws
+// ownership without joining its own UI callback; the thread retains the engine until it exits.
+typedef void (*versailles_win_ui_release_context)(void* context);
+void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback,
+                             void* context, versailles_win_ui_release_context release_context);
 void versailles_win_ui_stop(void* handle);
 
 // state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error, 8=confirmed completion (never inferred from idle)
