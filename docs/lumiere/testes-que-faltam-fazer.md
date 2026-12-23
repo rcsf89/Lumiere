@@ -27,3 +27,12 @@
 - [ ] Validação de caminho de preparação, junções e colisões, DLL desconhecida/ausente, verificação do cabeçalho, inventário SHA-256 e ausência de downloads inesperados.
 - [ ] Instalar/desinstalar num Windows 11 x64 limpo sem toolchain e sem administrador; arranque automático desligado; testar atualização e manter credenciais isoladas. Confirmar assinatura Authenticode antes de qualquer distribuição.
 - [ ] Sessão de QA prolongada, falhas de rede e de dispositivos, recuperação, uso de CPU/memória, estabilidade e testes do Windows compatível. ARM64 e Windows 10 são específicos e não estão confirmados.
+
+## Revisão adicional da cápsula (23/12)
+
+- [ ] Preparar e verificar isolamento e ponto de recuperação, de acordo com [Hyper-V](qa-hyperv-provisionamento.md) ou, em alternativa, [VMware](qa-vmware-provisionamento.md). Não criar a VM nem executar o projeto sem autorizações específicas.
+- [ ] Verificar visualmente a [cápsula](interface-ilha-dinamica.md), transparência em fundos claros e escuros, redução de movimento, alto contraste e escalas 100/150/200%. Escuta deve animar só as ondas, e apenas quando microfone está aberto; confirmar em silêncio e voz, local indisponível e entrada por escrito.
+- [ ] Testar confirmações com temporizadores em atraso, falha de compositor, perda de monitor e tentativa de aprovação por input injetado. A fonte reportada pelo Windows não é garantia universal de presença humana; teclado físico e Narrador requerem ensaio. **Gate antes de ações reais:** o helper C de passagem de input ainda devolve void; não presumir que todos os despachos recusam a passagem enquanto o cartão está activo.
+- [ ] Testar ciclos de fim de sessão, pedido novo durante interrupção antiga, UI/voz simultâneas e paragem durante arrasto. Não confundir recusa ou perda de foco com sucesso; não repetir comando se perdeu âmbito. Só ensaiar sobre contas, janelas e dados fictícios.
+- [ ] Confirmar que a árvore e a imagem vêm da mesma janela, com máscaras completas e geração válida antes do envio; simular mudança de foco e reinício. CLI clássico sem janela explícita não oferece a mesma garantia de âmbito; não usar com dados pessoais.
+- [ ] Instalar apenas motor de reconhecimento local revisto e aprovado; antes disso testar que modo local fica em escrita, sem abrir microfone. Validar PT-PT real e mensagens de segurança, sem fallback BR ou cloud. Os testes escritos desta revisão não foram executados.
