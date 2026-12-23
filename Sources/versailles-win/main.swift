@@ -77,7 +77,7 @@ func printUsage() {
     Run options:
       --model MODEL                 explicit vision model (no environment fallback)
       --base-url URL                explicit HTTPS service, or HTTP on loopback only
-      --api-key-env NAME            use only this named key; optional for a local model
+      --api-key-env NAME            use only this named key for remote HTTPS; forbidden for a local model
       --steps N                     max steps (default 10)
       --display N                   only for screenshot; run refuses it until accessibility is monitor-scoped
       --app-pid N                   pin one unambiguous foreground window of that process (otherwise one foreground window per step)
@@ -404,9 +404,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             keyVariable: flagValue("--api-key-env", in: flags),
             readKey: { ProcessInfo.processInfo.environment[$0] }
         )
-        generator = OpenAICompatibleGenerator(configuration: .init(
-            baseURL: selection.endpoint, model: selection.model, apiKey: selection.key
-        ))
+        generator = try selection.makeGenerator()
         promptRedactor = PrivacyRedactor(knownSecrets: selection.key.map { [$0] } ?? [])
     } else {
         generator = nil

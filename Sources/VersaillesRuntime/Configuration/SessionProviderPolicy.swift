@@ -34,6 +34,15 @@ public enum SessionProviderPolicy: String, Codable, Hashable, Sendable {
         return copy
     }
 
+    /// Production transport for a caller with an explicitly local endpoint, including the classic CLI.
+    /// No ordinary URLSession fallback, and requests must match the canonical numeric origin.
+    public static func strictLoopbackTransport(for origin: URL) throws -> any HTTPTransport {
+        guard let numeric = numericLoopback(origin) else {
+            throw VersaillesError.invalidInput("A local model requires a verified loopback endpoint")
+        }
+        return LoopbackModelTransport(base: URLSessionTransport.forLoopbackModels(), origin: numeric)
+    }
+
     public static func numericLoopback(_ url: URL) -> URL? {
         guard ConfigurationValidator.validateBaseURL(url, for: .openAICompatible) == nil,
               let normalized = ConfigurationValidator.normalizeBaseURL(url),
