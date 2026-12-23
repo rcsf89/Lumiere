@@ -10,12 +10,12 @@ public struct PrivacySettings: Hashable, Sendable {
 
     /// Whether the sites the person visits (the browsers' own history, read-only and local) may be used to open
     /// a site by its short name ("abre o X").
-    public static let useBrowserHistoryKey = "Versailles.privacy.useBrowserHistory"
+    public static let useBrowserHistoryKey = "Lumiere.privacy.browserHistoryExplicitOptIn.v1"
 
     // MARK: Defaults
 
-    /// Using the browsers' history starts on.
-    public static let defaultUseBrowserHistory = true
+    /// Do not inherit a setting previously enabled implicitly by an upstream build.
+    public static let defaultUseBrowserHistory = false
 
     // MARK: Values
 
@@ -31,7 +31,7 @@ public struct PrivacySettings: Hashable, Sendable {
 
     /// Reads the saved choices; anything missing or unreadable falls back to its default.
     public static func load(from defaults: UserDefaults = .standard) -> PrivacySettings {
-        // `object(forKey:)`, not `bool(forKey:)`: a missing key must read as the default (true).
+        // `object(forKey:)`, not `bool(forKey:)`: a missing key must read as the default (false).
         PrivacySettings(
             useBrowserHistory: defaults.object(forKey: useBrowserHistoryKey) as? Bool ?? defaultUseBrowserHistory
         )

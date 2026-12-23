@@ -34,7 +34,7 @@ struct BrowserHistorySitesTests {
             ("https://lista.mercadolivre.com.br/fone", 3), ("https://www.mercadolivre.com.br/", 5),
             ("https://mail.example.org/inbox", 50), ("http://intranet.local:8080/", 9),
         ])
-        let sites = BrowserHistorySites(sources: { [file] })
+        let sites = BrowserHistorySites(sources: { [file] }, isAllowed: { true })
         #expect(sites.site(named: "x") == nil, "nothing is known before the index is built")
         await sites.rebuild()
         #expect(sites.site(named: "x") == URL(string: "https://x.com"))
@@ -47,12 +47,24 @@ struct BrowserHistorySitesTests {
         #expect(sites.site(named: "zorblax") == nil)
     }
 
+    @Test func withdrawingConsentDropsTheIndexAndLocksFurtherDiscovery() async throws {
+        let file = try Self.chromium([("https://example.org/a", 3)])
+        let reads = OSAllocatedCounter()
+        let sites = BrowserHistorySites(sources: { reads.increment(); return [file] }, isAllowed: { true })
+        await sites.rebuild()
+        #expect(sites.site(named: "example") != nil)
+        sites.withdrawConsent()
+        #expect(sites.site(named: "example") == nil)
+        await sites.rebuild()
+        #expect(reads.value == 1)
+    }
+
     @Test func aFirefoxHistoryIsReadToo() async throws {
         let file = try Self.database(
             "places.sqlite", schema: "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER)",
             rows: [("https://github.com/explore", 7)], table: "moz_places"
         )
-        let sites = BrowserHistorySites(sources: { [file] })
+        let sites = BrowserHistorySites(sources: { [file] }, isAllowed: { true })
         await sites.rebuild()
         #expect(sites.site(named: "github") == URL(string: "https://github.com"))
     }
@@ -60,7 +72,7 @@ struct BrowserHistorySitesTests {
     /// The most visited host wins a name two hosts share; an address only ever seen over http opens over http.
     @Test func theMostVisitedHostWins() async throws {
         let file = try Self.chromium([("https://m.exemplo.com/a", 2), ("https://www.exemplo.com/a", 9), ("http://velho.net/", 1)])
-        let sites = BrowserHistorySites(sources: { [file] })
+        let sites = BrowserHistorySites(sources: { [file] }, isAllowed: { true })
         await sites.rebuild()
         #expect(sites.site(named: "exemplo") == URL(string: "https://www.exemplo.com"))
         #expect(sites.site(named: "velho") == URL(string: "http://velho.net"))
@@ -69,7 +81,7 @@ struct BrowserHistorySitesTests {
     @Test func aMissingOrBrokenHistoryIsSkipped() async throws {
         let broken = FileManager.default.temporaryDirectory.appending(path: "history-\(UUID().uuidString)")
         try Data("not a database".utf8).write(to: broken)
-        let sites = BrowserHistorySites(sources: { [broken, URL(fileURLWithPath: "/nonexistent/History")] })
+        let sites = BrowserHistorySites(sources: { [broken, URL(fileURLWithPath: "/nonexistent/History")] }, isAllowed: { true })
         await sites.rebuild()
         #expect(sites.site(named: "x") == nil)
     }
@@ -117,9 +129,12 @@ struct BrowserHistorySitesTests {
         let opened = OSAllocatedCounter()
         let sites = BrowserHistorySites(
             sources: { opened.increment(); return [file] },
-            isAllowed: { UserDefaults(suiteName: name).map { PrivacySettings.isUsingBrowserHistory(in: $0) } ?? true }
+            isAllowed: { UserDefaults(suiteName: name).map { PrivacySettings.isUsingBrowserHistory(in: $0) } ?? false }
         )
-        // Nothing saved: on.
+        // Nothing saved: no discovery of browser files.
+        await sites.rebuild()
+        #expect(opened.value == 0)
+        PrivacySettings(useBrowserHistory: true).save(to: defaults)
         await sites.rebuild()
         #expect(sites.site(named: "x") == URL(string: "https://x.com"))
         #expect(opened.value == 1)

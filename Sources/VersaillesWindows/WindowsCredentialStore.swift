@@ -13,7 +13,7 @@ public struct WindowsCredentialStore: SecretStore, Sendable {
     /// distinguishable from other Credential Manager entries.
     public let service: String
 
-    public init(service: String = "dev.versailles.secrets") {
+    public init(service: String = "dev.lumiere.secrets") {
         self.service = service
     }
 

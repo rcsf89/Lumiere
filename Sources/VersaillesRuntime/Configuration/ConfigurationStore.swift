@@ -1310,8 +1310,15 @@ public struct ConfigurationStore: Sendable {
     /// on macOS; `$XDG_CONFIG_HOME/versailles/providers.json` or
     /// `~/.config/versailles/providers.json` on Linux).
     public static var defaultURL: URL {
-        PortableStorageDirectory.defaultVersaillesDirectory
+        #if os(Windows)
+        // Do not discover or load a previous Versailles installation's providers.
+        return PortableStorageDirectory.defaultVersaillesDirectory.deletingLastPathComponent()
+            .appendingPathComponent("Lumiere", isDirectory: true)
             .appendingPathComponent("providers.json", isDirectory: false)
+        #else
+        return PortableStorageDirectory.defaultVersaillesDirectory
+            .appendingPathComponent("providers.json", isDirectory: false)
+        #endif
     }
 
     public let fileURL: URL

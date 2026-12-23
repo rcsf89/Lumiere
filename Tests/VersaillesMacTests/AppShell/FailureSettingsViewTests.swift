@@ -16,11 +16,11 @@ struct FailureSettingsViewTests {
         return FailureSettingsView(model: model, words: words, store: defaults)
     }
 
-    @Test func browserHistoryStartsOnAndPersistsIndependentlyOfErrorLogging() throws {
+    @Test func browserHistoryStartsOffAndPersistsIndependentlyOfErrorLogging() throws {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let view = settings(defaults)
-        #expect(view.useBrowserHistory)
+        #expect(!view.useBrowserHistory)
         view.useBrowserHistory = false
         #expect(!PrivacySettings.isUsingBrowserHistory(in: defaults))
         let reopened = settings(defaults)

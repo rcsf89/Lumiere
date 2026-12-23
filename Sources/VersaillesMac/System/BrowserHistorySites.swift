@@ -35,6 +35,7 @@ public final class BrowserHistorySites: Sendable {
         var builtAt: ContinuousClock.Instant?
         var building = false
         var waitsForSetup = false
+        var generation: UInt64 = 0
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -55,6 +56,18 @@ public final class BrowserHistorySites: Sendable {
     public func setupFinished() {
         state.withLock { $0.waitsForSetup = false }
         refreshIfStale()
+    }
+
+    /// Revoke immediately. An index being built before revocation must never be published,
+    /// even if the person switches the preference back on before that read finishes.
+    public func withdrawConsent() {
+        state.withLock { state in
+            state.generation &+= 1
+            state.waitsForSetup = true
+            state.building = false
+            state.index = BrowserHistoryIndex(entries: [])
+            state.builtAt = nil
+        }
     }
 
     /// Whether the person allows the histories to be used. When not, what was read is dropped on the spot.
@@ -79,17 +92,17 @@ public final class BrowserHistorySites: Sendable {
     /// Starts a rebuild in the background when the index is missing or older than `refreshInterval`.
     public func refreshIfStale() {
         guard allowed() else { return }
-        let start: Bool = state.withLock { state in
-            guard !state.building else { return false }
-            if let builtAt = state.builtAt, builtAt.duration(to: .now) < Self.refreshInterval { return false }
+        let generation: UInt64? = state.withLock { state in
+            guard !state.waitsForSetup, !state.building else { return nil }
+            if let builtAt = state.builtAt, builtAt.duration(to: .now) < Self.refreshInterval { return nil }
             state.building = true
-            return true
+            return state.generation
         }
-        guard start else { return }
+        guard let generation else { return }
         // The first one may have a person waiting for it.
         let isFirst = state.withLock { $0.builtAt == nil }
         Task.detached(priority: isFirst ? .userInitiated : .utility) { [self] in
-            await rebuild()
+            await rebuild(generation: generation)
         }
     }
 
@@ -108,19 +121,33 @@ public final class BrowserHistorySites: Sendable {
 
     /// Reads every history found and replaces the index. Internal for tests.
     func rebuild() async {
+        let generation = state.withLock { $0.generation }
+        await rebuild(generation: generation)
+    }
+
+    private func rebuild(generation: UInt64) async {
+        func stillAllowed() -> Bool {
+            allowed() && state.withLock { !$0.waitsForSetup && $0.generation == generation }
+        }
         var entries: [BrowserHistoryIndex.Entry] = []
-        if allowed() {
+        if stillAllowed() {
             for file in sources() {
                 // Switched off while reading: stop, and keep nothing.
-                guard isAllowed() else { break }
+                guard stillAllowed() else { break }
                 entries += BrowserHistoryReader.visits(in: file, limit: Self.rowsPerHistory)
             }
         }
         // Allowed at the end too, or what was read is thrown away.
-        let index = allowed() ? BrowserHistoryIndex(entries: entries) : BrowserHistoryIndex(entries: [])
+        let index = stillAllowed() ? BrowserHistoryIndex(entries: entries) : BrowserHistoryIndex(entries: [])
         state.withLock { state in
-            state.index = index
-            state.builtAt = index.count == 0 && !isAllowed() ? nil : .now
+            guard state.generation == generation, !state.waitsForSetup else { return }
+            if isAllowed() {
+                state.index = index
+                state.builtAt = .now
+            } else {
+                state.index = BrowserHistoryIndex(entries: [])
+                state.builtAt = nil
+            }
             state.building = false
         }
         ShortcutTrace.log("browser history: sites=\(index.count)", level: .debug, category: "router")

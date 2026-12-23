@@ -197,15 +197,44 @@ struct WindowsSessionAssemblySettingsTests {
         return String(data: data, encoding: .utf8)!
     }
 
-    @Test("empty config defaults the settings form to QuebraGalho")
-    func emptyConfigDefaultsToQuebraGalho() async throws {
+    @Test("fresh Windows installations do not inherit Versailles configuration or credential service")
+    func workspaceDoesNotReuseUpstreamAccounts() {
+        let path = ConfigurationStore.defaultURL
+        #expect(path.lastPathComponent == "providers.json")
+        #expect(path.deletingLastPathComponent().lastPathComponent == "Lumiere")
+        #expect(WindowsCredentialStore().service == "dev.lumiere.secrets")
+    }
+
+    @Test("empty config has no remote provider, endpoint, model or saved key")
+    func emptyConfigHasNoProvider() async throws {
         let (assembly, _, _, dir) = try makeAssembly()
         defer { try? FileManager.default.removeItem(at: dir) }
         let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["providerType"] as? String == "QuebraGalho")
-        #expect(state["baseURL"] as? String == "https://api.quebragalho.dev/v1")
-        #expect(state["model"] as? String == "muse-ember-1.1")
+        #expect(state["providerType"] as? String == "none")
+        #expect(state["baseURL"] as? String == "")
+        #expect(state["model"] as? String == "")
         #expect(state["hasApiKey"] as? Bool == false)
+    }
+
+    @Test("offline choice ignores stale form fields and disables all configured roles")
+    func choosingNoneDeactivatesEveryProvider() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(providerType: "QuebraGalho", baseURL: "https://example.invalid", model: "fixture"))
+        #expect(try store.load().providers.contains { $0.enabled })
+        await assembly.applySettings(json: #"{"providerType":"none","model":"old","apiKey":"unused","sttEnabled":true,"sttModel":"old"}"#)
+        #expect(try store.load().providers.allSatisfy { !$0.enabled })
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["providerType"] as? String == "none")
+        #expect(state["hasApiKey"] as? Bool == false)
+    }
+
+    @Test("an unknown selection never falls back to a cloud backend")
+    func unknownProviderCannotBeSaved() async throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(providerType: "unknown", baseURL: "https://example.invalid", model: "fixture"))
+        #expect(await !assembly.hasEnabledProviders())
     }
 
     @Test("applySettings persists the QuebraGalho preset and its key")

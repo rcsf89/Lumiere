@@ -78,7 +78,8 @@ host.onAction = { action in
 }
 
 Task {
-    await assembly.start()
+    // Reading local settings must not start observation, audio or a provider.
+    // submitText/startListening will create the session on the first explicit invocation.
     let hasProviders = await assembly.hasEnabledProviders()
     if !hasProviders {
         await showSettings(onboarding: true)

@@ -10,15 +10,16 @@ struct PrivacySettingsTests {
     }
 
     @Test func theKeyIsTheOneTheSettingsScreenUses() {
-        #expect(PrivacySettings.useBrowserHistoryKey == "Versailles.privacy.useBrowserHistory")
+        #expect(PrivacySettings.useBrowserHistoryKey == "Lumiere.privacy.browserHistoryExplicitOptIn.v1")
     }
 
-    @Test func aMissingKeyMeansOn() {
+    @Test func aMissingOrLegacyKeyDoesNotGrantConsent() {
         let (defaults, name) = scratch()
         defer { defaults.removePersistentDomain(forName: name) }
-        #expect(PrivacySettings.load(from: defaults).useBrowserHistory == true)
-        #expect(PrivacySettings.isUsingBrowserHistory(in: defaults))
-        #expect(PrivacySettings().useBrowserHistory == true)
+        #expect(PrivacySettings.load(from: defaults).useBrowserHistory == false)
+        defaults.set(true, forKey: "Versailles.privacy.useBrowserHistory")
+        #expect(!PrivacySettings.isUsingBrowserHistory(in: defaults))
+        #expect(PrivacySettings().useBrowserHistory == false)
     }
 
     @Test func theChoiceIsSavedAndReadBack() {
@@ -28,8 +29,10 @@ struct PrivacySettingsTests {
         #expect(defaults.bool(forKey: PrivacySettings.useBrowserHistoryKey) == false)
         #expect(PrivacySettings.load(from: defaults).useBrowserHistory == false)
         #expect(PrivacySettings.isUsingBrowserHistory(in: defaults) == false)
+        PrivacySettings(useBrowserHistory: true).save(to: defaults)
+        #expect(PrivacySettings.isUsingBrowserHistory(in: defaults))
         // A value of the wrong kind falls back to the default.
         defaults.set("no", forKey: PrivacySettings.useBrowserHistoryKey)
-        #expect(PrivacySettings.load(from: defaults).useBrowserHistory == true)
+        #expect(PrivacySettings.load(from: defaults).useBrowserHistory == false)
     }
 }

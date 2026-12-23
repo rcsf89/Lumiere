@@ -324,7 +324,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///     around `uiHost`.
     ///   - pointerGuide: injectable for tests; default builds it around
     ///     `uiHost`.
-    ///   - secrets: defaults to Credential Manager chained over env vars.
+    ///   - secrets: isolated Lumière credentials only; never searches inherited environment keys.
     public init(
         uiHost: WindowsUIHost? = nil,
         includeConsoleHostsAsOwn: Bool = true,
@@ -362,10 +362,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)
         catalog = InstalledAppsCatalog(initialApps: applications.installedApplications())
-        self.secrets = secrets ?? ChainedSecretStore(
-            primary: WindowsCredentialStore(),
-            fallback: EnvironmentSecretStore()
-        )
+        self.secrets = secrets ?? WindowsCredentialStore()
         var observation = ScreenObserverConfiguration()
         // As in the Mac app: the first notification is often only the start of a change.
         observation.notificationsEndWait = false
@@ -521,7 +518,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         fastPathConfig.systemFolders = WindowsApplicationController.systemFolders
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
         let sites = BrowserHistorySites.shared
-        sites.setupFinished()
+        if PrivacySettings.isUsingBrowserHistory() { sites.setupFinished() }
         let resolver = DefaultBrowserApplicationResolver(
             base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
             knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },
@@ -716,11 +713,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let speech = configuration.providers.first {
             $0.enabled && $0.type == .openAISpeech && $0.effectiveKind == .speechToText
         }
-        // The settings window speaks preset labels, not raw provider types;
-        // a fresh install (no primary yet) defaults to QuebraGalho.
-        var providerType = "QuebraGalho"
-        var baseURL = "https://api.quebragalho.dev/v1"
-        var model = "muse-ember-1.1"
+        // "none" is a real offline choice: no service, key lookup, endpoint or model.
+        var providerType = "none"
+        var baseURL = ""
+        var model = ""
         var hasApiKey = false
         var shareForDecision = false
         if let primary {
@@ -753,10 +749,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                     $0.enabled && $0.sharedKeyService == service && $0.functionGroup == .decision
                 }
             }
-        } else {
-            // Onboarding: reflect whether the QuebraGalho credential already
-            // exists (Credential Manager or VERSAILLES_QUEBRAGALO_API_KEY).
-            hasApiKey = (try? await secrets.secret(for: SecretRef(name: "provider.quebragalho.apiKey"))) != nil
         }
         var object: [String: Any] = [
             "providerType": providerType,
@@ -805,7 +797,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         // Both are read again at every use, so they apply at once.
         if object["useBrowserHistory"] != nil {
-            PrivacySettings(useBrowserHistory: Self.boolValue(object, "useBrowserHistory")).save()
+            let optIn = object["useBrowserHistory"] as? Bool == true
+            PrivacySettings(useBrowserHistory: optIn).save()
+            if optIn {
+                BrowserHistorySites.shared.setupFinished()
+            } else {
+                BrowserHistorySites.shared.withdrawConsent()
+            }
         }
         if object["lowersSound"] != nil {
             UserDefaults.standard.set(Self.boolValue(object, "lowersSound"), forKey: ListeningVolume.enabledKey)
@@ -819,6 +817,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
         // Without the person's yes to the risk nothing about the provider changes.
         let label = Self.stringValue(object, "providerType")
+        if label == "none" {
+            // Keep the user's presets/keys but deactivate *all* roles including vision and speech.
+            for index in configuration.providers.indices { configuration.providers[index].enabled = false }
+            do { try configurationStore.save(configuration) } catch {
+                await stop()
+                uiHost?.settingsSetTestResult(message: "Não foi possível guardar a opção sem fornecedor.", ok: false)
+                return
+            }
+            await stop()
+            return
+        }
+        guard Self.isSelectableProvider(label) else { return }
         if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
             uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
             return
@@ -829,9 +839,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if !apiKey.isEmpty {
                 try? await secrets.setSecret(Secret(apiKey), for: ref)
             }
-            // An empty password field keeps whatever credential already
-            // exists: saved in Credential Manager or provided by the
-            // environment (e.g. VERSAILLES_QUEBRAGALO_API_KEY).
+            // An empty field may reuse only a key previously saved for this provider in Lumière.
             let storedKey = (try? await secrets.secret(for: ref)) != nil
             let hasKey = !apiKey.isEmpty || Self.boolValue(object, "hasApiKey") || storedKey
             if let (provider, _) = buildConfiguredProvider(from: object, hasKey: hasKey) {
@@ -899,7 +907,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public func testConnection(json: String) async {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        if Self.stringValue(object, "providerType") == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
+        let label = Self.stringValue(object, "providerType")
+        guard Self.isSelectableProvider(label) else {
+            uiHost?.settingsSetTestResult(message: "Não foi escolhido um fornecedor.", ok: false)
+            return
+        }
+        if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
             uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
             return
         }
@@ -931,6 +944,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// QuebraGalho presets use the canonical preset refs (also mapped by
     /// `EnvironmentSecretStore`); other types keep the legacy
     /// `provider.<type>.apikey` naming so previously saved keys stay reachable.
+    private static func isSelectableProvider(_ label: String) -> Bool {
+        ["QuebraGalho", "QuebraGalho (Anthropic)", openCodeLabel, openCodeGoLabel, openRouterLabel,
+         claudeSubscriptionLabel, "openAICompatible", "anthropic", "gemini", "jev"].contains(label)
+    }
+
     private static func secretRefName(forProviderLabel label: String) -> String {
         switch label {
         case "QuebraGalho": return "provider.quebragalho.apiKey"
@@ -946,12 +964,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Builds the generator provider described by the settings JSON, plus the
     /// secret reference its API key lives under. Returns nil when the model
     /// field is empty. `hasKey` reports that a credential already exists (a
-    /// just-saved typed key, a stored one, or an env-provided one), keeping
+    /// just-saved typed key or one previously stored in Lumière), keeping
     /// `secretRef` attached; without it the entry stays keyless.
     private func buildConfiguredProvider(from object: [String: Any], hasKey: Bool) -> (ConfiguredProvider, SecretRef)? {
         let label = Self.stringValue(object, "providerType")
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isEmpty else { return nil }
+        guard Self.isSelectableProvider(label), !model.isEmpty else { return nil }
         let baseURLText = Self.stringValue(object, "baseURL").trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedBaseURL = baseURLText.isEmpty ? nil : URL(string: baseURLText)
         let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
