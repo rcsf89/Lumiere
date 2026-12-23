@@ -97,6 +97,26 @@ std::once_flag logConfigured;
 }
 
 extern "C" int lumiere_win_whisper_compiled(void) { return 1; }
+extern "C" int lumiere_win_whisper_resource(int kind, const uint8_t** bytes, size_t* count) {
+    if (!bytes || !count) return 2;
+    *bytes = nullptr; *count = 0;
+    const wchar_t* name = kind == 1 ? L"LUMIERE_WHISPER_APPROVAL_V1" :
+                          kind == 2 ? L"LUMIERE_WHISPER_MODEL_V1" : nullptr;
+    if (!name) return 2;
+    // Search only this already loaded EXE, not DLLs, settings or arbitrary paths.
+    HMODULE module = GetModuleHandleW(nullptr);
+    if (!module) return 1;
+    HRSRC res = FindResourceExW(module, MAKEINTRESOURCEW(10), name, MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL));
+    if (!res) return 1;
+    const size_t n = SizeofResource(module, res);
+    if (!n || (kind == 1 ? n > kMaxManifest : n != kModelBytes)) return 3;
+    HGLOBAL memory = LoadResource(module, res);
+    if (!memory) return 1;
+    const void* p = LockResource(memory);
+    if (!p) return 1;
+    *bytes = static_cast<const uint8_t*>(p); *count = n;
+    return 0;
+}
 
 extern "C" int lumiere_win_whisper_verify_manifest(const uint8_t* manifest, size_t manifest_count,
                                                      const char* model_sha256, size_t model_count) {
@@ -235,6 +255,11 @@ extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size
 // Default product: no engine, no audio handling, no external library, no file
 // access, no implicit download or fallback. Opt-in flags and pins are absent.
 extern "C" int lumiere_win_whisper_compiled(void) { return 0; }
+extern "C" int lumiere_win_whisper_resource(int, const uint8_t** bytes, size_t* count) {
+    if (bytes) *bytes = nullptr;
+    if (count) *count = 0;
+    return 1;
+}
 extern "C" int lumiere_win_whisper_verify_manifest(const uint8_t*, size_t, const char*, size_t) { return 1; }
 extern "C" int lumiere_win_whisper_open(const uint8_t*, size_t, const char*, const uint8_t*,
                                          size_t, void** out_model) {

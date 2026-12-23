@@ -169,6 +169,10 @@ public struct BargeInGate: Sendable {
     public private(set) var configuration: VoiceEndpointingConfiguration
     private var speechStartedAt: ContinuousClock.Instant?
     private var runStartedAt: ContinuousClock.Instant?
+    private var lastLevelAt: ContinuousClock.Instant?
+    // Capture sources in this pipeline deliver batches up to 400 ms. A
+    // longer scheduling/device gap is missing evidence, not continuous speech.
+    private static let maximumLevelGap: Duration = .milliseconds(500)
     private var reference: Float = 0
     private var referenceAt: ContinuousClock.Instant?
 
@@ -199,6 +203,7 @@ public struct BargeInGate: Sendable {
     public mutating func begin(at instant: ContinuousClock.Instant) {
         speechStartedAt = instant
         runStartedAt = nil
+        lastLevelAt = nil
         reference = 0
         referenceAt = nil
     }
@@ -207,6 +212,7 @@ public struct BargeInGate: Sendable {
     public mutating func end() {
         speechStartedAt = nil
         runStartedAt = nil
+        lastLevelAt = nil
         reference = 0
         referenceAt = nil
     }
@@ -215,6 +221,15 @@ public struct BargeInGate: Sendable {
     /// the gate then ends, so it fires once per utterance.
     public mutating func note(level: Float, at instant: ContinuousClock.Instant) -> Bool {
         guard let startedAt = speechStartedAt else { return false }
+        guard level.isFinite, (0...1).contains(level), instant >= startedAt else {
+            runStartedAt = nil
+            return false
+        }
+        if let previous = lastLevelAt {
+            guard instant >= previous else { runStartedAt = nil; return false }
+            if previous.duration(to: instant) > Self.maximumLevelGap { runStartedAt = nil }
+        }
+        lastLevelAt = instant
         guard startedAt.duration(to: instant) >= configuration.echoSuppressionWindow else {
             runStartedAt = nil
             feedReference(level, at: instant)
@@ -279,7 +294,8 @@ public enum ChunkRMSLevel {
                     (UInt32(bytes[index + 1]) << 8) |
                     (UInt32(bytes[index + 2]) << 16) |
                     (UInt32(bytes[index + 3]) << 24)
-                samples.append(Double(Float(bitPattern: bits)))
+                let value = Float(bitPattern: bits)
+                samples.append(value.isFinite ? Double(max(-1, min(1, value))) : 0)
                 index += 4
             }
         }

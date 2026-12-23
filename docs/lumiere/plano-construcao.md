@@ -44,3 +44,7 @@ Após aprovação e testes, inventariar dependências e hashes, garantir origem 
 - Fase E: pacote validado e assinado, sem permissões inesperadas nem segredos no repositório, e aprovação de Rui antes de instalar/distribuir.
 
 Consultar também [relatório inicial](relatorio-comparacao.md) e [documento de distribuição](../lumiere-distribuicao-windows.md).
+
+## Estado de execução — 23/12/2026, 21h45 UTC
+
+A autorização inicial permitiu compilar e ensaiar na VM dedicada. QA3 compilou e Rui confirmou uma resposta escrita pelo OpenCode Go. Os testes automáticos não chegaram a executar; a voz audível, o controlo nativo real, a privacidade do modo local e o instalador continuam sem validação. A autorização mais recente suspende os ensaios: completar primeiro o código nas fases C, D e E, sem compilar, testar, instalar ou activar CI. A rede completa da VM não é prova de isolamento. Aplicar esta instrução mais recente às referências históricas às etapas de autorização acima.

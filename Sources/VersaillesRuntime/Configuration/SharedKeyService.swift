@@ -198,6 +198,16 @@ public extension ProviderModelInfo {
 }
 
 public extension [ProviderModelInfo] {
+    /// Bind an explicit selection to the protocol declared by the current Go catalogue.
+    /// No default model, plan switch or broader vision permission is chosen here.
+    func selectingGoModel(for entry: ConfiguredProvider) -> ConfiguredProvider? {
+        guard entry.openCodePlan == .go,
+              let info = first(where: { $0.id == entry.model && $0.serves(entry) }) else { return nil }
+        var result = entry.fitted(to: info)
+        if !entry.capabilities.contains(.imageInput) { result.capabilities.remove(.imageInput) }
+        return result
+    }
+
     /// The model an entry of a shared key service starts with: the one it has, if this list offers it, or one that
     /// serves, the fast ones first by their names. Nil when nothing in the list serves.
     func suggestion(for entry: ConfiguredProvider) -> String? {

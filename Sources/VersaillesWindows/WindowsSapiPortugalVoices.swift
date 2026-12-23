@@ -11,6 +11,12 @@ public struct WindowsSapiPortugalVoice: Equatable, Sendable {
     public init(id: String, name: String) { self.id = id; self.name = name }
 }
 
+/// No eligible voice can be asserted only if both catalogues were read.
+public struct WindowsPortugalVoiceInventory: Sendable {
+    public let entries: [WindowsSapiPortugalVoice]
+    public let isComplete: Bool
+}
+
 public enum WindowsSapiPortugalVoices {
     private final class Collector {
         var entries: [WindowsSapiPortugalVoice] = []
@@ -41,17 +47,28 @@ public enum WindowsSapiPortugalVoices {
         return ordered.filter { seen.insert(Data($0.id.utf8)).inserted }
     }
 
-    public static func installed() async -> [WindowsSapiPortugalVoice] {
+    /// Each engine has a separate collector. Discard a failed engine's
+    /// partial enumeration without losing the other engine's known voices.
+    public static func inventory() async -> WindowsPortugalVoiceInventory {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let collector = Collector()
-                // Native enumeration is synchronous; callback does not outlive
-                // the collector or the COM enumeration.
-                let count = lumiere_win_sapi_portugal_voices(callback,
-                    Unmanaged.passUnretained(collector).toOpaque())
-                continuation.resume(returning: count < 0 ? [] : displayEntries(collector.entries))
+                let modern = Collector(), classic = Collector()
+                let m = lumiere_win_onecore_portugal_voices(callback,
+                    Unmanaged.passUnretained(modern).toOpaque())
+                let c = lumiere_win_sapi_portugal_voices(callback,
+                    Unmanaged.passUnretained(classic).toOpaque())
+                let known = (m < 0 ? [] : modern.entries) + (c < 0 ? [] : classic.entries)
+                continuation.resume(returning: WindowsPortugalVoiceInventory(
+                    entries: displayEntries(known),
+                    isComplete: m >= 0 && c >= 0 && known.count <= 256
+                ))
             }
         }
+    }
+
+    public static func installed() async -> [WindowsSapiPortugalVoice] {
+        let inventory = await inventory()
+        return inventory.entries
     }
 }
 

@@ -53,6 +53,9 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     public var requireVerifiedActionWindow: Bool
     /// Without a verified platform rollback provider, native history commands must not be sent.
     public var requiresVerifiedUndo: Bool
+    /// Optional UI-only notice appended to a completed written answer when its
+    /// narration fails. Never part of the model context, nor spoken a second time.
+    public var spokenAnswerFailureNotice: String?
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -78,8 +81,10 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         explanationDisplayDuration: Duration = .seconds(3),
         answerShortcut: String? = nil,
         requireVerifiedActionWindow: Bool = false,
-        requiresVerifiedUndo: Bool = false
+        requiresVerifiedUndo: Bool = false,
+        spokenAnswerFailureNotice: String? = nil
     ) {
+        self.spokenAnswerFailureNotice = spokenAnswerFailureNotice
         self.requiresVerifiedUndo = requiresVerifiedUndo
         self.answerShortcut = answerShortcut
         self.requireVerifiedActionWindow = requireVerifiedActionWindow
@@ -3710,7 +3715,7 @@ public actor SessionCoordinator {
                     await presentFailure(untoldRefusal, generation: generation)
                 } else if let shown = await showAnswer(finalAnswer, isComplete: true, generation: generation) {
                     answered = true
-                    await speakReply(shown, generation: generation)
+                    await speakReply(shown, generation: generation, preservingAnswer: true)
                 } else {
                     // Nothing in it could be shown.
                     await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
@@ -6416,15 +6421,23 @@ public actor SessionCoordinator {
         if speak { await speakReply(message, generation: generation) }
     }
 
-    private func speakReply(_ text: String, generation: UInt64) async {
+    private func speakReply(_ text: String, generation: UInt64, preservingAnswer: Bool = false) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, activeTurnGeneration == generation else { return }
         await dependencies.eventBus.publish(.assistantSpeech(trimmed))
         guard configuration.speakReplies && !configuration.silentMode else { return }
         guard !Task.isCancelled, activeTurnGeneration == generation else { return }
         speakingNow = trimmed
-        try? await dependencies.voice.speak(trimmed, voice: nil, locale: configuration.defaultLocale)
-        if speakingNow == trimmed { speakingNow = nil }
+        do {
+            try await dependencies.voice.speak(trimmed, voice: nil, locale: configuration.defaultLocale)
+        } catch {
+            if preservingAnswer, let notice = configuration.spokenAnswerFailureNotice,
+               !(error is CancellationError), !Task.isCancelled, !configuration.silentMode,
+               canContinueGeneration(generation) {
+                await dependencies.overlay.showAnswer(trimmed + "\n\n" + notice, isComplete: true)
+            }
+        }
+        if activeTurnGeneration == generation, speakingNow == trimmed { speakingNow = nil }
     }
 
     // speakTerminalReply removed (R6/L-R5-6): it had no callers. The watchdog publishes its
@@ -6584,7 +6597,31 @@ public actor SessionCoordinator {
         case .elementNotFound: appText("Não encontrei esse item na tela.", "I couldn't find that item on the screen.")
         default: detail
         }
-        let message = specificMessage ?? genericMessage
+        // Prefer a known provider refusal to a generic HTTP error. The Windows
+        // shell may be English while the chosen language is explicitly pt-PT.
+        let localised: String?
+        if configuration.defaultLocale.caseInsensitiveCompare("pt-PT") == .orderedSame {
+            if let refusal = OpenCodeRefusal(wrapped) {
+                localised = SpokenMessages.openCodeRefusal(refusal, preferredLanguages: ["pt-PT"])
+            } else {
+                localised = switch wrapped {
+                case .network: "Não foi possível estabelecer ligação ao serviço. Verifica o endereço e a ligação."
+                case .timeout: "O serviço não respondeu a tempo."
+                case .http(401, _): "O serviço não aceitou a credencial. Confirma o fornecedor nas Definições."
+                case .http(403, _): "A conta não tem acesso a este pedido. Confirma o plano e o modelo nas Definições."
+                case .http(404, _): "O serviço não encontrou o modelo ou o endereço seleccionado. Confirma ambos nas Definições."
+                case .http(429, _): "O serviço atingiu o limite de utilização. Tenta novamente mais tarde."
+                case let .http(status, _) where (500...599).contains(status): "O serviço está temporariamente indisponível."
+                case .http: "O serviço recusou o pedido. Confirma o fornecedor e o modelo nas Definições."
+                case .permissionDenied(.microphone): "Permite o acesso ao microfone ou continua por escrito."
+                case .permissionDenied(.screenRecording): "Não há autorização para captar o ecrã."
+                case .permissionDenied: "Verifica as permissões da aplicação."
+                case .elementNotFound: "Já não encontro esse elemento no ecrã."
+                default: nil
+                }
+            }
+        } else { localised = nil }
+        let message = specificMessage ?? localised ?? genericMessage
         await transition(to: .error, detail: message, expectedGeneration: expectedGeneration)
     }
 

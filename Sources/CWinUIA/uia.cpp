@@ -1040,6 +1040,30 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
             return SUCCEEDED(element->SetFocus()) ? 0 : 3;
         }
         if (name == "invoke" || name == "axpress" || name == "press" || name == "click" || name == "axconfirm" || name == "confirm") {
+            // A semantic tab press means SelectionItem.Select. Never substitute
+            // Invoke or Toggle when a TabItem's selection cannot be established.
+            if (name == "axpress" || name == "press") {
+                CONTROLTYPEID type = 0;
+                if (FAILED(element->get_CurrentControlType(&type))) return 2;
+                if (type == UIA_TabItemControlTypeId) {
+                    BOOL enabled = FALSE;
+                    BOOL offscreen = TRUE;
+                    ComPtr<IUIAutomationSelectionItemPattern> selection;
+                    if (FAILED(element->get_CurrentIsEnabled(&enabled)) || !enabled ||
+                        FAILED(element->get_CurrentIsOffscreen(&offscreen)) || offscreen ||
+                        FAILED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId,
+                            __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(selection.out()))) ||
+                        !selection) return 2;
+                    BOOL selected = FALSE;
+                    if (SUCCEEDED(selection->get_CurrentIsSelected(&selected)) && selected) return 0;
+                    // If Select returns a failure after dispatch, the tab may
+                    // already have changed. The caller must not retry or close
+                    // another tab on this uncertain result.
+                    if (FAILED(selection->Select())) return 3;
+                    selected = FALSE;
+                    return SUCCEEDED(selection->get_CurrentIsSelected(&selected)) && selected ? 0 : 3;
+                }
+            }
             ComPtr<IUIAutomationInvokePattern> invoke;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, __uuidof(IUIAutomationInvokePattern), reinterpret_cast<void**>(invoke.out()))) && invoke) {
                 return SUCCEEDED(invoke->Invoke()) ? 0 : 3;

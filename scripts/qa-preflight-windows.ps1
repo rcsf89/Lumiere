@@ -145,6 +145,10 @@ $windowsKits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
 $windowsLib = Choose-OneVersion (Join-Path $windowsKits 'Lib') 'um\x64\kernel32.lib' 'Windows SDK'
 Check-FolderPin $windowsLib $m.selectedFolders.windowsSDK 'Windows SDK'
 $windowsInclude = Join-Path (Join-Path $windowsKits 'Include') (Split-Path -Leaf $windowsLib)
+# The local speech synthesis bridge uses these components from the same
+# reviewed SDK. Full SDK provenance remains an external prerequisite.
+$null = Require-File (Join-Path $windowsInclude 'cppwinrt\winrt\Windows.Media.SpeechSynthesis.h')
+$null = Require-File (Join-Path $windowsLib 'um\x64\windowsapp.lib')
 $inno = Choose-One @(foreach ($base in @(${env:ProgramFiles(x86)},$env:ProgramFiles,(Join-Path $env:LOCALAPPDATA 'Programs'))) {
     $candidate = Join-Path $base 'Inno Setup 6'
     if ([IO.File]::Exists((Join-Path $candidate 'ISCC.exe'))) { $candidate }

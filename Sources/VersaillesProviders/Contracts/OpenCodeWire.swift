@@ -8,7 +8,13 @@ public enum OpenCodeSession {
     static let id = UUID().uuidString
 
     static func headers(for url: URL) -> [String: String] {
-        OpenCodeRefusal.isOpenCode(url) ? [header: id] : [:]
+        guard OpenCodeRefusal.isOpenCode(url) else { return [:] }
+        // Identify this client honestly; never claim to be OpenCode's own app.
+        #if os(Windows)
+        return [header: id, "User-Agent": "Lumiere-Windows"]
+        #else
+        return [header: id, "User-Agent": "Versailles"]
+        #endif
     }
 }
 
@@ -18,6 +24,7 @@ public enum OpenCodeRefusal: String, CaseIterable, Sendable {
     case noBalance = "OpenCode: no API balance"
     case goLimit = "OpenCode: Go plan limit reached"
     case modelOff = "OpenCode: model turned off in the account"
+    case goModelUnavailable = "OpenCode Go: model unavailable for this client"
 
     private static let modelOffMark = "Model access is disabled"
 
@@ -30,6 +37,13 @@ public enum OpenCodeRefusal: String, CaseIterable, Sendable {
         case 402: self = isGo ? .goLimit : .noBalance
         case 429 where isGo: self = .goLimit
         case 403 where body.contains(Self.modelOffMark): self = .modelOff
+        case 400, 403, 404, 422:
+            let text = body.lowercased()
+            let modelRefusal = ["model_not_found", "model not found", "unknown model", "model is not available",
+                                "model is not supported", "only available in opencode", "only available to opencode",
+                                "only available through opencode", "only available within opencode"]
+            guard isGo, modelRefusal.contains(where: { text.contains($0) }) else { return nil }
+            self = .goModelUnavailable
         default: return nil
         }
     }

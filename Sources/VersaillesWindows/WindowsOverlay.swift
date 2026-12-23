@@ -27,6 +27,10 @@ public enum WindowsUIAction: Sendable, Equatable {
     case settingsSaved(json: String)
     /// Settings window "Testar conexao"; payload is the serialized form JSON.
     case settingsTestConnection(json: String)
+    /// Explicit, read-only catalogue request; not a model invocation.
+    case settingsListGoModels(json: String)
+    /// The native tray sends a closed preset name, never an arbitrary key chord.
+    case changeInvocationShortcut(String)
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
     /// Explicit training menu: native request nonce plus a fixed scenario, never user text.
@@ -134,6 +138,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 13:
             guard let request = WindowsTrainingPresentation.request(text) else { return }
             action = .trainingRequested(requestID: request.id, scenario: request.scenario)
+        case 14: action = .settingsListGoModels(json: text)
+        case 15: action = .changeInvocationShortcut(text)
         default: return
         }
         guard native.isOpen else { return }
@@ -243,6 +249,10 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func settingsSetTestResult(message: String, ok: Bool) {
         withHandle { versailles_win_ui_settings_set_test_result($0, message, ok ? 1 : 0) }
+    }
+
+    public func settingsSetGoModels(requestID: String, idsJSON: String, message: String) {
+        withHandle { versailles_win_ui_settings_set_go_models($0, requestID, idsJSON, message) }
     }
 
     /// `modifiers`/`vk` are Win32 `MOD_*`/`VK_*` values.

@@ -79,17 +79,111 @@ function Find-ISCC {
     }
     throw 'Inno Setup 6 not found; no software has been downloaded.'
 }
+# Inspect a PE32+ image as data; never load it into the packaging process.
+# Reference: https://learn.microsoft.com/windows/win32/debug/pe-format
+# Only return dependency names after both the normal and delay-load tables pass.
 function Read-Imports([string]$Binary) {
-    $lines = @(& $script:Dumpbin /nologo /dependents $Binary)
-    if ($LASTEXITCODE -ne 0) { throw "Could not read imports: $Binary" }
-    foreach ($line in $lines) {
-        if ($line -match '^\s+([A-Za-z0-9][A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*)\s*$') {
-            # PE import names need not end in DLL (for instance WINSPOOL.DRV).
-            $Matches[1]
-        } elseif ($line -match '(?i)\.(?:dll|drv|ocx|exe|sys)\s*$' -and $line -notmatch '^\s*Dump of file ') {
-            throw 'Unrecognised DLL import format; refusing to ignore it.'
+    Require-PlainFile $Binary
+    $label = [IO.Path]::GetFileName($Binary)
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Binary))
+    try {
+        $length = $reader.BaseStream.Length
+        if ($length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header.' }
+        $reader.BaseStream.Position = 0x3c
+        [long]$pe = $reader.ReadUInt32()
+        if ($pe -lt 64 -or $pe + 24 -gt $length) { throw 'Invalid PE offset.' }
+        $reader.BaseStream.Position = $pe
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Expected an x64 PE image.' }
+        $count = $reader.ReadUInt16()
+        $reader.BaseStream.Position = $pe + 20
+        $optionalSize = $reader.ReadUInt16()
+        $optional = $pe + 24
+        $sectionsAt = $optional + $optionalSize
+        if ($count -lt 1 -or $count -gt 96 -or $optionalSize -lt 112 -or $sectionsAt + 40 * $count -gt $length) {
+            throw 'Invalid section or optional header size.'
         }
-    }
+        $reader.BaseStream.Position = $optional
+        if ($reader.ReadUInt16() -ne 0x20b) { throw 'Expected PE32+.' }
+        $reader.BaseStream.Position = $optional + 60
+        [long]$headerSize = $reader.ReadUInt32()
+        if ($headerSize -lt $sectionsAt + 40 * $count -or $headerSize -gt $length) { throw 'Invalid SizeOfHeaders.' }
+        $reader.BaseStream.Position = $optional + 108
+        [long]$directories = $reader.ReadUInt32()
+        if (112 + 8 * $directories -gt $optionalSize) { throw 'Data directories exceed the optional header.' }
+
+        $sections = @(for ($n = 0; $n -lt $count; $n++) {
+            $reader.BaseStream.Position = $sectionsAt + 40 * $n + 8
+            [long]$vsize = $reader.ReadUInt32()
+            [long]$va = $reader.ReadUInt32()
+            [long]$rawSize = $reader.ReadUInt32()
+            [long]$rawAt = $reader.ReadUInt32()
+            if ($rawSize -gt 0 -and ($rawAt -lt $headerSize -or $rawAt + $rawSize -gt $length)) { throw 'Invalid section data bounds.' }
+            [long]$used = [Math]::Max($vsize, $rawSize)
+            if ($used -gt 0 -and ($va -lt $headerSize -or $va + $used -gt 4294967296)) { throw 'Invalid section address.' }
+            [pscustomobject]@{ RVA=$va; Extent=$used; RawSize=$rawSize; RawAt=$rawAt }
+        })
+        # Refuse overlapping address ranges, even if a descriptor straddles the overlap.
+        [long]$nextRva = $headerSize
+        foreach ($s in ($sections | Sort-Object RVA)) {
+            if (!$s.Extent) { continue }
+            if ($s.RVA -lt $nextRva) { throw 'Ambiguous overlapping section addresses.' }
+            $nextRva = $s.RVA + $s.Extent
+        }
+        function Resolve-ImportSpan([long]$Rva, [int]$Bytes) {
+            if ($Rva -le 0 -or $Rva + $Bytes -gt 4294967296) { throw 'Invalid import address.' }
+            if ($Rva + $Bytes -le $headerSize) { return $Rva }
+            foreach ($s in $sections) {
+                $delta = $Rva - $s.RVA
+                if ($delta -ge 0 -and $delta + $Bytes -le $s.RawSize) { return ($s.RawAt + $delta) }
+            }
+            throw 'Import data is not backed by a file section.'
+        }
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($dir in @(1,13)) {
+            if ($dir -ge $directories) { continue }
+            $reader.BaseStream.Position = $optional + 112 + 8 * $dir
+            [long]$start = $reader.ReadUInt32()
+            [long]$size = $reader.ReadUInt32()
+            if ($start -eq 0 -and $size -eq 0) { continue }
+            $stride = if ($dir -eq 1) { 20 } else { 32 }
+            if ($start -eq 0 -or $size -lt $stride -or $start + $size -gt 4294967296) { throw "Invalid import directory $dir." }
+            $terminated = $false
+            for ($n = 0; $n -le 4096 -and ($n + 1) * $stride -le $size; $n++) {
+                $addr = $start + $n * $stride
+                $reader.BaseStream.Position = Resolve-ImportSpan $addr $stride
+                $fields = @(for ($idx=0; $idx -lt $stride; $idx+=4) { $reader.ReadUInt32() })
+                if (!($fields -ne 0)) { $terminated=$true; break }
+                if ($dir -eq 13 -and $fields[0] -ne 1) { throw 'Unsupported delay-load attributes (an RVA-based descriptor is required).' }
+                [long]$nameRva = if ($dir -eq 1) { $fields[3] } else { $fields[1] }
+                $name = [Text.StringBuilder]::new(64)
+                $ended = $false
+                # Limit the scan to the current file-backed span, at most 256 bytes.
+                $nameOffset = Resolve-ImportSpan $nameRva 1
+                [long]$remaining = if ($nameRva -lt $headerSize) { $headerSize - $nameRva } else {
+                    foreach ($s in $sections) {
+                        $relative = $nameRva - $s.RVA
+                        if ($relative -ge 0 -and $relative -lt $s.RawSize) { $s.RawSize - $relative; break }
+                    }
+                }
+                $reader.BaseStream.Position = $nameOffset
+                for ($i=0; $i -lt [Math]::Min([long]256, $remaining); $i++) {
+                    $b = $reader.ReadByte()
+                    if ($b -eq 0) { $ended=$true; break }
+                    if ($b -lt 33 -or $b -gt 126) { throw "Non-ASCII/path-like import in directory $dir at descriptor $n." }
+                    [void]$name.Append([char]$b)
+                }
+                if (!$ended -or $name.Length -lt 1) { throw "Missing or unterminated import name in directory $dir at descriptor $n." }
+                $null = Resolve-ImportSpan $nameRva ($name.Length + 1)
+                $leaf = $name.ToString()
+                if ($leaf -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*$' -or
+                    $leaf -match '^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.') { throw "Invalid import basename in directory $dir at descriptor $n." }
+                [void]$names.Add($leaf)
+            }
+            if (!$terminated) { throw "Unterminated or oversized import directory $dir." }
+        }
+        foreach ($name in ($names | Sort-Object)) { $name }
+    } catch { throw ("Cannot inspect x64 imports in {0}: {1}" -f $label,$_.Exception.Message) }
+    finally { $reader.Dispose() }
 }
 
 # Select explicit trusted directories before building; do not resolve DLLs from the current directory or PATH.
@@ -107,13 +201,11 @@ $stage = Ensure-PlainChild $run 'stage' -Fresh
 $out = Ensure-PlainChild $run 'out' -Fresh
 $scratch = Ensure-PlainChild $run 'swiftpm' -Fresh
 $vs = Find-VSRoot
-$toolDir = Find-SingleDirectory (Join-Path $vs 'VC\Tools\MSVC') 'bin\Hostx64\x64' 'dumpbin.exe'
-$script:Dumpbin = Join-Path $toolDir 'dumpbin.exe'
-Require-PlainFile $script:Dumpbin
 $runtime = Find-SingleDirectory (Join-Path $env:LOCALAPPDATA 'Programs\Swift\Runtimes') 'usr\bin' 'Foundation.dll'
 $crtRoot = Join-Path $vs 'VC\Redist\MSVC'
 Assert-PlainPath $crtRoot
-$crt = @(Get-ChildItem -LiteralPath $crtRoot -Directory | ForEach-Object {
+# Only versioned redistributables are candidates; omit toolset aliases such as v143.
+$crt = @(Get-ChildItem -LiteralPath $crtRoot -Directory | Where-Object { $_.Name -match '^\d+\.\d+(?:\.\d+){1,2}$' } | ForEach-Object {
     $dir = Join-Path $_.FullName 'x64'
     if ([IO.Directory]::Exists($dir)) {
         Assert-PlainPath $dir
@@ -122,7 +214,7 @@ $crt = @(Get-ChildItem -LiteralPath $crtRoot -Directory | ForEach-Object {
 })
 if ($crt.Count -ne 1) { throw 'Expected exactly one x64 VC runtime set in the clean build image.' }
 Assert-PlainPath $crt[0]
-$iscc = Find-ISCC
+
 $scriptPath = Join-Path $RepoRoot 'scripts\build-windows.cmd'
 $iss = Join-Path $RepoRoot 'scripts\installer.iss'
 Require-PlainFile $scriptPath
@@ -134,7 +226,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Build failed; no installer was prepared.' }
 Assert-ApprovedSource
 $exe = Join-Path $scratch 'x86_64-unknown-windows-msvc\release\VersaillesWinApp.exe'
 Require-PlainFile $exe
-# Read PE fields directly, independent of dumpbin's display language: x64, PE32+, Windows GUI.
+# Check the main executable also uses the Windows GUI subsystem.
 $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
 try {
     if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header.' }
@@ -201,11 +293,12 @@ function Get-ValidatedCrtVersion([string]$Path) {
 $canonicalCrtVersion = Get-ValidatedCrtVersion (Join-Path $crt[0] 'msvcp140.dll')
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $queue = [Collections.Generic.Queue[string]]::new()
-$queue.Enqueue($exe)
+$stagedExe = Join-Path $stage 'Lumiere.exe'
+$queue.Enqueue($stagedExe)
 while ($queue.Count) {
     $binary = $queue.Dequeue()
     $imports = @(Read-Imports $binary)
-    if ($binary -eq $exe -and $imports.Count -eq 0) { throw 'No executable imports recognised.' }
+    if ($binary -eq $stagedExe -and $imports.Count -eq 0) { throw 'No executable imports recognised.' }
     foreach ($dll in $imports) {
         if (-not $seen.Add($dll)) { continue }
         if ($dll -match '^(?:api|ext)-ms-win-[a-z0-9-]+-l\d+-\d+-\d+\.dll$') { continue } # OS API contract
@@ -238,9 +331,10 @@ while ($queue.Count) {
             if (@($hashes | Select-Object -Unique).Count -ne 1) { throw "Conflicting versions of $dll." }
         }
         Stage-File $selected $dll
-        $queue.Enqueue($selected)
+        $queue.Enqueue((Join-Path $stage $dll))
     }
 }
+if ($files -notcontains 'swiftCore.dll') { throw 'The Swift runtime was not staged. Refusing to package a standalone executable.' }
 $rows = @(foreach ($name in ($files | Sort-Object)) {
     $p = Join-Path $stage $name
     [ordered]@{ name=$name; bytes=(Get-Item -LiteralPath $p).Length; sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -253,10 +347,44 @@ $files.Add('payload-manifest.json')
 $issLines = @(foreach ($name in ($files | Sort-Object)) { 'Source: "{#StageDir}\' + $name + '"; DestDir: "{app}"; Flags: ignoreversion' })
 $include = Join-Path $run 'payload.iss'
 [IO.File]::WriteAllLines($include,[string[]]$issLines,$utf8)
+# Compile the expected payload hashes into the uninstaller. Do not read
+# removal instructions from the installed manifest, which is mutable data.
+$manifestPath = Join-Path $stage 'payload-manifest.json'
+$manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$inventory = @($rows) + @([ordered]@{
+    name='payload-manifest.json'; bytes=(Get-Item -LiteralPath $manifestPath).Length; sha256=$manifestHash
+})
+$inventoryInclude = Join-Path $run 'uninstall-inventory.iss'
+$codeLines = @(foreach ($entry in $inventory) {
+    "  if not InstalledPayloadMatches(Target + '\$($entry.name)', '$($entry.sha256)') then Exit;"
+})
+[IO.File]::WriteAllLines($inventoryInclude,[string[]]$codeLines,$utf8)
+function Assert-StagedPayload {
+    Assert-PlainPath $stage
+    $expectedNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $inventory) {
+        $p = Join-Path $stage $entry.name
+        Require-PlainFile $p
+        if (-not $expectedNames.Add($entry.name) -or
+            (Get-Item -LiteralPath $p).Length -ne $entry.bytes -or
+            (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ine $entry.sha256) {
+            throw 'The staged payload changed. Do not use any output from this run.'
+        }
+    }
+    foreach ($item in Get-ChildItem -LiteralPath $stage -Force) {
+        if ($item.PSIsContainer -or -not $expectedNames.Remove($item.Name)) { throw 'Unexpected staged item.' }
+    }
+    if ($expectedNames.Count -ne 0) { throw 'Incomplete staged payload.' }
+}
 Assert-ApprovedSource
-& $iscc "/DMyAppVersion=$Version" "/DStageDir=$stage" "/DOutDir=$out" "/DPayloadInclude=$include" "/DRepoRoot=$RepoRoot" $iss
-if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+Assert-StagedPayload
+Write-Host "Portable QA folder (keep its files together): $stage"
+Write-Host ("Manifest SHA-256: $manifestHash")
+$iscc = Find-ISCC
+& $iscc "/DMyAppVersion=$Version" "/DStageDir=$stage" "/DOutDir=$out" "/DPayloadInclude=$include" "/DInventoryInclude=$inventoryInclude" "/DRepoRoot=$RepoRoot" $iss
+if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed; any installer output from this run is unverified.' }
 Assert-ApprovedSource
+Assert-StagedPayload
 $baseName = "Lumiere-Setup-$Version-x64-unsigned-dev.exe"
 $installer = Join-Path $out $baseName
 Require-PlainFile $installer

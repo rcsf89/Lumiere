@@ -160,6 +160,78 @@ public struct ProviderConnectionTester: Sendable {
         if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
             return invalid
         }
+        if Self.isNamedLocal(entry) {
+            // Validate the selected model, not just HTTP connectivity to a page.
+            // No completions, screen data, model downloads, warm-ups or key lookup.
+            guard let local = SessionProviderPolicy.localOnly.select(entry),
+                  let endpoint = modelsEndpoint(for: local) else {
+                return Self.report(providerID: entry.id, failure: .invalidConfiguration,
+                    message: appText("A configuração do modelo local é inválida. Usa um endereço de loopback sem chave.",
+                                     "Invalid local model settings. Use a loopback address without a key."))
+            }
+            switch await collectModels(for: local, endpoint: endpoint, secret: nil) {
+            case let .unavailable(report): return report
+            case let .loaded(models):
+                let requested = local.model
+                let usesDefaultTag = local.options["localServer"] == "ollama"
+                    && requested.split(separator: "/").last.map { !$0.contains(":") } == true
+                guard let selected = models.first(where: { $0.id == requested
+                    || (usesDefaultTag && $0.id == requested + ":latest") }), selected.serves(local) else {
+                    return Self.report(providerID: local.id, failure: .invalidConfiguration, message: appText(
+                        "O servidor local respondeu, mas não anunciou o modelo de texto escolhido. Confirma o nome e a versão no Ollama ou no LM Studio. Não foi enviado nenhum pedido de geração.",
+                        "The local server responded but did not list the selected text model. Check its name and tag in Ollama or LM Studio. No inference request was sent."),
+                        checkedEndpoint: endpoint.path)
+                }
+                return Self.report(providerID: local.id, isSuccess: true, message: appText(
+                    "O servidor local listou o modelo escolhido. Não foram enviados texto nem imagens; esta verificação não confirma a capacidade de visão.",
+                    "The local server listed the selected model. No text or images were sent; this check does not verify vision support."),
+                    checkedEndpoint: endpoint.path)
+            }
+        }
+        if entry.openCodePlan == .go {
+            // Use one credential snapshot for both steps. A public catalogue
+            // or a second saved key is not proof of this key's model access.
+            let key: Secret
+            switch await resolveSecret(for: entry) {
+            case let .failure(failure): return failure
+            case let .success(secret?): key = secret
+            case .success(nil):
+                return Self.report(providerID: entry.id, failure: .missingSecret, message: appText(
+                    "Falta a chave do OpenCode Go.", "The OpenCode Go key is missing."))
+            }
+            let (entitlement, _) = await readGoEntitlement(for: entry.id, key: key)
+            guard entitlement.isSuccess else { return entitlement }
+            guard !Task.isCancelled else {
+                return Self.report(providerID: entry.id, failure: .cancelled, message: appText(
+                    "A verificação foi cancelada.", "The check was cancelled."))
+            }
+            let catalog = await collectModels(for: entry, endpoint: OpenCodePlan.go.models, secret: key)
+            switch Self.useful(catalog, for: entry) {
+            case let .unavailable(failure): return failure
+            case let .loaded(models):
+                guard models.selectingGoModel(for: entry) != nil else {
+                    var failure = Self.report(.goModelUnavailable, providerID: entry.id, status: nil,
+                                              endpoint: OpenCodePlan.go.models.path)
+                    // Examples are identifiers from *this* authenticated list, not a
+                    // hard-coded fallback. Show only compact, inert catalogue IDs.
+                    let candidates = models.map(\.id).filter { id in
+                        !id.isEmpty && id.utf8.count <= 80 && id.utf8.allSatisfy {
+                            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                                || [45, 46, 47, 58, 95].contains($0)
+                        }
+                    }
+                    let choices = (candidates.filter { $0 == "kimi-k3" } + candidates.filter { $0 != "kimi-k3" }).prefix(3)
+                    if !choices.isEmpty {
+                        failure.messagePtBR += appText(" Modelos disponíveis: ", " Available models: ") + choices.joined(separator: ", ") + "."
+                    }
+                    return failure
+                }
+                return Self.report(providerID: entry.id, isSuccess: true, message: appText(
+                    "A chave e o modelo estão disponíveis no Go. Não foi enviada nenhuma mensagem. Para evitar cobranças após o limite, mantém «Use balance» desligado na consola do OpenCode.",
+                    "The Go key and model are available. No message was sent. To prevent charges beyond plan limits, keep Use balance off in the OpenCode console."),
+                    checkedEndpoint: OpenCodePlan.go.models.path)
+            }
+        }
         if entry.sharedKeyService == .openCode {
             let (report, account) = await checkOpenCodeKey(entry)
             return Self.comparing(report, of: entry, with: account)
@@ -321,29 +393,71 @@ public struct ProviderConnectionTester: Sendable {
     public func openCodeAccount(for entry: ConfiguredProvider) async -> OpenCodeAccount? {
         guard entry.sharedKeyService == .openCode, invalidConfigurationReport(for: entry) == nil,
               case let .success(secret?) = await resolveSecret(for: entry) else { return nil }
-        let request = HTTPRequest(
-            url: OpenCodePlan.goUsage, method: "GET",
-            headers: ["Accept": "application/json", "Authorization": "Bearer \(secret.reveal())"], timeout: timeout
-        )
-        switch await perform(request, providerID: entry.id, secret: secret) {
-        case let .success(response):
-            let root = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
-            let periods = (root?["usage"] as? [String: Any])?.values.compactMap { $0 as? [String: Any] } ?? []
-            return OpenCodeAccount(plan: .go, reachedLimit: periods.contains {
-                (($0["percent"] as? NSNumber)?.doubleValue ?? 0) >= 100
-            })
+        let (_, account) = await readGoEntitlement(for: entry.id, key: secret)
+        return account
+    }
+
+    /// The official usage endpoint authenticates a Go key without making an
+    /// inference or touching the API-balance endpoint. Never guess a plan from
+    /// a transport failure, HTTP 401/429/5xx or malformed successful response.
+    private func readGoEntitlement(for id: ProviderID, key: Secret) async
+        -> (ProviderConnectionReport, OpenCodeAccount?) {
+        let endpoint = OpenCodePlan.goUsage
+        let request = HTTPRequest(url: endpoint, method: "GET",
+            headers: ["Accept": "application/json", "Authorization": "Bearer \(key.reveal())"], timeout: timeout)
+        switch await perform(request, providerID: id, secret: key) {
         case let .failure(report):
-            return report.httpStatus == nil ? nil : OpenCodeAccount(plan: .balance)
+            guard report.httpStatus == 403 else { return (report, nil) }
+            return (Self.report(providerID: id, failure: .requestRejected, message: appText(
+                "Esta chave não tem acesso ao plano Go neste espaço de trabalho. O saldo da API não foi utilizado.",
+                "This key does not have Go access in this workspace. No API balance was used."),
+                httpStatus: 403, checkedEndpoint: endpoint.path), OpenCodeAccount(plan: .balance))
+        case let .success(response):
+            guard let object = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any],
+                  let meters = object["usage"] as? [String: Any], !meters.isEmpty else {
+                return (Self.report(providerID: id, failure: .decoding, message: appText(
+                    "Não foi possível confirmar a subscrição Go. A chave guardada não foi alterada.",
+                    "The Go subscription could not be confirmed. The saved key was not changed."),
+                    httpStatus: response.statusCode, checkedEndpoint: endpoint.path), nil)
+            }
+            let periods = meters.values.compactMap { $0 as? [String: Any] }.filter {
+                $0["percent"] is NSNumber || $0["status"] as? String == "rate-limited" || $0["status"] as? String == "ok"
+            }
+            guard !periods.isEmpty else {
+                return (Self.report(providerID: id, failure: .decoding, message: appText(
+                    "O OpenCode não devolveu informação de utilização válida.", "OpenCode returned no valid usage information."),
+                    httpStatus: response.statusCode, checkedEndpoint: endpoint.path), nil)
+            }
+            let limited = periods.contains {
+                $0["status"] as? String == "rate-limited" || (($0["percent"] as? NSNumber)?.doubleValue ?? 0) >= 100
+            }
+            let message = limited
+                ? SpokenMessages.openCodeRefusal(.goLimit)
+                : appText("A chave dá acesso ao plano Go.", "This key has access to the Go plan.")
+            return (Self.report(providerID: id, isSuccess: !limited, failure: limited ? .rateLimited : nil,
+                message: message, httpStatus: response.statusCode, checkedEndpoint: endpoint.path),
+                OpenCodeAccount(plan: .go, reachedLimit: limited))
         }
     }
 
     /// Proves the key at no cost and says what the account pays with.
     public func checkOpenCodeKey(_ entry: ConfiguredProvider) async -> (ProviderConnectionReport, OpenCodeAccount?) {
+        guard entry.sharedKeyService == .openCode else {
+            return (Self.report(providerID: entry.id, failure: .invalidConfiguration,
+                                message: appText("Este fornecedor não é o OpenCode.", "This is not an OpenCode provider.")), nil)
+        }
         if let invalid = invalidConfigurationReport(for: entry) { return (invalid, nil) }
         switch await resolveSecret(for: entry) {
         case let .failure(report):
             return (report, nil)
         case let .success(secret):
+            if entry.openCodePlan == .go {
+                guard let secret else {
+                    return (Self.report(providerID: entry.id, failure: .missingSecret,
+                                        message: appText("Falta a chave do OpenCode Go.", "The OpenCode Go key is missing.")), nil)
+                }
+                return await readGoEntitlement(for: entry.id, key: secret)
+            }
             async let found = openCodeAccount(for: entry)
             let address = OpenCodePlan.balance.decisions
             let (outcome, recorder) = await askPing(of: entry.id, at: address, model: Self.openCodeFreeModel, key: secret)
@@ -400,7 +514,7 @@ public struct ProviderConnectionTester: Sendable {
         let failure: ProviderConnectionFailure = switch refusal {
         case .noBalance: .insufficientBalance
         case .goLimit: .rateLimited
-        case .modelOff: .requestRejected
+        case .modelOff, .goModelUnavailable: .requestRejected
         }
         return report(
             providerID: providerID, failure: failure, message: SpokenMessages.openCodeRefusal(refusal),
@@ -421,6 +535,10 @@ public struct ProviderConnectionTester: Sendable {
         guard case let .loaded(models) = result else { return result }
         let useful = models.filter { $0.serves(entry) }
         guard useful.isEmpty else { return .loaded(useful) }
+        if entry.openCodePlan == .go {
+            return .unavailable(report(.goModelUnavailable, providerID: entry.id, status: nil,
+                                       endpoint: OpenCodePlan.go.models.path))
+        }
         return .unavailable(report(
             providerID: entry.id, failure: .decoding,
             message: appText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name.")
@@ -431,6 +549,14 @@ public struct ProviderConnectionTester: Sendable {
     public func catalog(for entry: ConfiguredProvider) async -> ModelListResult {
         if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
             return .unavailable(invalid)
+        }
+        if Self.isNamedLocal(entry) {
+            guard let local = SessionProviderPolicy.localOnly.select(entry),
+                  let endpoint = modelsEndpoint(for: local) else {
+                return .unavailable(Self.report(providerID: entry.id, failure: .invalidConfiguration,
+                    message: appText("Endereço ou modelo local inválido.", "Invalid local address or model.")))
+            }
+            return await collectModels(for: local, endpoint: endpoint, secret: nil)
         }
         if entry.type == .apple {
             return .loaded([ProviderModelInfo(id: entry.model, displayName: entry.displayName ?? "Apple Speech")])
@@ -478,6 +604,10 @@ public struct ProviderConnectionTester: Sendable {
     static let maxModelPages = 25
 
     /// Hosts whose `GET /models` needs no key.
+    private static func isNamedLocal(_ entry: ConfiguredProvider) -> Bool {
+        entry.options["localServer"] != nil || ["ollama", "lmstudio"].contains(entry.id.rawValue.lowercased())
+    }
+
     private static func hasPublicModelCatalog(_ entry: ConfiguredProvider) -> Bool {
         entry.sharedKeyService == .openCode
             || entry.type == .openAICompatible && entry.baseURL?.host?.lowercased() == "openrouter.ai"
@@ -540,7 +670,7 @@ public struct ProviderConnectionTester: Sendable {
         let result = Self.normalized(models, keepingOrder: entry.type == .chatGPTSubscription)
         if result.isEmpty {
             // Everything can be turned off in the account, and the person needs to hear that.
-            if entry.openCodePlan == .go { return .loaded([]) }
+            if entry.openCodePlan == .go || Self.isNamedLocal(entry) { return .loaded([]) }
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .decoding,
                 message: appText("O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.", "The provider responded but listed no models for this key. Enter the model name."),
@@ -866,6 +996,12 @@ public struct ProviderConnectionTester: Sendable {
     }
 
     private func mapError(_ error: any Error, providerID: ProviderID, checkedEndpoint: String) -> ProviderConnectionReport {
+        if LocalModelProxyPolicy.rejected(error) {
+            return Self.report(providerID: providerID, failure: .invalidConfiguration,
+                message: appText("O pedido local foi bloqueado antes de sair: existe um proxy no ambiente do Lumière.",
+                                 "The local request was blocked before transmission: Lumière has a proxy in its environment."),
+                checkedEndpoint: checkedEndpoint)
+        }
         if Task.isCancelled || error is CancellationError {
             return Self.report(
                 providerID: providerID, failure: .cancelled,

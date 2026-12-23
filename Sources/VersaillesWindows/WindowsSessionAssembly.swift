@@ -1,4 +1,5 @@
 import CWinNative
+import Dispatch
 import Foundation
 import WinSDK
 import VersaillesCore
@@ -76,6 +77,34 @@ public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
 enum WindowsTrace {
     static func log(_ line: String) {
         StderrLogSink().log(.debug, category: "versailles", line)
+    }
+}
+
+/// Sharing a service key with a decision model is not permission to send that
+/// model a screenshot, audio or video. Only the selected text model has a
+/// separate opt-in for images in the Windows UI. Enforce at the decision port.
+private struct WindowsTextOnlyDecision: DecisionProvider {
+    let base: any DecisionProvider
+    var id: ProviderID { base.id }
+    var kind: ProviderKind { base.kind }
+    var displayName: String { base.displayName }
+    var capabilities: Set<Capability> {
+        base.capabilities.intersection([.textInput, .decisionChoice, .decisionNoul, .decisionScore])
+    }
+    var limits: DecisionLimits { base.limits }
+    var answerTimeout: Duration? { base.answerTimeout }
+    func warmUp() async { await base.warmUp() }
+    func decide(_ request: DecisionRequest) async throws -> DecisionResponse {
+        for evidence in request.evidence {
+            switch evidence.value {
+            case .text, .json: break
+            case .image, .audio, .video: throw VersaillesError.unsupported("decision.textOnly")
+            }
+        }
+        for question in request.questions.values {
+            if case .box = question.kind { throw VersaillesError.unsupported("decision.textOnly") }
+        }
+        return try await base.decide(request)
     }
 }
 
@@ -294,7 +323,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// `UserDefaults` key mirroring the settings window's silent-mode toggle.
     public static let silentModeDefaultsKey = "Versailles.silentMode"
     /// `UserDefaults` key for the invocation hotkey (`"modifiers,vk"` decimal).
-    public static let hotkeyDefaultsKey = "Versailles.hotkey"
+    public static let hotkeyDefaultsKey = "Lumiere.invocationShortcut"
 
     private let includeConsoleHostsAsOwn: Bool
     private let secrets: any SecretStore
@@ -320,6 +349,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var building: [Foundation.UUID: WindowsSessionBoundary] = [:]
     private var retiringSessions = 0
     private var settingsTests = WindowsSettingsTestState()
+    // Model metadata only. Never cache the access key or a response body.
+    private var goCatalog: (requestID: String, models: [ProviderModelInfo])?
     /// Access only with sessionLock held, alongside the session claim.
     private var settingsChanging: Bool { settingsTests.isSaving }
     private var sessionGeneration: UInt64 = 0
@@ -343,14 +374,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         pointerGuide: WindowsPointerGuide? = nil,
         secrets: (any SecretStore)? = nil,
         configurationStore: ConfigurationStore = ConfigurationStore(),
-        // No production decoder is bundled. A future explicitly approved
-        // composition root must supply a manifest pinned to this build.
-        whisperActivation: WindowsWhisperActivation = .disabled
+        // An explicitly supplied activation, including .disabled, wins. The
+        // default can discover only an approved recogniser shipped in this build.
+        whisperActivation: WindowsWhisperActivation? = nil
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.configurationStore = configurationStore
-        self.offlinePortugalDecoder = whisperActivation.makeDecoder()
+        if let whisperActivation {
+            self.offlinePortugalDecoder = whisperActivation.makeDecoder()
+        } else {
+            // No download, model load or microphone access while building the shell.
+            self.offlinePortugalDecoder = WindowsWhisperActivation.bundledDecoderIfAvailable()
+        }
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
         let hostPolicy: WindowsInputHostPolicy = uiHost == nil ? .headless : .requiresHost
@@ -362,7 +398,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         textInserter = WindowsTextInserter(reader: accessibility)
         microphone = WindowsAudioInput()
         let tail = MicrophoneTail(
-            now: { UInt64(Date().timeIntervalSince1970 * 1_000_000_000) },
+            // AudioChunk.hostTimeNanos uses uptime, not the adjustable wall clock.
+            now: { DispatchTime.now().uptimeNanoseconds },
             soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
         )
         self.tail = tail
@@ -492,14 +529,25 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             registryConfiguration.providers.removeAll { $0.effectiveKind == .textToSpeech }
         }
         let registry = await buildRegistry(configuration: registryConfiguration, boundary: boundary)
-        let (router, vision) = await makeRouter(registry: registry, boundary: boundary)
+        let (router, modelSupportsImages) = await makeRouter(registry: registry, boundary: boundary)
+        let selected = configuration.desktopTextSelection().providers.first { $0.enabled && $0.effectiveKind == .generator }
+            .flatMap { configuration.sessionProviderPolicy.select($0) }
+        let policy = configuration.sessionProviderPolicy
+        let imageConsent: @Sendable () -> Bool = {
+            guard modelSupportsImages, let provider = selected else { return false }
+            if let local = provider.options["localServer"], Self.isLocalPreset(local) {
+                return provider.capabilities.contains(.imageInput)
+            }
+            return policy == .configured && Self.permitsRemoteImages(for: provider)
+        }
+        let vision = imageConsent()
         let reader = accessibility
         let captureGate = boundary.captureGate
         let screen = WindowsScreenSource(protectedFrameProvider: { config in
             try await captureGate.capture(config, reader: reader)
         }, protectedDispatchCheck: { capture in
-            captureGate.maySend(capture, reader: reader)
-        }, protectedCaptureAllowed: { boundary.allowsCapture })
+            imageConsent() && captureGate.maySend(capture, reader: reader)
+        }, protectedCaptureAllowed: { boundary.allowsCapture && imageConsent() })
         var observation = ScreenObserverConfiguration()
         observation.notificationsEndWait = false
         observation.includeImageInUpdates = vision
@@ -538,7 +586,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             audioInput: listening.requests,
             speechToText: speechToText,
             textToSpeech: textToSpeech,
-            audioOutput: assistantSpeakers
+            audioOutput: assistantSpeakers,
+            reportPlaybackFailure: true
         ))
         let gate = SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
@@ -574,7 +623,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             claudeCodePool: boundary.claudePool(policy: snapshot.sessionProviderPolicy),
             localTransport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport.forLoopbackModels())
         )
-        var configuration = snapshot
+        // A single provider is shown in Windows Settings. Disable any other
+        // text generator before looking up credentials or constructing clients.
+        var configuration = snapshot.desktopTextSelection()
         // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
         let words = PersonalWords.load().words
         if !words.isEmpty {
@@ -611,9 +662,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             isRunning: WindowsApplicationController.isRunning)
         let fastPath = FastPathEngine(config: fastPathConfig, appResolver: resolver)
 
-        let decision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
+        let rawDecision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
+        let decision: (any DecisionProvider)? = rawDecision.map { WindowsTextOnlyDecision(base: $0) }
         let generators = await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput])
-        let generator = GeneratorFallback.make(generators)
+        let generator = generators.first
         // Internal switch, off by default: with no text model the Jev steps
         // the request over options built from the screen.
         let jevOnly = decision.flatMap { provider -> JevOnlyPlanner? in
@@ -647,13 +699,38 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         // The fallback planner uses the primary generator's capabilities.
-        let vision = decision?.capabilities.contains(.imageInput) == true ||
-            generator?.capabilities.contains(.imageInput) == true
+        let vision = generator?.capabilities.contains(.imageInput) == true
         return (WindowsInvokedRouter(engine: engine, agent: agentIdentity(), boundary: boundary), vision)
     }
 
+    private static let imageConsentKey = "Lumiere.remoteImageDestination.v1"
+
+    /// Identity of a selected recipient; only the random credential reference,
+    /// never its value. A different model, origin, provider or key cannot inherit consent.
+    private static func imageDestination(_ entry: ConfiguredProvider) -> [String: String]? {
+        guard entry.effectiveKind == .generator, entry.options["localServer"] == nil,
+              entry.type != .claudeCodeSubscription, !entry.model.isEmpty,
+              let raw = entry.baseURL, let url = ConfigurationValidator.normalizeBaseURL(raw),
+              url.scheme?.lowercased() == "https" else { return nil }
+        return ["provider": entry.id.rawValue, "type": entry.type.rawValue,
+                "address": url.absoluteString, "model": entry.model, "reference": entry.secretRef?.name ?? ""]
+    }
+
+    private static func permitsRemoteImages(for entry: ConfiguredProvider) -> Bool {
+        guard let destination = imageDestination(entry),
+              let stored = UserDefaults.standard.dictionary(forKey: imageConsentKey) as? [String: String] else { return false }
+        return destination == stored
+    }
+
     private func sessionConfiguration(locale: String) -> SessionCoordinatorConfiguration {
-        SessionCoordinatorConfiguration(defaultLocale: locale, silentMode: silentMode, requireVerifiedActionWindow: true, requiresVerifiedUndo: true)
+        let portuguese = locale.lowercased().hasPrefix("pt")
+        return SessionCoordinatorConfiguration(
+            defaultLocale: locale, silentMode: isSilentMode,
+            requireVerifiedActionWindow: true, requiresVerifiedUndo: true,
+            spokenAnswerFailureNotice: portuguese
+                ? "Não foi possível ler a resposta em voz alta. Verifica a voz nas Definições e a saída de som do Windows."
+                : "Couldn't read this answer aloud. Check the voice in Settings and your Windows audio output."
+        )
     }
 
     private func agentIdentity() -> AgentProcessIdentity {
@@ -800,15 +877,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// `WindowsUIHost.showSettings`.
     public func settingsStateJSON() async -> String {
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
-        let active = configuration.providers.filter(\.enabled).compactMap { configuration.sessionProviderPolicy.select($0) }
-        let primary = active.first { $0.effectiveKind == .generator } ?? active.first
+        let active = configuration.desktopTextSelection().providers.filter(\.enabled).compactMap { configuration.sessionProviderPolicy.select($0) }
+        let primary = active.first { $0.effectiveKind == .generator }
         let speech = active.first {
             $0.enabled && $0.type == .openAISpeech && $0.effectiveKind == .speechToText
         }
         let localVoiceID = WindowsSapiPortugalPreference.storedID()
         let remoteVoiceSelected = configuration.sessionProviderPolicy == .configured
             && localVoiceID == nil && active.contains { $0.effectiveKind == .textToSpeech }
-        let installedPortugalVoices = await WindowsSapiPortugalVoices.installed()
+        let portugalVoiceInventory = await WindowsSapiPortugalVoices.inventory()
         // "none" is a real offline choice: no service, key lookup, endpoint or model.
         var providerType = "none"
         var baseURL = ""
@@ -851,18 +928,24 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "providerType": providerType,
             "sessionProviderPolicy": configuration.sessionProviderPolicy.rawValue,
             "supportsVision": primary?.capabilities.contains(.imageInput) ?? false,
+            "allowRemoteVision": configuration.sessionProviderPolicy == .configured &&
+                (primary.map { Self.permitsRemoteImages(for: $0) } ?? false),
             "baseURL": baseURL,
             "model": model,
             "hasApiKey": hasApiKey,
             "shareForDecision": shareForDecision,
             "sttEnabled": speech != nil,
+            // A packaged adapter exists. Approval and model checks still run
+            // on an explicit listen; opening Settings never opens a microphone.
+            "offlinePortugalDictationAvailable": offlinePortugalDecoder != nil,
             "sttModel": speech?.model ?? "",
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
-            "silentMode": silentMode,
+            "silentMode": isSilentMode,
             "speechLanguage": SpeechLanguage.current().rawValue,
             "sapiPortugalVoiceID": localVoiceID ?? "",
             "sapiPortugalRemoteSelected": remoteVoiceSelected,
-            "sapiPortugalVoices": installedPortugalVoices.map { ["id": $0.id, "name": $0.name] },
+            "sapiPortugalVoices": portugalVoiceInventory.entries.map { ["id": $0.id, "name": $0.name] },
+            "sapiPortugalInventoryComplete": portugalVoiceInventory.isComplete,
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
             "lowersSound": ListeningVolume.rule()(),
         ]
@@ -903,6 +986,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         defer { sessionLock.withLock { settingsTests.endSave() } }
         // Old snapshots/providers/locale are no longer eligible while this save is in progress,
         // even if validation fails. A new invocation later reads one committed configuration.
+        // A failed or interrupted settings save can never leave old image
+        // access in force. Only the exact, successfully saved destination below
+        // can regain access; no provider gets it by declaring a capability.
+        UserDefaults.standard.removeObject(forKey: Self.imageConsentKey)
         await stop()
         // The native UI omits this field when it was not explicitly changed.
         // Validate it before any settings change and save only after a
@@ -984,6 +1071,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
             }
             // Changing the policy does not prewarm or start the new model.
+            uiHost?.settingsSetTestResult(message: "Definições guardadas.", ok: true)
             return
         }
         guard policy == .configured else {
@@ -1004,7 +1092,37 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         let previous = configuration
+        let wantsRemoteImages = object["allowRemoteVision"] as? Bool == true
+        if provider.openCodePlan == .go {
+            let requestID = Self.stringValue(object, "catalogRequestID")
+            if !requestID.isEmpty {
+                let models = sessionLock.withLock { goCatalog?.requestID == requestID ? goCatalog?.models : nil }
+                if wantsRemoteImages { provider.capabilities.insert(.imageInput) }
+                guard let fitted = models?.selectingGoModel(for: provider) else {
+                    uiHost?.settingsSetTestResult(message: "Actualiza a lista em «Modelos Go» e escolhe um modelo disponível.", ok: false)
+                    return
+                }
+                provider = fitted
+            } else if let saved = previous.providers.first(where: {
+                $0.openCodePlan == .go && $0.id == provider.id && $0.model == provider.model
+            }) {
+                // Editing voice or display offline must not change the stored
+                // protocol of an existing, deliberately selected Go model.
+                provider.type = saved.type
+                provider.baseURL = saved.baseURL
+                provider.options = saved.options
+                provider.limits = saved.limits
+                provider.capabilities = saved.capabilities
+            } else {
+                uiHost?.settingsSetTestResult(message: "Carrega em «Modelos Go» e escolhe um modelo do teu plano antes de guardar.", ok: false)
+                return
+            }
+        }
         let keyText = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
+        if wantsRemoteImages && (!provider.capabilities.contains(.imageInput) || Self.imageDestination(provider) == nil) {
+            uiHost?.settingsSetTestResult(message: "Este modelo não anuncia suporte para imagens ou não tem um destino HTTPS explícito. Desactiva o envio de capturas ou escolhe outro modelo.", ok: false)
+            return
+        }
         // Never consult the vault by the form's label or trust its hasApiKey flag.
         // An existing reference belongs to its saved provider AND origin.
         let knownRef = Self.savedReference(for: provider, in: previous)
@@ -1026,6 +1144,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         configuration.providers.removeAll {
             ["primary", "quebragalho", "quebragalho-anthropic", "opencode", "ollama", "lmstudio"].contains($0.id.rawValue)
                 || $0.type == .claudeCodeSubscription
+        }
+        // A saved choice cannot leave an older generator around as a fallback.
+        for index in configuration.providers.indices where configuration.providers[index].effectiveKind == .generator {
+            configuration.providers[index].enabled = false
         }
         configuration.providers.append(provider)
         if object["shareForDecision"] != nil {
@@ -1089,7 +1211,80 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if let requestedLocalVoiceID {
             UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
         }
+        if wantsRemoteImages, provider.capabilities.contains(.imageInput),
+           let destination = Self.imageDestination(provider) {
+            UserDefaults.standard.set(destination, forKey: Self.imageConsentKey)
+        }
+        let message = !keyText.isEmpty ? "Definições guardadas. A chave ficou no Gestor de Credenciais do Windows."
+            : provider.secretRef != nil ? "Definições guardadas. A chave não foi alterada." : "Definições guardadas."
+        uiHost?.settingsSetTestResult(message: message, ok: true)
         // The next user invocation creates the new session, never the settings window.
+    }
+
+    /// Populates only the visible Go selector on an explicit click. No inference,
+    /// automatic model choice, account balance request or cross-provider key use.
+    public func listGoModels(json: String) async {
+        guard let data = json.data(using: .utf8),
+              let form = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let requestID = Self.stringValue(form, "catalogRequestID")
+        guard !requestID.isEmpty, requestID.utf8.count <= 20,
+              requestID.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
+        guard let boundary = sessionLock.withLock({ () -> WindowsSessionBoundary? in
+            goCatalog = nil
+            return settingsTests.beginTest(generation: sessionGeneration)
+        }) else {
+            uiHost?.settingsSetGoModels(requestID: requestID, idsJSON: "[]", message: "A guardar definições. Volta a abrir a lista quando terminar.")
+            return
+        }
+        defer { sessionLock.withLock { settingsTests.finishTest(boundary) } }
+        func report(_ message: String, models: [ProviderModelInfo] = []) {
+            let ids = models.map(\.id)
+            guard let data = try? JSONSerialization.data(withJSONObject: ids),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            sessionLock.withLock {
+                guard settingsTests.accepts(boundary), !Task.isCancelled else { return }
+                if !models.isEmpty { goCatalog = (requestID, models) }
+                uiHost?.settingsSetGoModels(requestID: requestID, idsJSON: json, message: message)
+            }
+        }
+        guard Self.stringValue(form, "providerType") == Self.openCodeGoLabel,
+              Self.draftPolicy(form) == .configured,
+              let saved = try? configurationStore.load(), saved.sessionProviderPolicy == .configured else {
+            report("Para permitir o catálogo, guarda primeiro o modo configurado com «Sem fornecedor». Depois escolhe OpenCode Go. Não foi feita qualquer ligação.")
+            return
+        }
+        // The current model may be empty: the purpose of this request is to
+        // choose one. This placeholder is not saved or sent as an inference.
+        var entry = ConfiguredProvider.openCode(model: "catalog-only").paid(by: .go)
+        entry.secretRef = nil
+        let typedKey = Self.stringValue(form, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
+        let token: (ref: SecretRef, secret: Secret)
+        if !typedKey.isEmpty {
+            token = (SecretRef(name: "windows-draft"), Secret(typedKey))
+        } else if let ref = Self.savedReference(for: entry, in: saved),
+                  let value = try? await WindowsSessionSecrets(boundary: boundary, store: secrets).secret(for: ref) {
+            token = (ref, value)
+        } else {
+            report("Não há uma chave disponível para o OpenCode Go.")
+            return
+        }
+        entry.secretRef = token.ref
+        guard boundary.isActive, !Task.isCancelled,
+              Self.permitsExternalTest(draft: .configured, saved: try? configurationStore.load().sessionProviderPolicy) else { return }
+        let tester = ProviderConnectionTester(
+            secretStore: WindowsSessionSecrets(boundary: boundary, store: DraftSecretStore(draft: token)),
+            transport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil)))
+        switch await tester.listModels(for: entry) {
+        case .loaded(let entries):
+            // Only printable model identifiers reach the native selector.
+            let choices = Array(entries.lazy.filter { entry in
+                !entry.id.isEmpty && entry.id.utf8.count <= 256 &&
+                    entry.id.utf8.allSatisfy { (33...126).contains($0) }
+            }.prefix(512))
+            report(choices.isEmpty ? "O plano não devolveu modelos de texto compatíveis." :
+                       "Escolhe um modelo do teu plano Go.", models: choices)
+        case .unavailable(let result): report(result.messagePtBR)
+        }
     }
 
     /// Tests the provider described by the settings JSON without saving it,
@@ -1132,8 +1327,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 secretStore: WindowsSessionSecrets(boundary: boundary, store: DraftSecretStore(draft: nil)),
                 transport: WindowsSessionTransport(boundary: boundary, base: direct))
             let result = await tester.test(entry)
-            report(result.isSuccess
-                ? "O servidor local respondeu. O modelo ainda não foi executado." : "O teste ao servidor local falhou.", ok: result.isSuccess)
+            report(result.messagePtBR, ok: result.isSuccess)
             return
         }
 
@@ -1149,10 +1343,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             report(ClaudeCodeError.riskNotAccepted.message())
             return
         }
-        guard boundary.isActive, !Task.isCancelled,
-              let saved = try? configurationStore.load(), saved.sessionProviderPolicy == .configured,
+        guard boundary.isActive, !Task.isCancelled else { return }
+        guard let saved = try? configurationStore.load(), saved.sessionProviderPolicy == .configured,
               var entry = buildConfiguredProvider(from: object),
-              ConfigurationValidator.validate(entry) == nil else { return }
+              ConfigurationValidator.validate(entry) == nil else {
+            report("Confirma o fornecedor, o endereço e o modelo. Não foi enviado nenhum pedido.")
+            return
+        }
         let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
         var draft: (ref: SecretRef, secret: Secret)?
         if !apiKey.isEmpty {

@@ -169,10 +169,13 @@ struct SharedKeyServiceTests {
         try await secrets.setSecret(Secret(key), for: try #require(entry.secretRef))
         let transport = StubTransport { request in
             guard keyIsGood else { return HTTPResponse(statusCode: 401) }
+            if request.url.path == "/inference/go/v1/models" {
+                return HTTPResponse(statusCode: 200, body: Data(ServiceModelLists.openCode.utf8))
+            }
             guard request.url.path.hasSuffix("/usage") else {
                 return HTTPResponse(statusCode: 200, body: Data(OpenCodeSamples.ping.utf8))
             }
-            return go ? HTTPResponse(statusCode: 200, body: Data(usage.utf8)) : HTTPResponse(statusCode: 404)
+            return go ? HTTPResponse(statusCode: 200, body: Data(usage.utf8)) : HTTPResponse(statusCode: 403)
         }
         return (ProviderConnectionTester(secretStore: secrets, transport: transport), transport)
     }
@@ -184,12 +187,17 @@ struct SharedKeyServiceTests {
             #expect(report.isSuccess && report.providerID == entry.id && !report.mayCostMoney && !report.performedPaidCall)
             #expect(account == .init(plan: .go))
             let requests = transport.recordedRequests()
-            #expect(Set(requests.map(\.url.absoluteString)) == [
-                "https://opencode.ai/inference/systemone/v1/systemone", "https://opencode.ai/inference/go/v1/usage",
-            ])
             for request in requests { #expect(request.headers["Authorization"] == "Bearer \(key)") }
-            let asked = try #require(requests.first { $0.method == "POST" }?.body)
-            #expect(String(decoding: asked, as: UTF8.self).contains("jev-1.13-free"))
+            if entry.openCodePlan == .go {
+                #expect(requests.map(\.url.absoluteString) == ["https://opencode.ai/inference/go/v1/usage"])
+                #expect(requests.map(\.method) == ["GET"])
+            } else {
+                #expect(Set(requests.map(\.url.absoluteString)) == [
+                    "https://opencode.ai/inference/systemone/v1/systemone", "https://opencode.ai/inference/go/v1/usage",
+                ])
+                let asked = try #require(requests.first { $0.method == "POST" }?.body)
+                #expect(String(decoding: asked, as: UTF8.self).contains("jev-1.13-free"))
+            }
         }
         let (refusing, _) = try await openCode(go: false, keyIsGood: false, entry: .openCode())
         #expect(await refusing.test(.openCode()).failure == .rejectedKey)
@@ -204,7 +212,7 @@ struct SharedKeyServiceTests {
         let (withoutGo, _) = try await openCode(go: false, entry: go)
         #expect(await withoutGo.openCodeAccount(for: go) == .init(plan: .balance))
         #expect(await withoutGo.test(balance).isSuccess)
-        #expect(await withoutGo.test(go).failure == .insufficientBalance)
+        #expect(await withoutGo.test(go).failure == .requestRejected)
         let used = OpenCodeSamples.usage.replacingOccurrences(of: #""percent":0"#, with: #""percent":100"#)
         let (atLimit, _) = try await openCode(go: true, usage: used, entry: go)
         #expect(await atLimit.test(go).failure == .rateLimited)
@@ -292,7 +300,7 @@ struct SharedKeyServiceTests {
         let go = OpenCodePlan.go.chat
         for language in ["pt-BR", "en-US"] {
             let texts = OpenCodeRefusal.allCases.map { SpokenMessages.openCodeRefusal($0, preferredLanguages: [language]) }
-            #expect(Set(texts).count == 3)
+            #expect(Set(texts).count == OpenCodeRefusal.allCases.count)
             for refusal in OpenCodeRefusal.allCases {
                 let error = VersaillesError.http(status: 402, bodyPreview: refusal.rawValue)
                 let text = SpokenMessages.openCodeRefusal(refusal, preferredLanguages: [language])

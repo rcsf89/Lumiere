@@ -218,7 +218,13 @@ public extension HTTPTransport {
 
 /// A loopback URL alone does not ensure a loopback first hop: libcurl can
 /// consult the process environment. Never inspect or report a proxy address.
-enum LocalModelProxyPolicy {
+public enum LocalModelProxyPolicy {
+    /// A closed, secret-free diagnostic for settings and the visible turn result.
+    /// No proxy hostname, URL or environment value leaves the transport.
+    public static func rejected(_ error: any Error) -> Bool {
+        (error as? VersaillesError) == blocked
+    }
+
     static func blocksRequest(in environment: [String: String]) -> Bool {
         environment.contains { item in
             let key = item.key.lowercased()

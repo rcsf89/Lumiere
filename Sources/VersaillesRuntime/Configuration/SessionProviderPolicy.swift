@@ -86,3 +86,23 @@ struct LoopbackModelTransport: HTTPTransport {
         return base.stream(request)
     }
 }
+
+public extension ProvidersConfiguration {
+    /// The Windows settings surface selects one text destination. Snapshot before
+    /// reading credentials, constructing providers or scheduling warm-ups. A
+    /// rejected, unavailable or disabled-by-policy choice must not turn a second
+    /// saved account into an implicit (possibly paid) text or image destination.
+    func desktopTextSelection() -> ProvidersConfiguration {
+        var copy = self
+        var sawSelection = false
+        for index in copy.providers.indices where copy.providers[index].enabled
+            && copy.providers[index].effectiveKind == .generator {
+            if sawSelection {
+                copy.providers[index].enabled = false
+            } else {
+                sawSelection = true
+            }
+        }
+        return copy
+    }
+}

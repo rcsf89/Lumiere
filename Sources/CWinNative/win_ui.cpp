@@ -234,15 +234,18 @@ struct UiEngine {
     bool trayAdded = false;
     UINT registeredHotkeyVk = 0;
     UINT registeredHotkeyMods = 0;
+    bool hotkeyDisabled = false;
+    bool hotkeyChangeFailed = false;
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
-    HWND invocationEdit = nullptr;
+    HWND invocationLabel = nullptr, invocationEdit = nullptr;
+    bool invocationComposing = false;
     HWND invocationVoiceBtn = nullptr;
     std::string invocationStatusText;
     bool invocationShown = false;
     HFONT invocationFont = nullptr;
-    HFONT invocationMonoFont = nullptr;
+    HFONT invocationLabelFont = nullptr;
 
     // Settings window
     HWND settingsHwnd = nullptr;
@@ -252,14 +255,19 @@ struct UiEngine {
     struct SapiChoice { std::string id; bool local = false; };
     std::vector<SapiChoice> settingsSapiChoices;
     bool settingsSapiChanged = false;
-    HWND settingsTestButton = nullptr;
+    HWND settingsTestButton = nullptr, settingsGoModelsButton = nullptr;
+    unsigned long long goModelsCycle = 0;
+    std::string goModelsPending, goModelsLoadedID;
+    std::vector<std::string> goModels;
     HWND settingsPolicyLabel = nullptr, settingsPolicyCombo = nullptr;
+    bool offlinePortugalDictationAvailable = false; // Eligible, not yet prepared.
     bool localOnly = true; // No remote option until explicitly selected.
     HWND settingsProvider = nullptr;   // coss::Select trigger (owner-drawn)
     HWND settingsBaseURL = nullptr;    // EDIT child
     HWND settingsModel = nullptr;      // EDIT child
     HWND settingsApiKey = nullptr;     // EDIT child (password)
-    HWND settingsShareDecision = nullptr; // coss::Switch (shared-key services)
+    HWND settingsShareDecision = nullptr; // Sharing a key is not consent to capture.
+    HWND settingsVision = nullptr; // Explicit opt-in; disabled initially.
     HWND settingsSttEnabled = nullptr;// coss::Switch
     HWND settingsSttModel = nullptr;   // EDIT child
     HWND settingsPersonalWords = nullptr; // EDIT child (comma-separated)
@@ -272,6 +280,8 @@ struct UiEngine {
     std::string settingsPermissionsText;
     bool settingsOnboarding = false;
     int selectedProvider = 0;
+    int savedKeyProvider = -1; // Presence only, never the secret.
+    std::string savedKeyURL;
 
     // Select dropdown popup
     HWND selectPopup = nullptr;
@@ -308,7 +318,7 @@ struct UiEngine {
         RECT lblProvider{}, selProvider{};
         RECT lblBaseURL{}, boxBaseURL{};
         RECT lblModel{}, boxModel{}, lblApiKey{}, boxApiKey{};
-        RECT rowShareDecision{}, swShareDecision{};
+        RECT rowShareDecision{}, swShareDecision{}, rowVision{}, swVision{};
         RECT statusSlot{};
         RECT rowStt{}, swStt{};
         RECT lblSttModel{}, boxSttModel{};
@@ -935,6 +945,7 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
     auto it = e->controls.find(hwnd);
     bool known = it != e->controls.end();
+    const bool consent = hwnd==e->settingsVision;
     switch (msg) {
     case WM_MOUSEMOVE:
         if (known && !it->second.hovered) {
@@ -943,6 +954,9 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             TrackMouseEvent(&tme);
             invalidateControl(e, hwnd);
         }
+        // The native button tracks whether a captured pointer leaves its
+        // bounds. Consent changes only on a completed BN_CLICKED activation.
+        if (consent) return DefSubclassProc(hwnd,msg,wParam,lParam);
         return 0;
     case WM_MOUSELEAVE:
         if (known && it->second.hovered) {
@@ -960,14 +974,14 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (known) {
             it->second.pressed = false;
             invalidateControl(e, hwnd);
-            if (it->second.variant == kBtnSwitch) {
+            if (!consent && it->second.variant == kBtnSwitch) {
                 it->second.on = !it->second.on;
                 invalidateControl(e, hwnd);
             }
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
     case WM_KEYDOWN:
-        if (known && it->second.variant == kBtnSwitch && wParam == VK_SPACE) {
+        if (!consent && known && it->second.variant == kBtnSwitch && wParam == VK_SPACE) {
             it->second.on = !it->second.on;
             invalidateControl(e, hwnd);
             return 0;
@@ -1156,7 +1170,8 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     int variant = it != e->controls.end() ? it->second.variant : kBtnOutline;
     UiEngine::ControlState state;
     if (it != e->controls.end()) state = it->second;
-    if (dis->itemState & ODS_DISABLED) {
+    const bool visionToggle=item==e->settingsVision;
+    if ((dis->itemState & ODS_DISABLED) && !visionToggle) {
         // Dimmed pass: reuse ghost look.
         variant = kBtnGhost;
     }
@@ -1174,7 +1189,7 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     // Clear behind the control: the select trigger sits on a card panel, so
     // its anti-aliased border fringe blends into kCardBg; everything else
     // sits on the window background.
-    COLORREF clearRgb = (variant == kBtnSelect) ? coss::kCardBg : coss::kBg;
+    COLORREF clearRgb = (variant == kBtnSelect || visionToggle) ? coss::kCardBg : coss::kBg;
     SolidBrush clear(Color(255, GetRValue(clearRgb), GetGValue(clearRgb), GetBValue(clearRgb)));
     g.FillRectangle(&clear, 0, 0, w, h);
     HFONT hf = reinterpret_cast<HFONT>(SendMessageW(item, WM_GETFONT, 0, 0));
@@ -1189,7 +1204,29 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     // edge never clips against the HWND boundary.
     REAL inset = (variant == kBtnSelect) ? 1.0f : 0.5f;
     RectF box(inset, inset, static_cast<REAL>(w) - inset * 2, static_cast<REAL>(h) - inset * 2);
-    paintCossButton(g, box, variant, state, text, hf, variant == kBtnIconMic, parent);
+    if (visionToggle) {
+        if (e->contrastPill) {
+            g.Clear(colorFromRgb(GetSysColor(COLOR_WINDOW)));
+            // High-contrast rendering uses system colours, with explicit YES/NO.
+            FontFamily family(pickFamily(L"Segoe UI Variable Text",L"Segoe UI"));
+            Font font(&family,S(parent,11),FontStyleBold,UnitPixel);
+            StringFormat fmt; fmt.SetAlignment(StringAlignmentCenter); fmt.SetLineAlignment(StringAlignmentCenter);
+            SolidBrush fg(colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)));
+            Pen border(colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)),1.0f);
+            g.DrawRectangle(&border,box);
+            g.DrawString(state.on ? L"Sim" : L"N\u00e3o",-1,&font,box,&fmt,&fg);
+        } else {
+            // Normal coss toggle with additional explicit focused/disabled affordance.
+            paintCossButton(g,box,kBtnSwitch,state,text,hf,false,parent);
+        }
+        if (dis->itemState & ODS_DISABLED) {
+            SolidBrush dim(Color(112,19,19,21)); if (!e->contrastPill) g.FillRectangle(&dim,box);
+        }
+        if ((dis->itemState & ODS_FOCUS)!=0 || GetFocus()==item) {
+            Pen focus(colorFromRgb(e->contrastPill ? GetSysColor(COLOR_HIGHLIGHT) : coss::kFgSecondary),1.0f);
+            focus.SetDashStyle(DashStyleDot); g.DrawRectangle(&focus,box);
+        }
+    } else paintCossButton(g, box, variant, state, text, hf, variant == kBtnIconMic, parent);
     BitBlt(dis->hDC, rc.left, rc.top, w, h, memDC, 0, 0, SRCCOPY);
     SelectObject(memDC, oldBmp);
     DeleteObject(bmp);
@@ -1364,7 +1401,7 @@ constexpr int kProviderCount = static_cast<int>(sizeof(kProviderItems) / sizeof(
 // These first three entries are the only choices in local-only mode.
 constexpr int kLocalProviderCount = 3;
 bool isLocalPreset(int index) { return index > 0 && index < kLocalProviderCount; }
-constexpr auto kVisionChoice = L"Permitir a an\u00e1lise de imagens com este modelo";
+
 int visibleProviderCount(const UiEngine* e) {
     return (!e || e->localOnly) ? kLocalProviderCount : kProviderCount;
 }
@@ -1460,7 +1497,7 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
         newModel = "claude-haiku-5-5";
     } else if (provider == "OpenCode (Plano Go)") {
         newURL = "https://opencode.ai/inference/go/anthropic";
-        newModel = "claude-haiku-5-5";
+        // Go is a separate catalogue; never guess a model from the API balance plan.
     } else if (provider == "openAICompatible") {
         newURL = "https://api.openai.com/v1";
     } else if (provider == "anthropic") {
@@ -1483,6 +1520,52 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
     }
 }
 
+bool remoteVisionEligible(UiEngine* e) {
+    return e && !e->localOnly && e->selectedProvider >= kLocalProviderCount && e->selectedProvider < kProviderCount &&
+           providerLabelUtf8(e->selectedProvider)!="Claude (assinatura)" &&
+           editTextUtf8(e->settingsBaseURL).rfind("https://",0)==0;
+}
+
+bool visionEligible(UiEngine* e) {
+    return e && (isLocalPreset(e->selectedProvider) || remoteVisionEligible(e)) &&
+        editTextUtf8(e->settingsModel).find_first_not_of(" \t\r\n")!=std::string::npos;
+}
+
+void refreshVisionControl(UiEngine* e) {
+    if (!e || !e->settingsVision) return;
+    auto& toggle=e->controls[e->settingsVision];
+    const bool eligible=visionEligible(e);
+    if (!eligible) toggle.on=false;
+    const bool local=isLocalPreset(e->selectedProvider);
+    std::wstring name=local ? L"Permitir capturas do ecr\u00e3 para o modelo local" :
+        L"Permitir enviar capturas do ecr\u00e3 ao fornecedor externo";
+    name+=toggle.on ? L": sim" : L": n\u00e3o";
+    SetWindowTextW(e->settingsVision,name.c_str());
+    EnableWindow(e->settingsVision,eligible);
+    invalidateControl(e,e->settingsVision);
+    if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,&e->settingsLayout.rowVision,FALSE);
+}
+
+void resetVisionConsent(UiEngine* e) {
+    if (!e || !e->settingsVision) return;
+    e->controls[e->settingsVision].on=false;
+    refreshVisionControl(e);
+}
+
+bool hasKeyForSelectedProvider(UiEngine* e) {
+    return e && e->selectedProvider > 0 && e->selectedProvider == e->savedKeyProvider
+        && editTextUtf8(e->settingsBaseURL) == e->savedKeyURL;
+}
+
+void updateKeyHint(UiEngine* e) {
+    if (!e || !e->settingsApiKey) return;
+#ifdef EM_SETCUEBANNER
+    SendMessageW(e->settingsApiKey, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(
+        hasKeyForSelectedProvider(e) ? L"Deixa em branco para manter a chave" : L"Chave da API"));
+#endif
+    if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, &e->settingsLayout.lblApiKey, FALSE);
+}
+
 void updateProviderFields(UiEngine* e) {
     if (!e) return;
     std::string label = (e->selectedProvider >= 0 && e->selectedProvider < kProviderCount)
@@ -1497,10 +1580,12 @@ void updateProviderFields(UiEngine* e) {
     }
     EnableWindow(e->settingsModel, !none);
     EnableWindow(e->settingsTestButton, !none);
+    if (e->settingsGoModelsButton)
+        ShowWindow(e->settingsGoModelsButton, !e->localOnly && label == "OpenCode (Plano Go)" ? SW_SHOWNOACTIVATE : SW_HIDE);
     // The local endpoint comes from the explicit preset selection or the validated
     // Swift settings snapshot. A UI refresh must not replace a saved loopback port.
     // The URL remains read-only here and Swift revalidates it on save and on test.
-    if (localPreset) setEditTextUtf8(e->settingsApiKey, "");
+    if (localPreset && !editTextUtf8(e->settingsApiKey).empty()) setEditTextUtf8(e->settingsApiKey, "");
     bool supportsConfiguredStt = !none && !e->localOnly && !localPreset;
     if (e->settingsSttEnabled) {
         EnableWindow(e->settingsSttEnabled, supportsConfiguredStt);
@@ -1513,12 +1598,19 @@ void updateProviderFields(UiEngine* e) {
     EnableWindow(e->settingsBaseURL, (none || localPreset || subscription || openCode) ? FALSE : TRUE);
     EnableWindow(e->settingsApiKey, (none || localPreset || subscription) ? FALSE : TRUE);
     if (e->settingsShareDecision) {
-        EnableWindow(e->settingsShareDecision, (localPreset || sharedKey) ? TRUE : FALSE);
-        SetWindowTextW(e->settingsShareDecision, localPreset ? kVisionChoice : L"Usar a mesma chave para decidir");
-        if (!localPreset && !sharedKey) e->controls[e->settingsShareDecision].on = false;
+        EnableWindow(e->settingsShareDecision,sharedKey && !e->localOnly);
+        if (!sharedKey || e->localOnly) e->controls[e->settingsShareDecision].on = false;
+        // The left column is only relevant for shared-key providers.
+        ShowWindow(e->settingsShareDecision,sharedKey && !e->localOnly ? SW_SHOWNOACTIVATE : SW_HIDE);
         invalidateControl(e, e->settingsShareDecision);
     }
+#ifdef EM_SETCUEBANNER
+    if (e->settingsModel) SendMessageW(e->settingsModel,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(
+        label == "OpenCode (Plano Go)" ? L"Escolhe em Modelos Go" : L"Nome do modelo"));
+#endif
     if (e->settingsBaseURL) InvalidateRect(e->settingsBaseURL, nullptr, FALSE);
+    refreshVisionControl(e);
+    updateKeyHint(e);
     if (e->settingsApiKey) InvalidateRect(e->settingsApiKey, nullptr, FALSE);
 }
 
@@ -1536,11 +1628,33 @@ void closeSelectPopup(UiEngine* e) {
     }
 }
 
+// Invalidate both in-flight replies and the list already displayed. A changed
+// provider, key, policy or dialog cannot accept a result from the previous draft.
+void invalidateGoModels(UiEngine* e) {
+    if (!e) return;
+    const bool hadCatalogue = !e->goModelsPending.empty() || !e->goModels.empty();
+    ++e->goModelsCycle;
+    e->goModelsPending.clear();
+    e->goModelsLoadedID.clear();
+    e->goModels.clear();
+    if (e->settingsGoModelsButton) {
+        SetWindowTextW(e->settingsGoModelsButton,L"Modelos Go");
+        EnableWindow(e->settingsGoModelsButton,TRUE);
+    }
+    if (hadCatalogue) {
+        e->settingsStatusText.clear();
+        e->settingsStatusOk=-1;
+        if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
+    }
+}
+
 void applyProviderSelection(UiEngine* e, int index) {
     if (index < 0 || index >= visibleProviderCount(e)) return;
     // Only keep custom values within the same selection. Do not silently pair a
     // newly typed provider key with another provider's previously edited URL.
     if (index != e->selectedProvider) {
+        invalidateGoModels(e);
+        resetVisionConsent(e);
         setEditTextUtf8(e->settingsApiKey, "");
         setEditTextUtf8(e->settingsBaseURL, "");
         setEditTextUtf8(e->settingsModel, "");
@@ -2518,26 +2632,21 @@ constexpr int ID_INV_VOICE = 2004;
 
 struct InvocationLayout {
     int w = 0, h = 0;
-    int upperH = 0, footerH = 0;
-    RECT edit{};
+    RECT label{}, edit{};
     RECT btnVoice{}, btnSend{};
 };
 
-InvocationLayout computeInvocationLayout(HWND hwnd) {
+InvocationLayout computeInvocationLayout(HWND hwnd,int widthLimit=0) {
     InvocationLayout L;
-    L.w = S(hwnd, 548);
-    L.h = S(hwnd, 76);
-    L.upperH = S(hwnd, 48);
-    L.footerH = L.h - L.upperH;
-    int pad = S(hwnd, 12);
-    int gap = S(hwnd, 8);
-    int btnH = S(hwnd, 34);
-    int editH = S(hwnd, 36);
-    L.btnSend = {L.w - pad - S(hwnd, 80), (L.upperH - btnH) / 2,
-                 L.w - pad, (L.upperH + btnH) / 2};
-    L.btnVoice = {L.btnSend.left - gap - S(hwnd, 82), (L.upperH - btnH) / 2,
-                  L.btnSend.left - gap, (L.upperH + btnH) / 2};
-    L.edit = {pad + S(hwnd, 36), (L.upperH - editH) / 2, L.btnVoice.left - pad, (L.upperH + editH) / 2};
+    L.w = widthLimit>0 ? min(S(hwnd,446),max(S(hwnd,230),widthLimit)) : S(hwnd,446);
+    L.h = S(hwnd, 64);
+    const int glyph = S(hwnd, 36), edge = S(hwnd, 15), gap = S(hwnd, 4);
+    const int y = (L.h - glyph) / 2;
+    L.btnSend = { L.w - edge - glyph, y, L.w - edge, y + glyph };
+    L.btnVoice = { L.btnSend.left - gap - glyph, y, L.btnSend.left - gap, y + glyph };
+    const int x = S(hwnd, 55), end = L.btnVoice.left - S(hwnd, 8);
+    L.label = { x, S(hwnd, 10), x + S(hwnd, 68), S(hwnd, 25) };
+    L.edit = { x, S(hwnd, 29), end, S(hwnd, 53) };
     return L;
 }
 
@@ -2547,24 +2656,16 @@ void showInvocationBar(UiEngine* e, int focusVoice);
 
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
-    if (msg == WM_KEYDOWN && e) {
-        if (wParam == VK_RETURN) {
-            closeTrainingPreview(e);
-            wchar_t buffer[2048]{};
-            GetWindowTextW(hwnd, buffer, 2047);
-            std::string text = utf8FromWide(buffer);
-            if (!text.empty()) {
-                fireAction(e, 5, text.c_str());
-            }
-            postCommand(e, [e] { hideInvocationBar(e); });
-            return 0;
-        }
-        if (wParam == VK_ESCAPE) {
-            fireAction(e, 12, "");
-            postCommand(e, [e] { hideInvocationBar(e); });
-            return 0;
-        }
+    if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
+    if (msg == WM_IME_STARTCOMPOSITION) e->invocationComposing = true;
+    if (msg == WM_IME_ENDCOMPOSITION || msg == WM_KILLFOCUS) e->invocationComposing = false;
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
+        InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+    if (msg == WM_KEYDOWN && wParam == VK_RETURN && !e->invocationComposing) {
+        SendMessageW(e->invocationHwnd, WM_COMMAND, MAKEWPARAM(ID_INV_SEND, BN_CLICKED), 0);
+        return 0;
     }
+    if (msg == WM_CHAR && wParam == L'\r' && !e->invocationComposing) return 0;
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
@@ -2576,7 +2677,7 @@ void applyInvocationAppearance(UiEngine* e) {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (e->allowGlass && !e->contrastPill) {
         if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-        const BYTE alpha = e->glassDensity == GlassDensity::dense ? 240 : 218;
+        const BYTE alpha = e->glassDensity == GlassDensity::dense ? 233 : 192;
         if (!SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
     } else if (style & WS_EX_LAYERED) {
@@ -2584,7 +2685,7 @@ void applyInvocationAppearance(UiEngine* e) {
     }
     RECT rc{};
     if (!e->contrastPill && GetClientRect(hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {
-        const int radius = S(hwnd, 26) * 2;
+        const int radius = rc.bottom;
         HRGN region = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, radius, radius);
         if (region && !SetWindowRgn(hwnd, region, TRUE)) DeleteObject(region);
     } else {
@@ -2595,13 +2696,16 @@ void applyInvocationAppearance(UiEngine* e) {
 
 void positionInvocationBar(HWND hwnd) {
     UiEngine* e = g_engine;
-    InvocationLayout L = computeInvocationLayout(hwnd);
     RECT workArea = monitorWorkArea(activeMonitor());
+    InvocationLayout L = computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16));
     int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
     int y = workArea.bottom - L.h - S(hwnd, 32);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, L.w, L.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     // Keep children glued to the layout.
     if (e) {
+        SetWindowPos(e->invocationLabel, nullptr, L.label.left, L.label.top,
+                     L.label.right - L.label.left, L.label.bottom - L.label.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
         SetWindowPos(e->invocationEdit, nullptr, L.edit.left, L.edit.top,
                      L.edit.right - L.edit.left, L.edit.bottom - L.edit.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2620,7 +2724,7 @@ void positionInvocationBar(HWND hwnd) {
 void showInvocationBar(UiEngine* e, int focusVoice) {
     closeTrainingPreview(e);
     if (!e->invocationHwnd) return;
-    SetWindowTextW(e->invocationEdit, L"");
+    if (!e->invocationShown) SetWindowTextW(e->invocationEdit, L"");
     positionInvocationBar(e->invocationHwnd);
     applyInvocationAppearance(e);
     ShowWindow(e->invocationHwnd, SW_SHOW);
@@ -2634,63 +2738,75 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
 void hideInvocationBar(UiEngine* e) {
     if (e->invocationHwnd) {
         ShowWindow(e->invocationHwnd, SW_HIDE);
+        if (e->invocationEdit) SetWindowTextW(e->invocationEdit,L"");
     }
+    e->invocationComposing=false;
     e->invocationShown = false;
 }
 
-// Draws the footer shortcut hints: status text left, Kbd chips right.
+// The native EDIT, STATIC and BUTTON children share the exact same base colour.
+// The compositor blends the entire island with the desktop; the narrow reflective rim
+// is outside their bounds. No captured wallpaper, fake glass or rectangular input panel.
 void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationLayout& L) {
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-    FontFamily monoFam(pickFamily(L"Cascadia Mono", L"Consolas"));
-    Font statusFont(&family, S(hwnd, 11.5f), FontStyleRegular, UnitPixel);
-    Font monoFont(&monoFam, S(hwnd, 11), FontStyleRegular, UnitPixel);
-    Font captionFont(&family, S(hwnd, 11), FontStyleRegular, UnitPixel);
+    Font font(&family, S(hwnd, 10.5f), FontStyleRegular, UnitPixel);
+    SolidBrush ink(colorFromRgb(e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary));
+    const std::wstring status = e->invocationStatusText.empty()
+        ? L"Enter para enviar \u00b7 Esc para fechar" : wideFromUtf8(e->invocationStatusText);
+    StringFormat fmt;
+    fmt.SetLineAlignment(StringAlignmentCenter);
+    fmt.SetFormatFlags(StringFormatFlagsNoWrap);
+    fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+    const REAL left = static_cast<REAL>(L.label.right);
+    if (L.edit.right<=left+S(hwnd,40)) return;
+    RectF line(left, static_cast<REAL>(L.label.top), static_cast<REAL>(L.edit.right) - left,
+               static_cast<REAL>(L.label.bottom - L.label.top));
+    g.DrawString(status.c_str(),-1,&font,line,&fmt,&ink);
+}
 
-    SolidBrush mutedBrush(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)));
-    SolidBrush subtleBrush(Color(255, GetRValue(coss::kSubtleFg), GetGValue(coss::kSubtleFg), GetBValue(coss::kSubtleFg)));
-    SolidBrush kbdText(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-
-    // Footer: status text.
-    std::wstring status = e->invocationStatusText.empty()
-        ? (e->registeredHotkeyVk == 0 ? L"Atalho indispon\u00edvel: usa o \u00edcone junto ao rel\u00f3gio"
-           : (e->registeredHotkeyVk == VK_SPACE && e->registeredHotkeyMods == (MOD_CONTROL | MOD_ALT)
-              ? L"Pronto: Ctrl+Alt+Espa\u00e7o" : L"Pronto: atalho personalizado"))
-        : wideFromUtf8(e->invocationStatusText);
-    StringFormat sf;
-    sf.SetLineAlignment(StringAlignmentCenter);
-    sf.SetTrimming(StringTrimmingEllipsisCharacter);
-    REAL statusW = static_cast<REAL>(L.w) - S(hwnd, 32) - S(hwnd, 230);
-    RectF statusRect(S(hwnd, 16), static_cast<REAL>(L.upperH), statusW, static_cast<REAL>(L.footerH));
-    g.DrawString(status.c_str(), -1, &statusFont, statusRect, &sf, &mutedBrush);
-
-    // Kbd chips: [Enter] enviar  [Esc] fechar — right aligned.
-    auto drawKbd = [&](const wchar_t* key, const wchar_t* caption, REAL rightEdge) {
-        SizeF keySize = measureText(g, key, monoFont, 200);
-        SizeF capSize = measureText(g, caption, captionFont, 200);
-        REAL chipW = keySize.Width + S(hwnd, 16);
-        REAL chipH = S(hwnd, 20);
-        REAL totalW = chipW + S(hwnd, 6) + capSize.Width;
-        REAL x = rightEdge - totalW;
-        REAL y = L.upperH + (L.footerH - chipH) / 2;
-        RectF chip(x, y, chipW, chipH);
-        GraphicsPath cp;
-        roundRectPath(cp, chip, S(hwnd, 5));
-        SolidBrush kb(Color(255, GetRValue(coss::kKbdBg), GetGValue(coss::kKbdBg), GetBValue(coss::kKbdBg)));
-        g.FillPath(&kb, &cp);
-        Pen kbp(Color(255, GetRValue(coss::kKbdBorder), GetGValue(coss::kKbdBorder), GetBValue(coss::kKbdBorder)), 1.0f);
-        g.DrawPath(&kbp, &cp);
-        StringFormat kf;
-        kf.SetAlignment(StringAlignmentCenter);
-        kf.SetLineAlignment(StringAlignmentCenter);
-        g.DrawString(key, -1, &monoFont, chip, &kf, &kbdText);
-        RectF capRect(x + chipW + S(hwnd, 6), y, capSize.Width + S(hwnd, 4), chipH);
-        g.DrawString(caption, -1, &captionFont, capRect, &sf, &subtleBrush);
-        return totalW;
-    };
-    REAL edge = L.w - S(hwnd, 16);
-    edge -= drawKbd(L"Esc", L"fechar", edge);
-    edge -= S(hwnd, 14);
-    drawKbd(L"Enter", L"enviar", edge);
+// Paint only the mark, not a second toolbar. The real buttons retain their
+// native names, tab order, keyboard activation and accessibility roles.
+bool drawComposerAction(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* item) {
+    if (!item || item->CtlType != ODT_BUTTON ||
+        (item->CtlID != ID_INV_SEND && item->CtlID != ID_INV_VOICE)) return false;
+    const int w=item->rcItem.right-item->rcItem.left, h=item->rcItem.bottom-item->rcItem.top;
+    if (w<=0 || h<=0) return true;
+    PaintBuffer buffer(item->hDC,w,h);
+    Graphics g(buffer.dc());
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    const bool hc=e->contrastPill, send=item->CtlID==ID_INV_SEND;
+    g.Clear(colorFromRgb(hc ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput));
+    const auto it=e->controls.find(item->hwndItem);
+    const bool hovered=it!=e->controls.end() && it->second.hovered;
+    const bool pressed=(item->itemState & ODS_SELECTED)!=0 || (it!=e->controls.end() && it->second.pressed);
+    const REAL cx=w/2.0f, cy=h/2.0f, inset=S(parent,3.0f), diam=min(w,h)-2.0f*inset;
+    if (send || hovered || pressed) {
+        const COLORREF tint=hc ? GetSysColor(COLOR_BTNFACE) :
+            (pressed ? RGB(95,95,101) : hovered ? RGB(74,74,80) : RGB(57,57,63));
+        SolidBrush face(colorFromRgb(tint));
+        g.FillEllipse(&face,cx-diam/2,cy-diam/2,diam,diam);
+    }
+    if ((item->itemState & ODS_FOCUS)!=0 || item->hwndItem==GetFocus()) {
+        Pen ring(colorFromRgb(hc ? GetSysColor(COLOR_HIGHLIGHT) : coss::kFgSecondary),S(parent,1.3f));
+        const REAL d=diam+S(parent,3.0f);
+        g.DrawEllipse(&ring,cx-d/2,cy-d/2,d,d);
+    }
+    const COLORREF mark=hc ? GetSysColor((send || hovered || pressed) ? COLOR_BTNTEXT : COLOR_WINDOWTEXT) : coss::kFg;
+    const REAL u=S(parent,1.0f);
+    Pen stroke(colorFromRgb(mark),1.75f*u);
+    stroke.SetStartCap(LineCapRound); stroke.SetEndCap(LineCapRound); stroke.SetLineJoin(LineJoinRound);
+    if (send) {
+        g.DrawLine(&stroke,cx,cy+6*u,cx,cy-6*u);
+        g.DrawLine(&stroke,cx,cy-6*u,cx-5*u,cy-u);
+        g.DrawLine(&stroke,cx,cy-6*u,cx+5*u,cy-u);
+    } else {
+        GraphicsPath mic; roundRectPath(mic,RectF(cx-2.8f*u,cy-7*u,5.6f*u,9*u),2.8f*u);
+        g.DrawPath(&stroke,&mic);
+        g.DrawArc(&stroke,cx-6*u,cy-5*u,12*u,11*u,0.0f,180.0f);
+        g.DrawLine(&stroke,cx,cy+6*u,cx,cy+8*u);
+        g.DrawLine(&stroke,cx-2.5f*u,cy+8*u,cx+2.5f*u,cy+8*u);
+    }
+    return true;
 }
 
 void createInvocationBar(UiEngine* e) {
@@ -2699,6 +2815,7 @@ void createInvocationBar(UiEngine* e) {
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"VersaillesInvocationBar";
+    wc.hCursor = LoadCursorW(nullptr,reinterpret_cast<LPCWSTR>(IDC_ARROW));
     wc.hbrBackground = nullptr;
     RegisterClassExW(&wc);
 
@@ -2706,7 +2823,7 @@ void createInvocationBar(UiEngine* e) {
     e->invocationHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         L"VersaillesInvocationBar", L"Lumi\u00e8re",
-        WS_POPUP,
+        WS_POPUP | WS_CLIPCHILDREN,
         0, 0, L.w, L.h,
         nullptr, nullptr, wc.hInstance, nullptr
     );
@@ -2720,48 +2837,75 @@ void createInvocationBar(UiEngine* e) {
 
     HFONT editFont = makeFont(e->invocationHwnd, 15, FW_NORMAL);
     e->invocationFont = editFont;
-    e->invocationMonoFont = makeFont(e->invocationHwnd, 11, FW_NORMAL, L"Cascadia Mono");
+    e->invocationLabelFont = makeFont(e->invocationHwnd, 11, FW_SEMIBOLD);
+    // Keep the label immediately before the input in the child order for MSAA/UIA.
+    e->invocationLabel = CreateWindowExW(0,L"STATIC",L"&Mensagem",
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,0,0,0,0,
+        e->invocationHwnd,nullptr,wc.hInstance,nullptr);
+    SendMessageW(e->invocationLabel,WM_SETFONT,reinterpret_cast<WPARAM>(e->invocationLabelFont),TRUE);
 
     // Borderless edit over the painted input area.
     e->invocationEdit = CreateWindowExW(0, L"EDIT", L"",
-                                        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                                         L.edit.left, L.edit.top,
                                         L.edit.right - L.edit.left, L.edit.bottom - L.edit.top,
                                         e->invocationHwnd, reinterpret_cast<HMENU>(ID_INV_EDIT), wc.hInstance, nullptr);
+    SendMessageW(e->invocationEdit, EM_SETLIMITTEXT, 32767, 0);
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
 #ifdef EM_SETCUEBANNER
     SendMessageW(e->invocationEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(L"O que queres fazer com o Lumi\u00e8re?"));
+                 reinterpret_cast<LPARAM>(L"Escreve aqui\u2026"));
 #endif
     SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
-    // coss buttons: Falar (IconMic/Outline) + Enviar (Primary).
+    // Native button accessibility names remain available when only their icons are visible.
     e->invocationVoiceBtn = createCossButton(e->invocationHwnd, L"Falar", ID_INV_VOICE,
                                              L.btnVoice.left, L.btnVoice.top,
                                              L.btnVoice.right - L.btnVoice.left,
                                              L.btnVoice.bottom - L.btnVoice.top,
                                              kBtnIconMic, editFont, wc.hInstance);
-    createCossButton(e->invocationHwnd, L"Enviar", ID_INV_SEND,
+    HWND sendButton = createCossButton(e->invocationHwnd, L"Enviar", ID_INV_SEND,
                      L.btnSend.left, L.btnSend.top,
                      L.btnSend.right - L.btnSend.left,
                      L.btnSend.bottom - L.btnSend.top,
                      kBtnPrimary, editFont, wc.hInstance);
+    // Hover labels are local, static and owned by the invocation window.
+    HWND tips=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE,TOOLTIPS_CLASSW,nullptr,
+        WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,0,0,0,0,e->invocationHwnd,nullptr,wc.hInstance,nullptr);
+    auto describe=[&](HWND control,const wchar_t* name) {
+        if (!tips || !control) return;
+        TOOLINFOW tool{}; tool.cbSize=sizeof(tool); tool.hwnd=e->invocationHwnd;
+        tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS; tool.uId=reinterpret_cast<UINT_PTR>(control);
+        tool.lpszText=const_cast<wchar_t*>(name);
+        SendMessageW(tips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));
+    };
+    describe(e->invocationVoiceBtn,L"Falar");
+    describe(sendButton,L"Enviar mensagem (Enter)");
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg==WM_LBUTTONDOWN && eng && eng->invocationEdit && GetForegroundWindow()==hwnd) {
+        // Clicking the glass padding beside the input also focuses the native field.
+        RECT client{}; GetClientRect(hwnd,&client);
+        const auto layout=computeInvocationLayout(hwnd,client.right);
+        if (GET_X_LPARAM(lParam)<layout.btnVoice.left) SetFocus(eng->invocationEdit);
+        return 0;
+    }
     if (msg == WM_COMMAND && eng) {
         int id = LOWORD(wParam);
-        if (id == ID_INV_SEND) {
+        if (id == ID_INV_SEND && HIWORD(wParam)==BN_CLICKED && eng->invocationShown) {
+            const std::string text = editTextUtf8(eng->invocationEdit);
+            if (text.find_first_not_of(" \t\r\n")==std::string::npos) {
+                SetFocus(eng->invocationEdit);
+                return 0;
+            }
             closeTrainingPreview(eng);
-            wchar_t buffer[2048]{};
-            GetWindowTextW(eng->invocationEdit, buffer, 2047);
-            std::string text = utf8FromWide(buffer);
-            if (!text.empty()) fireAction(eng, 5, text.c_str());
+            fireAction(eng, 5, text.c_str());
             hideInvocationBar(eng);
             return 0;
         }
-        if (id == ID_INV_VOICE) {
+        if (id == ID_INV_VOICE && HIWORD(wParam)==BN_CLICKED && eng->invocationShown) {
             closeTrainingPreview(eng);
             fireAction(eng, 6, "toggle");
             return 0;
@@ -2769,7 +2913,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
     if (msg == WM_DRAWITEM && eng) {
         const DRAWITEMSTRUCT* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
-        if (drawOwnerDrawItem(eng, hwnd, dis)) return TRUE;
+        if (drawComposerAction(eng, hwnd, dis)) return TRUE;
     }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
@@ -2782,25 +2926,25 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             Graphics g(buffer.dc());
             g.SetSmoothingMode(SmoothingModeAntiAlias);
             g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-            InvocationLayout L = computeInvocationLayout(hwnd);
+            InvocationLayout L = computeInvocationLayout(hwnd,w);
             // One neutral smoked-glass capsule, not a separate rectangular command palette.
             const bool contrast = eng && eng->contrastPill;
             const COLORREF fill = contrast ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput;
             SolidBrush body(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
             g.FillRectangle(&body, 0, 0, w, h);
             if (eng && eng->allowGlass && !contrast) {
-                RectF sheenRect(0.0f, 0.0f, static_cast<REAL>(w), static_cast<REAL>(L.upperH));
+                RectF sheenRect(0.0f, 0.0f, static_cast<REAL>(w), S(hwnd, 7.0f));
                 const BYTE sheen = eng->glassDensity == GlassDensity::dense ? 14 : 32;
-                LinearGradientBrush reflection(sheenRect, Color(sheen,255,255,255),Color(0,255,255,255),LinearGradientModeForwardDiagonal);
+                LinearGradientBrush reflection(sheenRect, Color(sheen,255,255,255),Color(0,255,255,255),LinearGradientModeVertical);
                 g.FillRectangle(&reflection,sheenRect);
             }
             const RectF outline(1.0f,1.0f,static_cast<REAL>(w)-2.0f,static_cast<REAL>(h)-2.0f);
             GraphicsPath frame;
-            if (!contrast) roundRectPath(frame, outline, S(hwnd, 26)); else frame.AddRectangle(outline);
+            if (!contrast) roundRectPath(frame, outline, outline.Height/2.0f); else frame.AddRectangle(outline);
             Pen outer(contrast ? Color(255, GetRValue(GetSysColor(COLOR_WINDOWTEXT)), GetGValue(GetSysColor(COLOR_WINDOWTEXT)), GetBValue(GetSysColor(COLOR_WINDOWTEXT))) : Color(105,225,230,235), 1.0f);
             g.DrawPath(&outer,&frame);
-            drawLumiereStar(g, static_cast<REAL>(S(hwnd, 25)), L.upperH / 2.0f, static_cast<REAL>(S(hwnd, 12)), contrast);
-            // Footer hints.
+            drawLumiereStar(g, S(hwnd, 29.0f), h/2.0f, S(hwnd, 12.0f), contrast);
+            // Keyboard hints share the message header.
             if (eng) drawInvocationChrome(eng, hwnd, g, L);
             g.Flush(FlushIntentionSync);
         }
@@ -2810,7 +2954,8 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
         const bool contrast = eng && eng->contrastPill;
-        SetTextColor(hdc, contrast ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFg);
+        const bool label=eng && reinterpret_cast<HWND>(lParam)==eng->invocationLabel;
+        SetTextColor(hdc, contrast ? GetSysColor(COLOR_WINDOWTEXT) : (label ? coss::kFgSecondary : coss::kFg));
         SetBkColor(hdc, contrast ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput);
         static HBRUSH inputBrush = CreateSolidBrush(coss::kInvocationInput);
         return reinterpret_cast<LRESULT>(contrast ? GetSysColorBrush(COLOR_WINDOW) : inputBrush);
@@ -2821,6 +2966,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_DESTROY) {
         if (eng) {
             eng->invocationHwnd = nullptr;
+            eng->invocationLabel = nullptr;
             eng->invocationEdit = nullptr;
             eng->invocationVoiceBtn = nullptr;
             eng->invocationShown = false;
@@ -2851,6 +2997,8 @@ constexpr int ID_SET_BROWSER_HISTORY = 3012;
 constexpr int ID_SET_LOWERS_SOUND = 3013;
 constexpr int ID_SET_SHARE_DECISION = 3014;
 constexpr int ID_SET_PERSONAL_WORDS = 3015;
+constexpr int ID_SET_GO_MODELS = 3020;
+constexpr int ID_SET_VISION = 3021;
 
 void populateSapiChoice(UiEngine* e,const std::string& json) {
     HWND combo=e->settingsSapiVoice;
@@ -2880,8 +3028,9 @@ void populateSapiChoice(UiEngine* e,const std::string& json) {
         if(!add(L"Voz remota j\u00e1 configurada",{},false)) { unavailable(); return; }
         selected=0;
     }
-    const std::wstring automatic = !known ? L"Autom\u00e1tica PT-PT (lista indispon\u00edvel)" :
-        voices.empty() ? L"Autom\u00e1tica PT-PT (sem voz listada)" : L"Autom\u00e1tica PT-PT";
+    const bool complete = jsonGetBool(json,"sapiPortugalInventoryComplete",known);
+    const std::wstring automatic = !known || (!complete && voices.empty()) ? L"Lista de vozes indispon\u00edvel" :
+        voices.empty() ? L"Sem voz PT-PT instalada" : L"Voz local PT-PT (autom\u00e1tica)";
     const int automaticIndex=static_cast<int>(e->settingsSapiChoices.size());
     if(!add(automatic,{},true)) { unavailable(); return; }
     if(!remote && stored.empty()) selected=automaticIndex;
@@ -2889,7 +3038,7 @@ void populateSapiChoice(UiEngine* e,const std::string& json) {
     for(const auto& voice:voices) if(voice.id==stored) { found=true; break; }
     if(!remote && !stored.empty() && !found) {
         selected=static_cast<int>(e->settingsSapiChoices.size());
-        if(!add(L"Voz anterior indispon\u00edvel",std::string(stored),false)) { unavailable(); return; }
+        if(!add(L"Voz escolhida indispon\u00edvel",std::string(stored),false)) { unavailable(); return; }
     }
     for(const auto& voice:voices) {
         const int index=static_cast<int>(e->settingsSapiChoices.size());
@@ -2916,6 +3065,7 @@ std::string settingsFormJSON(UiEngine* e) {
     if (language < 0 || language >= kSpeechChoiceCount) language = 0;
     std::string json = "{";
     json += "\"sessionProviderPolicy\":\"" + std::string(e->localOnly ? "localOnly" : "configured") + "\",";
+    if (!e->goModelsLoadedID.empty()) json += "\"catalogRequestID\":\""+e->goModelsLoadedID+"\",";
     json += "\"speechLanguage\":\"" + std::string(kSpeechChoices[language].wire) + "\",";
     // Merely opening/saving settings must not change a saved local or remote voice.
     if (e->settingsSapiChanged && e->settingsSapiVoice) {
@@ -2929,7 +3079,9 @@ std::string settingsFormJSON(UiEngine* e) {
     json += "\"apiKey\":\"" + jsonEscape(editTextUtf8(e->settingsApiKey)) + "\",";
     bool localModel = isLocalPreset(e->selectedProvider);
     json += "\"shareForDecision\":" + std::string(!localModel && checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
-    json += "\"supportsVision\":" + std::string(localModel && checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
+    const bool imageConsent=visionEligible(e) && checkedOf(e->settingsVision);
+    json += "\"supportsVision\":" + std::string(localModel && imageConsent ? "true" : "false") + ",";
+    json += "\"allowRemoteVision\":" + std::string(remoteVisionEligible(e) && imageConsent ? "true" : "false") + ",";
     json += "\"sttEnabled\":" + std::string(checkedOf(e->settingsSttEnabled) ? "true" : "false") + ",";
     json += "\"sttModel\":\"" + jsonEscape(editTextUtf8(e->settingsSttModel)) + "\",";
     json += "\"personalWords\":\"" + jsonEscape(editTextUtf8(e->settingsPersonalWords)) + "\",";
@@ -2941,6 +3093,7 @@ std::string settingsFormJSON(UiEngine* e) {
 }
 
 void populateSettingsForm(UiEngine* e, const std::string& json) {
+    invalidateGoModels(e);
     setEditTextUtf8(e->settingsBaseURL, jsonGetString(json, "baseURL", ""));
     setEditTextUtf8(e->settingsModel, jsonGetString(json, "model", ""));
     setEditTextUtf8(e->settingsSttModel, jsonGetString(json, "sttModel", ""));
@@ -2951,16 +3104,17 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     // user an existing key is preserved when the field is left empty.
     bool hasKey = jsonGetBool(json, "hasApiKey", false);
     setEditTextUtf8(e->settingsApiKey, "");
-    if (e->settingsApiKey) {
-#ifdef EM_SETCUEBANNER
-        SendMessageW(e->settingsApiKey, EM_SETCUEBANNER, TRUE,
-                     reinterpret_cast<LPARAM>(hasKey ? L"Chave guardada (deixa em branco para a manter)" : L"Chave da API"));
-#endif
-    }
+    e->savedKeyProvider = -1;
+    e->savedKeyURL.clear();
+    e->offlinePortugalDictationAvailable = jsonGetBool(json,"offlinePortugalDictationAvailable",false);
     e->localOnly = jsonGetString(json, "sessionProviderPolicy", "localOnly") != "configured";
     if (e->settingsPolicyCombo) SendMessageW(e->settingsPolicyCombo, CB_SETCURSEL, e->localOnly ? 0 : 1, 0);
     int idx = providerIndexForLabel(jsonGetString(json, "providerType", "none"));
     e->selectedProvider = (idx >= 0 && idx < visibleProviderCount(e)) ? idx : 0;
+    if (hasKey && idx == e->selectedProvider && idx > 0) {
+        e->savedKeyProvider = idx;
+        e->savedKeyURL = editTextUtf8(e->settingsBaseURL);
+    }
     syncSelectTriggerText(e);
     if (e->settingsSpeechLanguage) {
         int language = speechChoiceIndex(jsonGetString(json, "speechLanguage", "portuguesePortugal"));
@@ -2973,7 +3127,8 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
             invalidateControl(e, hwnd);
         }
     };
-    setSwitch(e->settingsShareDecision, jsonGetBool(json, isLocalPreset(e->selectedProvider) ? "supportsVision" : "shareForDecision", false));
+    setSwitch(e->settingsShareDecision, jsonGetBool(json,"shareForDecision",false));
+    setSwitch(e->settingsVision, jsonGetBool(json,isLocalPreset(e->selectedProvider) ? "supportsVision" : "allowRemoteVision",false));
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", false));
@@ -3024,7 +3179,7 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     L.frame1.left = padX; L.frame1.top = y; L.frame1.right = contentRight;
     L.panel1.left = padX + framePad; L.panel1.top = panelTop1; L.panel1.right = contentRight - framePad;
     int fieldBlock = labelH + fieldGap + ctrlH; // 51
-    int shareRowH = px(26);
+    int shareRowH = px(34);
     int statusSlotH = px(24);
     int panel1ContentH = fieldBlock * 2 + rowGap * 3 + shareRowH + statusSlotH;
     int panel1H = panelPadY * 2 + panel1ContentH;
@@ -3049,9 +3204,15 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     placeField(L.lblApiKey, L.boxApiKey, colX2, cy, colW2);
     cy += fieldBlock + rowGap;
     // Row 3: Shared-key decision toggle (QuebraGalho / OpenCode).
-    L.rowShareDecision = {fx, cy, L.panel1.right - panelPadX, cy + shareRowH};
-    L.swShareDecision = {L.panel1.right - panelPadX - px(38), cy + (shareRowH - px(22)) / 2,
-                         L.panel1.right - panelPadX, cy + (shareRowH - px(22)) / 2 + px(22)};
+    // Distinct visual and accessible controls. The vision choice has the wider
+    // column; a shared key only supplies credentials for model decisions.
+    const int right=L.panel1.right-panelPadX;
+    const int shareEnd=fx+px(182);
+    const int ySwitch=cy+(shareRowH-px(26))/2;
+    L.rowShareDecision={fx,cy,shareEnd,cy+shareRowH};
+    L.swShareDecision={shareEnd-px(42),ySwitch,shareEnd,ySwitch+px(26)};
+    L.rowVision={shareEnd+px(14),cy,right,cy+shareRowH};
+    L.swVision={right-px(42),ySwitch,right,ySwitch+px(26)};
     cy += shareRowH + rowGap;
     // Inline status alert slot at the bottom of the panel.
     L.statusSlot = {fx, cy, L.panel1.right - panelPadX, cy + statusSlotH};
@@ -3145,11 +3306,11 @@ void relayoutSettings(UiEngine* e) {
     // across DPI changes (old handles were just deleted above).
     HWND fontChildren[] = {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
-        e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
+        e->settingsShareDecision,e->settingsVision, e->settingsSttModel, e->settingsPersonalWords,
         e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage,
         e->settingsSapiVoiceLabel,e->settingsSapiVoice,e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
-        GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
+        e->settingsGoModelsButton, GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
     for (HWND c : fontChildren) {
         if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(e->setFontEdit), TRUE);
@@ -3190,6 +3351,7 @@ void relayoutSettings(UiEngine* e) {
         }
     }
     move(e->settingsShareDecision, L.swShareDecision);
+    move(e->settingsVision,L.swVision);
     move(e->settingsSttEnabled, L.swStt);
     move(e->settingsSilent, L.swSilent);
     move(e->settingsBrowserHistory, L.swBrowserHistory);
@@ -3199,6 +3361,8 @@ void relayoutSettings(UiEngine* e) {
     HWND closeBtn = GetDlgItem(hwnd, ID_SET_CLOSE);
     HWND saveBtn = GetDlgItem(hwnd, ID_SET_SAVE);
     move(testBtn, L.btnTest);
+    move(e->settingsGoModelsButton, RECT{L.btnTest.right+S(hwnd,8), L.btnTest.top,
+        L.btnTest.right+S(hwnd,132), L.btnTest.bottom});
     move(closeBtn, L.btnClose);
     move(saveBtn, L.btnSave);
     InvalidateRect(hwnd, nullptr, TRUE);
@@ -3237,7 +3401,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     // ---- Header ----
     const wchar_t* titleText = e->settingsOnboarding ? L"Bem-vindo ao Lumi\u00e8re" : L"Defini\u00e7\u00f5es";
     const wchar_t* subText = e->localOnly
-        ? L"Vis\u00e3o: requer um modelo multimodal. O ditado local ainda n\u00e3o est\u00e1 dispon\u00edvel."
+        ? L"O Lumi\u00e8re usa o fornecedor local. As imagens exigem a tua permiss\u00e3o."
         : L"Guarda o modo antes do teste. O fornecedor externo pode receber dados.";
     drawLumiereStar(g, px(35), px(31), px(12), e->contrastPill);
     g.DrawString(titleText, -1, fTitle.get(), PointF(px(57), px(20)), &leftFmt, &fgBrush);
@@ -3392,12 +3556,26 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     drawFieldLabel(L.lblProvider, L"Fornecedor");
     drawFieldLabel(L.lblBaseURL, L"Endere\u00e7o base");
     drawFieldLabel(L.lblModel, L"Modelo");
-    drawFieldLabel(L.lblApiKey, L"Chave da API");
-    g.DrawString(isLocalPreset(e->selectedProvider) ? kVisionChoice : L"Usar a mesma chave tamb\u00e9m para decidir (QuebraGalho / OpenCode)", -1, fSmall.get(),
-                 RectF(static_cast<REAL>(L.rowShareDecision.left), static_cast<REAL>(L.rowShareDecision.top),
-                       static_cast<REAL>(L.swShareDecision.left - L.rowShareDecision.left - px(10)),
-                       static_cast<REAL>(L.rowShareDecision.bottom - L.rowShareDecision.top)),
-                 &leftFmt, &secondaryBrush);
+    drawFieldLabel(L.lblApiKey, hasKeyForSelectedProvider(e) ? L"Chave da API \u00b7 guardada" : L"Chave da API");
+    const bool visionLocal=isLocalPreset(e->selectedProvider);
+    const bool shareAvailable=e->settingsShareDecision && IsWindowVisible(e->settingsShareDecision);
+    auto labelConsent=[&](const RECT& row,const RECT& toggle,const wchar_t* title,const wchar_t* detail) {
+        StringFormat fmt; fmt.SetFormatFlags(StringFormatFlagsNoWrap); fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        const REAL width=static_cast<REAL>(toggle.left-row.left)-px(6);
+        RectF titleRect(static_cast<REAL>(row.left),static_cast<REAL>(row.top),width,px(18));
+        RectF detailRect(titleRect.X,titleRect.Y+px(17),width,px(16));
+        g.DrawString(title,-1,fLabel.get(),titleRect,&fmt,&fgBrush);
+        g.DrawString(detail,-1,fSmall.get(),detailRect,&fmt,&secondaryBrush);
+    };
+    if (shareAvailable) {
+        labelConsent(L.rowShareDecision,L.swShareDecision,L"Mesma chave",L"Usar para decidir");
+    }
+    RECT visionRow=L.rowVision;
+    if (!shareAvailable) visionRow.left=L.rowShareDecision.left;
+    labelConsent(visionRow,L.swVision,
+        visionLocal ? L"Capturas do ecr\u00e3 \u00b7 modelo local" : L"Capturas do ecr\u00e3 \u00b7 destino externo",
+        visionLocal ? L"O servidor local pode encaminhar dados." :
+            remoteVisionEligible(e) ? L"Permitir envio de imagens" : L"Configura um fornecedor HTTPS.");
 
     // Frame 2 rows: title + description left, switch right (switch is a child).
     auto drawRowLabel = [&](const RECT& row, const wchar_t* title, const wchar_t* desc) {
@@ -3408,12 +3586,12 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(19))), &leftFmt,
                      &mutedBrush);
     };
-    const bool localVoiceUnavailable = e->localOnly || isLocalPreset(e->selectedProvider);
-    drawRowLabel(L.rowStt, L"Reconhecimento de voz", localVoiceUnavailable
-        ? L"Reconhecimento local ainda indispon\u00edvel. Podes escrever."
-        : (e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled)
-            ? L"Usa o microfone na barra de comandos"
-            : L"Escolhe um fornecedor para configurar a voz."));
+    const wchar_t* dictationHint = e->localOnly
+        ? (e->offlinePortugalDictationAvailable ? L"Ditado PT-PT: verifica o modelo ao iniciar." : L"Sem ditado local. Podes escrever.")
+        : isLocalPreset(e->selectedProvider) ? L"Para ditado local, escolhe o modo local."
+        : e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled) ? L"Ditado pelo fornecedor configurado."
+        : L"Escolhe um fornecedor para o ditado.";
+    drawRowLabel(L.rowStt,L"Reconhecimento de voz",dictationHint);
     drawRowLabel(L.rowPersonalWords, L"Vocabul\u00e1rio pessoal", L"Separa os nomes com v\u00edrgulas");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
@@ -3433,20 +3611,20 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
 
     // ---- Status alert inside frame 1 ----
     if (!e->settingsStatusText.empty() && e->settingsStatusOk >= 0) {
-        bool ok = e->settingsStatusOk != 0;
+        const bool ok=e->settingsStatusOk==1, pending=e->settingsStatusOk==2;
         RectF ar(static_cast<REAL>(L.statusSlot.left), static_cast<REAL>(L.statusSlot.top),
                  static_cast<REAL>(L.statusSlot.right - L.statusSlot.left),
                  static_cast<REAL>(L.statusSlot.bottom - L.statusSlot.top));
         GraphicsPath ap;
         roundRectPath(ap, ar, px(8));
-        Color fill = ok ? Color(30, 16, 185, 129) : Color(30, 239, 68, 68);
-        Color bord = ok ? Color(72, 16, 185, 129) : Color(78, 239, 68, 68);
+        Color fill = pending ? Color(24,181,181,192) : ok ? Color(30,16,185,129) : Color(30,239,68,68);
+        Color bord = pending ? Color(62,181,181,192) : ok ? Color(72,16,185,129) : Color(78,239,68,68);
         SolidBrush fb(fill);
         g.FillPath(&fb, &ap);
         Pen bp(bord, 1.0f);
         g.DrawPath(&bp, &ap);
-        COLORREF dot = ok ? coss::kSuccessDot : coss::kDestructiveDot;
-        COLORREF txt = ok ? coss::kSuccessText : coss::kDestructiveText;
+        COLORREF dot = pending ? coss::kMutedFg : ok ? coss::kSuccessDot : coss::kDestructiveDot;
+        COLORREF txt = pending ? coss::kFgSecondary : ok ? coss::kSuccessText : coss::kDestructiveText;
         REAL d = px(8);
         SolidBrush db(Color(255, GetRValue(dot), GetGValue(dot), GetBValue(dot)));
         g.FillEllipse(&db, ar.X + px(12), ar.Y + (ar.Height - d) / 2, d, d);
@@ -3464,6 +3642,78 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                static_cast<REAL>(L.clientW), static_cast<REAL>(L.footerTop) + 0.5f);
 }
 
+bool parseGoModelIDs(const std::string& json,std::vector<std::string>& result) {
+    if (json.size()>128*1024) return false;
+    size_t i=0;
+    if (!takeJsonChar(json,i,'[')) return false;
+    skipJsonSpace(json,i);
+    std::vector<std::string> parsed;
+    if (i<json.size() && json[i]!=']') {
+        for (;;) {
+            std::string id;
+            if (parsed.size()>=256 || !readVoiceJsonString(json,i,id,256) || id.empty()) return false;
+            for (const unsigned char c:id)
+                if (!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
+                      c=='-'||c=='_'||c=='.'||c==':'||c=='/')) return false;
+            bool duplicate=false; for (const auto& seen:parsed) if (seen==id) { duplicate=true; break; }
+            if (!duplicate) parsed.push_back(std::move(id));
+            skipJsonSpace(json,i);
+            if (i>=json.size() || json[i]!=',') break;
+            ++i;
+        }
+    }
+    if (!takeJsonChar(json,i,']')) return false;
+    skipJsonSpace(json,i);
+    if (i!=json.size()) return false;
+    result=std::move(parsed); return true;
+}
+
+void goModelAction(UiEngine* e) {
+    if (!e || !e->settingsHwnd || !e->settingsGoModelsButton || !IsWindowVisible(e->settingsHwnd) ||
+        e->localOnly || providerLabelUtf8(e->selectedProvider)!="OpenCode (Plano Go)" ||
+        !e->goModelsPending.empty()) return;
+    if (!e->goModels.empty()) {
+        // Use the system menu for keyboard and assistive-technology navigation.
+        // Never pop it up asynchronously while the user is typing elsewhere.
+        const auto snapshot=e->goModels;
+        const auto cycle=e->goModelsCycle;
+        HMENU list=CreatePopupMenu();
+        if (!list) return;
+        bool ok=true;
+        const std::string current=editTextUtf8(e->settingsModel);
+        for (size_t i=0;ok && i<snapshot.size();++i) {
+            const std::wstring name=wideFromUtf8(snapshot[i]);
+            ok=AppendMenuW(list,MF_STRING|(current==snapshot[i]?MF_CHECKED:0),i+1,name.c_str())!=FALSE;
+        }
+        constexpr UINT refreshID=1000;
+        ok=ok && AppendMenuW(list,MF_SEPARATOR,0,nullptr) && AppendMenuW(list,MF_STRING,refreshID,L"Actualizar lista");
+        RECT anchor{};
+        const UINT choice=ok && GetWindowRect(e->settingsGoModelsButton,&anchor) ?
+            TrackPopupMenuEx(list,TPM_LEFTALIGN|TPM_BOTTOMALIGN|TPM_NONOTIFY|TPM_RETURNCMD,
+                             anchor.left,anchor.top,e->settingsHwnd,nullptr) : 0;
+        DestroyMenu(list);
+        if (!choice || cycle!=e->goModelsCycle || e->goModels!=snapshot || !IsWindowVisible(e->settingsHwnd)) return;
+        if (choice<=snapshot.size()) {
+            setEditTextUtf8(e->settingsModel,snapshot[choice-1]);
+            SetFocus(e->settingsModel);
+            return;
+        }
+        if (choice!=refreshID) return;
+        invalidateGoModels(e);
+    }
+    if (++e->goModelsCycle==0) ++e->goModelsCycle;
+    e->goModelsPending=std::to_string(e->goModelsCycle);
+    std::string request="{\"catalogRequestID\":\""+e->goModelsPending+
+        "\",\"sessionProviderPolicy\":\"configured\",\"providerType\":\"OpenCode (Plano Go)\",\"baseURL\":\""+
+        jsonEscape(editTextUtf8(e->settingsBaseURL))+"\",\"apiKey\":\""+jsonEscape(editTextUtf8(e->settingsApiKey))+"\"}";
+    SetWindowTextW(e->settingsGoModelsButton,L"A consultar\u2026");
+    EnableWindow(e->settingsGoModelsButton,FALSE);
+    e->settingsStatusText="A consultar os modelos do plano Go.";
+    e->settingsStatusOk=2;
+    InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
+    fireAction(e,14,request.c_str());
+}
+
 void destroySelectPopupIfOpen(UiEngine* e) {
     closeSelectPopup(e);
 }
@@ -3472,10 +3722,17 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_COMMAND && e) {
         int id = LOWORD(wParam);
-        if (id == ID_SET_MODEL && HIWORD(wParam) == EN_CHANGE && isLocalPreset(e->selectedProvider) && e->settingsShareDecision) {
-            // A different local model requires a fresh decision about sending screen images.
-            e->controls[e->settingsShareDecision].on = false;
-            invalidateControl(e, e->settingsShareDecision);
+        if ((id == ID_SET_APIKEY || id == ID_SET_BASEURL) && HIWORD(wParam) == EN_CHANGE) {
+            invalidateGoModels(e);
+            resetVisionConsent(e);
+            if (id == ID_SET_BASEURL) updateKeyHint(e);
+        }
+        if (id==ID_SET_MODEL && HIWORD(wParam)==EN_CHANGE) resetVisionConsent(e);
+        if (id==ID_SET_VISION && HIWORD(wParam)==BN_CLICKED &&
+            reinterpret_cast<HWND>(lParam)==e->settingsVision && IsWindowEnabled(e->settingsVision) && visionEligible(e)) {
+            e->controls[e->settingsVision].on=!e->controls[e->settingsVision].on;
+            refreshVisionControl(e);
+            return 0;
         }
         if (id == ID_SET_SAPI_VOICE && HIWORD(wParam) == CBN_SELCHANGE &&
             reinterpret_cast<HWND>(lParam) == e->settingsSapiVoice) {
@@ -3483,6 +3740,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         if (id == ID_SET_POLICY && HIWORD(wParam) == CBN_SELCHANGE) {
+            invalidateGoModels(e);
+            resetVisionConsent(e);
             e->localOnly = SendMessageW(e->settingsPolicyCombo, CB_GETCURSEL, 0, 0) != 1;
             closeSelectPopup(e);
             if (e->selectedProvider >= visibleProviderCount(e)) applyProviderSelection(e, 0);
@@ -3493,6 +3752,9 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (id == ID_SET_PROVIDER && HIWORD(wParam) == BN_CLICKED) {
             openSelectPopup(e);
             return 0;
+        }
+        if (id == ID_SET_GO_MODELS && HIWORD(wParam)==BN_CLICKED) {
+            goModelAction(e); return 0;
         }
         if (id == ID_SET_TEST) {
             if (e->selectedProvider <= 0 || e->selectedProvider >= visibleProviderCount(e)) return 0;
@@ -3509,10 +3771,12 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         if (id == ID_SET_SAVE) {
             std::string json = settingsFormJSON(e);
+            invalidateGoModels(e);
             fireAction(e, 10, json.c_str());
             return 0;
         }
         if (id == ID_SET_CLOSE) {
+            invalidateGoModels(e);
             closeSelectPopup(e);
             ShowWindow(hwnd, SW_HIDE);
             return 0;
@@ -3564,7 +3828,9 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         static HBRUSH inputBrush = CreateSolidBrush(coss::kInputBg);
         return reinterpret_cast<LRESULT>(inputBrush);
     }
+    if (msg==WM_SHOWWINDOW && !wParam && e) invalidateGoModels(e);
     if (msg == WM_CLOSE) {
+        invalidateGoModels(e);
         closeSelectPopup(e);
         ShowWindow(hwnd, SW_HIDE);
         return 0;
@@ -3588,12 +3854,13 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsSpeechLanguage = nullptr;
             e->settingsSapiVoiceLabel=e->settingsSapiVoice=nullptr;
             e->settingsSapiChoices.clear(); e->settingsSapiChanged=false;
-            e->settingsTestButton = nullptr;
+            e->settingsTestButton = e->settingsGoModelsButton = nullptr;
+            e->goModels.clear(); e->goModelsPending.clear(); e->goModelsLoadedID.clear();
             e->settingsProvider = nullptr;
             e->settingsBaseURL = nullptr;
             e->settingsModel = nullptr;
             e->settingsApiKey = nullptr;
-            e->settingsShareDecision = nullptr;
+            e->settingsShareDecision = e->settingsVision = nullptr;
             e->settingsSttEnabled = nullptr;
             e->settingsSttModel = nullptr;
             e->settingsPersonalWords = nullptr;
@@ -3686,6 +3953,9 @@ void createSettingsWindow(UiEngine* e) {
                                                 L.swShareDecision.right - L.swShareDecision.left,
                                                 L.swShareDecision.bottom - L.swShareDecision.top,
                                                 kBtnSwitch, e->setFontEdit, inst);
+    e->settingsVision=createCossButton(hwnd,L"Permitir capturas do ecr\u00e3: n\u00e3o",ID_SET_VISION,
+        L.swVision.left,L.swVision.top,L.swVision.right-L.swVision.left,L.swVision.bottom-L.swVision.top,
+        kBtnSwitch,e->setFontEdit,inst);
     e->settingsSttModel = createCossInput(hwnd, ID_SET_STT_MODEL, L.boxSttModel, false,
                                           e->setFontEdit, inst, L"whisper-1");
     e->settingsPersonalWords = createCossInput(hwnd, ID_SET_PERSONAL_WORDS, L.boxPersonalWords, false,
@@ -3727,7 +3997,7 @@ void createSettingsWindow(UiEngine* e) {
 
     // SAPI is output only and this choice only applies to European Portuguese.
     // The native label and combo remain separate from the recognition switch.
-    e->settingsSapiVoiceLabel=CreateWindowExW(0,L"STATIC",L"Resposta PT-PT (SAPI):",
+    e->settingsSapiVoiceLabel=CreateWindowExW(0,L"STATIC",L"Voz da resposta (PT-PT):",
         WS_CHILD | WS_VISIBLE,0,0,0,0,hwnd,nullptr,inst,nullptr);
     e->settingsSapiVoice=CreateWindowExW(0,L"COMBOBOX",L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
@@ -3743,6 +4013,9 @@ void createSettingsWindow(UiEngine* e) {
                      L.btnTest.left, L.btnTest.top,
                      L.btnTest.right - L.btnTest.left, L.btnTest.bottom - L.btnTest.top,
                      kBtnOutline, e->setFontEdit, inst);
+    e->settingsGoModelsButton = createCossButton(hwnd,L"Modelos Go",ID_SET_GO_MODELS,
+        L.btnTest.right+S(hwnd,8),L.btnTest.top,S(hwnd,124),L.btnTest.bottom-L.btnTest.top,
+        kBtnOutline,e->setFontEdit,inst);
     createCossButton(hwnd, L"Fechar", ID_SET_CLOSE,
                      L.btnClose.left, L.btnClose.top,
                      L.btnClose.right - L.btnClose.left, L.btnClose.bottom - L.btnClose.top,
@@ -3815,6 +4088,15 @@ constexpr UINT ID_TRAY_TRAINING_SENSITIVE = 1011;
 constexpr UINT ID_TRAY_GLASS_ORIGINAL = 1012;
 constexpr UINT ID_TRAY_GLASS_DENSE = 1013;
 constexpr UINT ID_TRAY_GLASS_OPAQUE = 1014;
+constexpr UINT ID_TRAY_HOTKEY_FIRST = 1015;
+struct ShortcutChoice { UINT mods,vk; const wchar_t* name; const char* wire; };
+constexpr ShortcutChoice kShortcutChoices[] = {
+    { MOD_CONTROL|MOD_ALT,VK_SPACE,L"Ctrl+Alt+Espa\u00e7o (predefinido)","3,32" },
+    { MOD_CONTROL|MOD_SHIFT,VK_SPACE,L"Ctrl+Shift+Espa\u00e7o","6,32" },
+    { MOD_CONTROL|MOD_ALT,'L',L"Ctrl+Alt+L","3,76" },
+    { 0,0,L"Sem atalho (abrir pelo \u00edcone)","0,0" }
+};
+constexpr UINT kShortcutCount=sizeof(kShortcutChoices)/sizeof(kShortcutChoices[0]);
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
@@ -3882,14 +4164,29 @@ void showTrayMenu(UiEngine* e) {
         AppendMenuW(menu, MF_STRING, ID_TRAY_REVIEW, L"&Ler e decidir com o teclado\u2026");
         AppendMenuW(menu, MF_STRING, ID_TRAY_RECUSAR, L"&Recusar a a\u00e7\u00e3o pendente");
     }
-    if (e->registeredHotkeyVk == 0)
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Atalho global indispon\u00edvel");
+    if (!e->registeredHotkeyVk)
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, e->hotkeyDisabled ?
+            L"Atalho desactivado; o \u00edcone continua dispon\u00edvel" : L"Atalho global indispon\u00edvel");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir o Lumi\u00e8re");
     AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, L"Abrir os controlos de voz");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Defini\u00e7\u00f5es\u2026");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Configura\u00e7\u00e3o inicial\u2026");
     const bool appearanceBusy=e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd;
+    if (HMENU keys=CreatePopupMenu()) {
+        for (UINT i=0;i<kShortcutCount;++i) {
+            const auto& choice=kShortcutChoices[i];
+            const bool active=choice.vk==e->registeredHotkeyVk && choice.mods==e->registeredHotkeyMods &&
+                (choice.vk!=0 || e->hotkeyDisabled);
+            AppendMenuW(keys,MF_STRING|(active ? MF_CHECKED : 0),ID_TRAY_HOTKEY_FIRST+i,choice.name);
+        }
+        if (e->hotkeyChangeFailed) {
+            AppendMenuW(keys,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(keys,MF_STRING|MF_GRAYED,0,L"N\u00e3o foi poss\u00edvel aplicar a \u00faltima escolha.");
+        }
+        if (!AppendMenuW(menu,MF_POPUP|MF_STRING|(appearanceBusy ? MF_GRAYED : 0),
+                reinterpret_cast<UINT_PTR>(keys),L"Atalho de &teclado")) DestroyMenu(keys);
+    }
     if (HMENU appearance=CreatePopupMenu()) {
         AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_ORIGINAL,L"Vidro original (predefinido)");
         AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_DENSE,L"Vidro mais denso (maior legibilidade)");
@@ -3925,6 +4222,13 @@ void showTrayMenu(UiEngine* e) {
     int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, e->hostHwnd, nullptr);
     DestroyMenu(menu);
 
+    if (cmd>=static_cast<int>(ID_TRAY_HOTKEY_FIRST) && cmd<static_cast<int>(ID_TRAY_HOTKEY_FIRST+kShortcutCount)) {
+        // Recheck after the menu's nested message loop. Changing a shortcut may
+        // never act as approval or disturb a decision already on screen.
+        if (e->pillState==0 && !e->queuedConfirmations.load() && !e->reviewHwnd)
+            fireAction(e,15,kShortcutChoices[cmd-ID_TRAY_HOTKEY_FIRST].wire);
+        return;
+    }
     switch (cmd) {
     case ID_TRAY_REVIEW:
         if (!pending.empty() && e->pillState == 4 && e->confirmId == pending) showConfirmationReview(e);
@@ -4800,6 +5104,21 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     MSG msg{};
     while (!e->stopRequested.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (e->invocationShown && e->invocationHwnd && !e->invocationComposing &&
+            (msg.hwnd == e->invocationHwnd || IsChild(e->invocationHwnd,msg.hwnd)) && msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_ESCAPE) {
+                fireAction(e,12,""); hideInvocationBar(e); continue;
+            }
+            if (msg.wParam == VK_TAB) {
+                HWND next=GetNextDlgTabItem(e->invocationHwnd,GetFocus(),GetKeyState(VK_SHIFT)<0);
+                if (next) SetFocus(next);
+                continue;
+            }
+            if (msg.wParam == VK_RETURN && (msg.hwnd == e->invocationVoiceBtn ||
+                msg.hwnd == GetDlgItem(e->invocationHwnd,ID_INV_SEND))) {
+                SendMessageW(msg.hwnd,BM_CLICK,0,0); continue;
+            }
+        }
         if (e->trainingHwnd && (msg.hwnd == e->trainingHwnd || IsChild(e->trainingHwnd,msg.hwnd))) {
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { closeTrainingPreview(e); continue; }
             if (IsDialogMessageW(e->trainingHwnd,&msg)) continue;
@@ -4846,7 +5165,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     }
     freeSettingsFonts(e);
     if (e->invocationFont) { DeleteObject(e->invocationFont); e->invocationFont = nullptr; }
-    if (e->invocationMonoFont) { DeleteObject(e->invocationMonoFont); e->invocationMonoFont = nullptr; }
+    if (e->invocationLabelFont) { DeleteObject(e->invocationLabelFont); e->invocationLabelFont = nullptr; }
     if (e->hostHwnd) {
         DestroyWindow(e->hostHwnd);
     }
@@ -5187,6 +5506,25 @@ void versailles_win_ui_show_settings(void* handle, const char* initial_state_jso
     });
 }
 
+void versailles_win_ui_settings_set_go_models(void* handle,const char* request_id_utf8,
+                                             const char* ids_json_utf8,const char* message_utf8) {
+    UiEngine* e=static_cast<UiEngine*>(handle);
+    if (!e || !request_id_utf8 || !*request_id_utf8) return;
+    postCommand(e,[e,id=std::string(request_id_utf8), json=std::string(ids_json_utf8?ids_json_utf8:"[]"),
+                   message=std::string(message_utf8?message_utf8:"")] {
+        if (id!=e->goModelsPending || !e->settingsHwnd || !IsWindowVisible(e->settingsHwnd) ||
+            e->localOnly || providerLabelUtf8(e->selectedProvider)!="OpenCode (Plano Go)") return;
+        invalidateGoModels(e);
+        const bool ok=parseGoModelIDs(json,e->goModels) && !e->goModels.empty();
+        if (ok) e->goModelsLoadedID=id;
+        SetWindowTextW(e->settingsGoModelsButton,ok ? L"Escolher modelo" : L"Modelos Go");
+        e->settingsStatusOk=ok ? 1 : 0;
+        e->settingsStatusText=ok ? "Lista recebida. Abre 'Escolher modelo'." :
+            (message.empty() ? "N\u00e3o foi poss\u00edvel obter a lista do plano Go." : message);
+        InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
+    });
+}
+
 void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
@@ -5202,19 +5540,32 @@ int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned 
     if (!e || !e->hostHwnd) return 0;
     auto apply = [e, modifiers, vk]() -> int {
         const UINT oldMods = e->registeredHotkeyMods, oldVk = e->registeredHotkeyVk;
-        if (oldVk && oldVk == vk && oldMods == modifiers) return 1;
-        if (oldVk && !UnregisterHotKey(e->hostHwnd, HOTKEY_ID)) return 0;
+        if (e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd) return 0;
+        if (!vk && modifiers!=0) return 0;
+        if (oldVk && oldVk == vk && oldMods == modifiers) { e->hotkeyChangeFailed=false; return 1; }
+        if (oldVk && !UnregisterHotKey(e->hostHwnd, HOTKEY_ID)) { e->hotkeyChangeFailed=true; return 0; }
         e->registeredHotkeyVk = e->registeredHotkeyMods = 0;
-        if (vk && RegisterHotKey(e->hostHwnd, HOTKEY_ID, modifiers | MOD_NOREPEAT, vk)) {
-            e->registeredHotkeyMods = modifiers;
-            e->registeredHotkeyVk = vk;
-            return 1;
+        auto refreshTip=[&] {
+            if (!e->trayAdded) return;
+            NOTIFYICONDATAW nid{}; nid.cbSize=sizeof(nid); nid.hWnd=e->hostHwnd; nid.uID=1; nid.uFlags=NIF_TIP;
+            wcscpy_s(nid.szTip,e->registeredHotkeyVk ? L"Lumi\u00e8re" :
+                e->hotkeyDisabled ? L"Lumi\u00e8re: abre pelo \u00edcone." : L"Lumi\u00e8re: atalho indispon\u00edvel.");
+            Shell_NotifyIconW(NIM_MODIFY,&nid);
+        };
+        if (!vk) {
+            e->hotkeyDisabled=true; e->hotkeyChangeFailed=false; refreshTip(); return 1;
         }
-        // Zero means explicit disable; otherwise restore the previous working shortcut if available.
+        if (RegisterHotKey(e->hostHwnd, HOTKEY_ID, modifiers | MOD_NOREPEAT, vk)) {
+            e->registeredHotkeyMods=modifiers; e->registeredHotkeyVk=vk;
+            e->hotkeyDisabled=false; e->hotkeyChangeFailed=false; refreshTip(); return 1;
+        }
+        // If the new combination is in use, attempt to restore the previous working shortcut.
         if (vk && oldVk && RegisterHotKey(e->hostHwnd, HOTKEY_ID, oldMods | MOD_NOREPEAT, oldVk)) {
             e->registeredHotkeyMods = oldMods;
             e->registeredHotkeyVk = oldVk;
         }
+        e->hotkeyChangeFailed=true;
+        refreshTip();
         return 0;
     };
     if (GetCurrentThreadId() == e->threadId) return apply();

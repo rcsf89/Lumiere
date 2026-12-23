@@ -3,10 +3,8 @@
 // Threading model:
 //  - input: a dedicated capture thread owns the IAudioClient; stop() sets
 //    an atomic flag and joins.
-//  - output: the caller's thread owns the IAudioClient (open/write/drain/
-//    stop/close are expected on one thread); a mutex serializes the
-//    WASAPI calls so stop() from another thread can interrupt a blocked
-//    write within one sleep tick.
+//  - output: a dedicated apartment owns all WASAPI interfaces. An atomic
+//    stop flag interrupts a write or drain before the owner resets it.
 //  - SAPI: synchronous Speak() into a SpMemoryStream; PCM is copied out.
 
 #ifndef NOMINMAX
@@ -15,6 +13,8 @@
 
 #include "versailles_win_native.h"
 #include "com_ptr.h"
+#include "lumiere_render_lane.h"
+#include <memory>
 
 #include <windows.h>
 #include <objbase.h>
@@ -99,6 +99,9 @@ void framesToChannelFloats(const uint8_t* src, size_t frames, const PcmFormat& s
             float v;
             if (srcFormat.isFloat) {
                 std::memcpy(&v, frame + static_cast<size_t>(c) * 4, 4);
+                // Invalid float frames from a device are silence, not a loud
+                // sample capable of triggering endpointing or an interruption.
+                v = std::isfinite(v) ? std::max(-1.0f, std::min(v, 1.0f)) : 0.0f;
             } else {
                 int16_t s = 0;
                 std::memcpy(&s, frame + static_cast<size_t>(c) * 2, 2);
@@ -125,11 +128,11 @@ void resampleLinear(const std::vector<float>& src, size_t srcFrames, int channel
         return;
     }
     const double ratio = static_cast<double>(srcRate) / static_cast<double>(dstRate);
-    const size_t dstFrames = static_cast<size_t>(std::ceil(static_cast<double>(srcFrames) / ratio)) + 1;
+    const size_t dstFrames = static_cast<size_t>(std::ceil(static_cast<double>(srcFrames) / ratio));
     dst.resize(dstFrames * static_cast<size_t>(channels));
     for (size_t o = 0; o < dstFrames; ++o) {
         const double pos = static_cast<double>(o) * ratio;
-        const size_t i0 = static_cast<size_t>(pos);
+        const size_t i0 = std::min(static_cast<size_t>(pos), srcFrames - 1);
         const size_t i1 = std::min(i0 + 1, srcFrames - 1);
         const double frac = pos - static_cast<double>(i0);
         for (int c = 0; c < channels; ++c) {
@@ -161,6 +164,8 @@ struct AudioInputState {
     std::atomic<bool> stop{false};
     HANDLE thread = nullptr;
     DWORD threadId = 0;
+    HANDLE startup = nullptr;
+    std::atomic<bool> ready{false};
     int targetRate = 0;
     int targetChannels = 0;
     versailles_win_audio_chunk_callback onChunk = nullptr;
@@ -225,6 +230,9 @@ DWORD WINAPI audioInputThreadProc(LPVOID param) {
             goto done;
         }
 
+        // Publish readiness only after WASAPI has actually started the endpoint.
+        state->ready.store(true, std::memory_order_release);
+        SetEvent(state->startup);
         const int targetChannels = state->targetChannels > 0 ? state->targetChannels : 1;
         std::vector<float> channelFloats;
         std::vector<float> resampled;
@@ -244,9 +252,8 @@ DWORD WINAPI audioInputThreadProc(LPVOID param) {
             if (FAILED(hr)) {
                 if (!state->stop.load(std::memory_order_relaxed)) {
                     fail(8, "audio input: GetBuffer failed");
-                    Sleep(10);
                 }
-                continue;
+                break;
             }
             if (frames == 0) {
                 capture->ReleaseBuffer(0);
@@ -281,6 +288,7 @@ DWORD WINAPI audioInputThreadProc(LPVOID param) {
     }
 
 done:
+    SetEvent(state->startup);
     if (mixWfx) CoTaskMemFree(mixWfx);
     capture.reset();
     client.reset();
@@ -354,16 +362,25 @@ void* versailles_win_audio_input_start(
     versailles_win_audio_error_callback on_error,
     void* context) {
     try {
-        if (target_sample_rate <= 0 || !on_chunk) return nullptr;
+        if (target_sample_rate < 8000 || target_sample_rate > 192000 ||
+            target_channels < 1 || target_channels > 8 || !on_chunk) return nullptr;
         auto* state = new AudioInputState();
         state->targetRate = target_sample_rate;
         state->targetChannels = target_channels > 0 ? target_channels : 1;
         state->onChunk = on_chunk;
         state->onError = on_error;
         state->context = context;
+        state->startup = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!state->startup) { delete state; return nullptr; }
         state->thread = CreateThread(nullptr, 0, audioInputThreadProc, state, 0, &state->threadId);
         if (!state->thread) {
+            CloseHandle(state->startup);
             delete state;
+            return nullptr;
+        }
+        if (WaitForSingleObject(state->startup, 5000) != WAIT_OBJECT_0 ||
+            !state->ready.load(std::memory_order_acquire)) {
+            versailles_win_audio_input_stop(state);
             return nullptr;
         }
         return state;
@@ -378,9 +395,12 @@ void versailles_win_audio_input_stop(void* handle) {
         if (!state) return;
         state->stop.store(true, std::memory_order_relaxed);
         if (state->thread) {
-            WaitForSingleObject(state->thread, 10000);
+            // Swift owns the callback context until this returns. Never free it
+            // on a timeout while this worker may still be inside a driver call.
+            WaitForSingleObject(state->thread, INFINITE);
             CloseHandle(state->thread);
         }
+        CloseHandle(state->startup);
         delete state;
     } catch (...) {
     }
@@ -410,13 +430,15 @@ int versailles_win_has_microphone(void) {
     }
 }
 
-void* versailles_win_audio_output_open(int sample_rate, int channels) {
+static void* outputOpenOnOwner(int sample_rate, int channels) {
     try {
         if (sample_rate <= 0 || channels <= 0) return nullptr;
         auto* state = new AudioOutputState();
         state->srcRate = sample_rate;
         state->srcChannels = channels;
-        state->didInitCOM = ensureThreadCOM();
+        const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(comResult)) { delete state; return nullptr; }
+        state->didInitCOM = true;
 
         ComPtr<IMMDeviceEnumerator> enumerator;
         ComPtr<IMMDevice> device;
@@ -438,6 +460,8 @@ void* versailles_win_audio_output_open(int sample_rate, int channels) {
         if (state->mixWfx) { CoTaskMemFree(state->mixWfx); state->mixWfx = nullptr; }
         state->render.reset();
         state->client.reset();
+        device.reset();
+        enumerator.reset();
         if (state->didInitCOM) { CoUninitialize(); state->didInitCOM = false; }
         delete state;
         return nullptr;
@@ -446,7 +470,7 @@ void* versailles_win_audio_output_open(int sample_rate, int channels) {
     }
 }
 
-int versailles_win_audio_output_write(void* handle, const int16_t* samples, size_t sample_count) {
+static int outputWriteOnOwner(void* handle, const int16_t* samples, size_t sample_count) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
         if (!state || !samples || state->srcChannels <= 0) return -1;
@@ -463,11 +487,13 @@ int versailles_win_audio_output_write(void* handle, const int16_t* samples, size
         size_t producedFrames = 0;
         const size_t totalFrames = mixFloats.size() / mixChannels;
 
+        auto lastWrite = std::chrono::steady_clock::now();
         while (producedFrames < totalFrames && !state->stop.load(std::memory_order_relaxed)) {
             UINT32 padding = 0;
             if (FAILED(state->client->GetCurrentPadding(&padding))) return -1;
             const UINT32 avail = state->bufferFrames > padding ? state->bufferFrames - padding : 0;
             if (avail == 0) {
+                if (std::chrono::steady_clock::now() - lastWrite > std::chrono::seconds(3)) return -1;
                 Sleep(10);
                 continue;
             }
@@ -478,6 +504,7 @@ int versailles_win_audio_output_write(void* handle, const int16_t* samples, size
                               dest, chunkFrames);
             if (FAILED(state->render->ReleaseBuffer(static_cast<UINT32>(chunkFrames), 0))) return -1;
             producedFrames += chunkFrames;
+            lastWrite = std::chrono::steady_clock::now();
         }
         if (state->stop.load(std::memory_order_relaxed) || producedFrames < totalFrames) return -1;
         return static_cast<int>(consumed);
@@ -486,7 +513,7 @@ int versailles_win_audio_output_write(void* handle, const int16_t* samples, size
     }
 }
 
-void versailles_win_audio_output_drain(void* handle) {
+static void outputDrainOnOwner(void* handle) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
         if (!state) return;
@@ -507,7 +534,7 @@ void versailles_win_audio_output_drain(void* handle) {
     }
 }
 
-void versailles_win_audio_output_stop(void* handle) {
+static void outputStopOnOwner(void* handle) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
         if (!state) return;
@@ -521,11 +548,11 @@ void versailles_win_audio_output_stop(void* handle) {
     }
 }
 
-void versailles_win_audio_output_close(void* handle) {
+static void outputCloseOnOwner(void* handle) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
         if (!state) return;
-        versailles_win_audio_output_stop(state);
+        outputStopOnOwner(state);
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->render.reset();
@@ -539,6 +566,56 @@ void versailles_win_audio_output_close(void* handle) {
         delete state;
     } catch (...) {
     }
+}
+
+
+struct ThreadOwnedOutput {
+    LumiereRenderLane lane;
+    AudioOutputState* device = nullptr; // fixed between open and close
+};
+
+void* versailles_win_audio_output_open(int sample_rate, int channels) {
+    try {
+        auto output = std::make_unique<ThreadOwnedOutput>();
+        output->device = static_cast<AudioOutputState*>(output->lane.invoke([&]{
+            return outputOpenOnOwner(sample_rate, channels);
+        }));
+        return output->device ? output.release() : nullptr;
+    } catch (...) { return nullptr; }
+}
+
+int versailles_win_audio_output_write(void* handle, const int16_t* samples, size_t count) {
+    try {
+        auto* out = static_cast<ThreadOwnedOutput*>(handle);
+        if (!out) return -1;
+        return out->lane.invoke([&]{ return outputWriteOnOwner(out->device, samples, count); });
+    } catch (...) { return -1; }
+}
+
+void versailles_win_audio_output_drain(void* handle) {
+    try {
+        auto* out = static_cast<ThreadOwnedOutput*>(handle);
+        if (out) out->lane.invoke([&]{ outputDrainOnOwner(out->device); });
+    } catch (...) {}
+}
+
+void versailles_win_audio_output_stop(void* handle) {
+    try {
+        auto* out = static_cast<ThreadOwnedOutput*>(handle);
+        if (!out) return;
+        // Interrupt an in-flight write/drain before waiting on the lane.
+        out->device->stop.store(true, std::memory_order_relaxed);
+        out->lane.invoke([&]{ outputStopOnOwner(out->device); });
+    } catch (...) {}
+}
+
+void versailles_win_audio_output_close(void* handle) {
+    try {
+        std::unique_ptr<ThreadOwnedOutput> out(static_cast<ThreadOwnedOutput*>(handle));
+        if (!out) return;
+        out->device->stop.store(true, std::memory_order_relaxed);
+        out->lane.invoke([&]{ outputCloseOnOwner(out->device); });
+    } catch (...) {}
 }
 
 } // extern "C"
@@ -667,29 +744,31 @@ struct VoiceCOM {
 
 // Extracts a contiguous byte span from a GetData VARIANT (SAFEARRAY of
 // bytes or BSTR).
-bool variantBytes(const VARIANT& var, const uint8_t*& data, size_t& size) {
-    data = nullptr;
-    size = 0;
+bool variantBytes(const VARIANT& var, std::vector<uint8_t>& data) {
+    constexpr uint64_t maxBytes = 32u * 1024u * 1024u;
     if (var.vt == (VT_ARRAY | VT_UI1) && var.parray) {
         SAFEARRAY* sa = var.parray;
-        LONG lbound = 0, ubound = -1;
-        if (FAILED(SafeArrayGetLBound(sa, 1, &lbound)) ||
-            FAILED(SafeArrayGetUBound(sa, 1, &ubound))) {
-            return false;
-        }
-        const size_t count = static_cast<size_t>(ubound - lbound + 1);
-        if (count == 0) return false;
-        void* pv = nullptr;
-        if (FAILED(SafeArrayAccessData(sa, &pv)) || !pv) return false;
-        data = static_cast<const uint8_t*>(pv) + static_cast<size_t>(lbound);
-        size = count;
-        SafeArrayUnaccessData(sa);
-        return true;
+        LONG lo = 0, hi = -1;
+        if (SafeArrayGetDim(sa) != 1 || SafeArrayGetElemsize(sa) != 1 ||
+            FAILED(SafeArrayGetLBound(sa, 1, &lo)) || FAILED(SafeArrayGetUBound(sa, 1, &hi)) ||
+            hi < lo) return false;
+        const uint64_t n = static_cast<uint64_t>(static_cast<int64_t>(hi) - lo + 1);
+        if (n > maxBytes) return false;
+        data.resize(static_cast<size_t>(n)); // allocate before locking
+        void* p = nullptr;
+        if (FAILED(SafeArrayAccessData(sa, &p))) return false;
+        // Already points to the first element, even if the logical index
+        // does not start at zero. It is not valid after UnaccessData.
+        if (p) std::memcpy(data.data(), p, data.size());
+        HRESULT hr = SafeArrayUnaccessData(sa);
+        return p && SUCCEEDED(hr);
     }
     if (var.vt == VT_BSTR && var.bstrVal) {
-        data = reinterpret_cast<const uint8_t*>(var.bstrVal);
-        size = static_cast<size_t>(SysStringByteLen(var.bstrVal));
-        return size > 0;
+        const auto n = SysStringByteLen(var.bstrVal);
+        if (!n || n > maxBytes) return false;
+        auto* p = reinterpret_cast<const uint8_t*>(var.bstrVal);
+        data.assign(p, p + n);
+        return true;
     }
     return false;
 }
@@ -734,10 +813,16 @@ int versailles_win_sapi_synthesize(
         out_samples, out_sample_count, out_sample_rate);
 }
 
-int lumiere_win_sapi_synthesize_voice(
+int lumiere_win_sapi_synthesize_voice(const char* text, const char* locale, const char* token,
+    int16_t** samples, size_t* count, int* rate) {
+    return lumiere_win_sapi_synthesize_interruptible(text, locale, token, nullptr, nullptr, samples, count, rate);
+}
+
+int lumiere_win_sapi_synthesize_interruptible(
     const char* text_utf8,
     const char* locale_utf8,
     const char* token_id_utf8,
+    lumiere_win_speech_cancelled cancelled, void* context,
     int16_t** out_samples,
     size_t* out_sample_count,
     int* out_sample_rate) {
@@ -751,21 +836,19 @@ int lumiere_win_sapi_synthesize_voice(
         int result = 2;
 
         ComPtr<ISpVoice> voice;
-        ComPtr<ISpStream> memStream;
+        ComPtr<ISpStreamFormat> memStream;
         ComPtr<ISpeechMemoryStream> memAuto;
         ComPtr<ISpeechAudioFormat> format;
-        ComPtr<ISpStreamFormat> streamFormat;
         WAVEFORMATEX* wfx = nullptr;
         VARIANT data{};
         VariantInit(&data);
-        const uint8_t* pcmBytes = nullptr;
-        size_t pcmSize = 0;
+        std::vector<uint8_t> pcm;
         BSTR spoken = nullptr;
 
         if (FAILED(CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_ISpVoice, ppv(voice))) || !voice) goto done;
         if (FAILED(CoCreateInstance(CLSID_SpMemoryStream, nullptr, CLSCTX_INPROC_SERVER,
-                                    IID_ISpStream, ppv(memStream))) || !memStream) goto done;
+                                    IID_ISpStreamFormat, ppv(memStream))) || !memStream) goto done;
         if (FAILED(memStream->QueryInterface(IID_ISpeechMemoryStream, ppv(memAuto))) || !memAuto) goto done;
         if (FAILED(memAuto->get_Format(format.out())) || !format) goto done;
         if (FAILED(format->put_Type(SAFT24kHz16BitMono))) goto done;
@@ -786,7 +869,8 @@ int lumiere_win_sapi_synthesize_voice(
             bool selected = false;
             ComPtr<IEnumSpObjectTokens> tokens;
             ULONG count = 0;
-            if ((portugal || explicitToken || localeId) && voiceTokens(tokens, count)) {
+            if ((portugal || explicitToken || localeId) && !voiceTokens(tokens, count)) goto done;
+            if (tokens) {
                 for (ULONG i = 0; i < count; ++i) {
                     ComPtr<ISpObjectToken> token;
                     if (FAILED(tokens->Item(i, token.out())) || !token) continue;
@@ -807,49 +891,49 @@ int lumiere_win_sapi_synthesize_voice(
             if ((portugal || explicitToken) && !selected) { result = 3; goto done; }
         }
 
-        if (FAILED(voice->SetOutput(memStream.get(), TRUE))) goto done;
+        if (FAILED(voice->SetOutput(memStream.get(), FALSE))) goto done;
 
         {
             const std::wstring wide = utf8ToWide(text_utf8);
             if (wide.empty()) goto done;
             spoken = SysAllocStringLen(wide.c_str(), static_cast<UINT>(wide.size()));
             if (!spoken) goto done;
-            if (FAILED(voice->Speak(spoken, SPF_IS_NOT_XML, nullptr))) goto done;
+            if (cancelled && cancelled(context)) { result = 4; goto done; }
+            if (FAILED(voice->Speak(spoken, SPF_ASYNC | SPF_IS_NOT_XML, nullptr))) goto done;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+            for (;;) {
+                if (cancelled && cancelled(context)) {
+                    voice->Speak(nullptr, SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr);
+                    result = 4; goto done;
+                }
+                HRESULT status = voice->WaitUntilDone(40);
+                if (status == S_OK) break;
+                if (status != S_FALSE || std::chrono::steady_clock::now() >= deadline) {
+                    voice->Speak(nullptr, SPF_ASYNC | SPF_PURGEBEFORESPEAK, nullptr);
+                    goto done;
+                }
+            }
         }
 
         if (FAILED(memAuto->GetData(&data))) goto done;
-        if (!variantBytes(data, pcmBytes, pcmSize) || pcmSize == 0) goto done;
-
-        if (SUCCEEDED(memStream->QueryInterface(IID_ISpStreamFormat, ppv(streamFormat))) && streamFormat) {
+        if (!variantBytes(data, pcm)) goto done;
+        {
             GUID formatId{};
-            streamFormat->GetFormat(&formatId, &wfx);
+            if (FAILED(memStream->GetFormat(&formatId, &wfx))) goto done;
         }
         if (!wfx) goto done;
         {
-            const int channels = wfx->nChannels > 0 ? wfx->nChannels : 1;
-            const int rate = wfx->nSamplesPerSec;
-            const size_t frames = pcmSize / static_cast<size_t>(wfx->nBlockAlign > 0 ? wfx->nBlockAlign : channels * 2);
-            if (rate <= 0 || frames == 0) goto done;
-
-            std::vector<int16_t> pcm(frames * static_cast<size_t>(channels));
-            if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && wfx->wBitsPerSample == 32) {
-                const float* src = reinterpret_cast<const float*>(pcmBytes);
-                for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = floatToPcm16(src[i]);
-            } else if (wfx->wFormatTag == WAVE_FORMAT_PCM && wfx->wBitsPerSample == 16) {
-                const size_t count = std::min(pcm.size(), pcmSize / 2);
-                std::memcpy(pcm.data(), pcmBytes, count * 2);
-                pcm.resize(count);
-            } else {
-                goto done;
-            }
-            if (pcm.empty()) goto done;
-
-            int16_t* copy = static_cast<int16_t*>(std::malloc(pcm.size() * sizeof(int16_t)));
+            // The Swift renderer consumes mono PCM16. Do not silently label
+            // stereo samples, encoded data or truncated frames as mono.
+            if (wfx->wFormatTag != WAVE_FORMAT_PCM || wfx->nChannels != 1 ||
+                wfx->wBitsPerSample != 16 || wfx->nBlockAlign != 2 ||
+                wfx->nSamplesPerSec != 24000 || pcm.empty() || (pcm.size() % 2)) goto done;
+            auto* copy = static_cast<int16_t*>(std::malloc(pcm.size()));
             if (!copy) goto done;
-            std::memcpy(copy, pcm.data(), pcm.size() * sizeof(int16_t));
+            std::memcpy(copy, pcm.data(), pcm.size());
             *out_samples = copy;
-            *out_sample_count = pcm.size();
-            *out_sample_rate = rate;
+            *out_sample_count = pcm.size() / sizeof(int16_t);
+            *out_sample_rate = static_cast<int>(wfx->nSamplesPerSec);
             result = 0;
         }
 
@@ -858,7 +942,6 @@ done:
         if (spoken) SysFreeString(spoken);
         VariantClear(&data);
         format.reset();
-        streamFormat.reset();
         memAuto.reset();
         memStream.reset();
         voice.reset();

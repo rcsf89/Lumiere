@@ -70,3 +70,14 @@
 - Compilação do alvo Windows: concluída na VM, 376 s; o primeiro empacotamento recusou a versão dupla de MSVCP140.dll. Verificar a instalação de ensaio corrigida e hashes do payload. O CRT escolhido deve ser Microsoft x64 v14, consistente e não inferior ao Swift; DLL desconhecida ou divergência não CRT continua a falhar.
 - Abertura da caixa de escrita com Ctrl+Alt+Espaço: confirmada pelo Rui. Testar clique no campo, teclado, Enter, Escape, volta ao foco da aplicação anterior e confirmação de que não escreve noutra janela. Testar vidro original/denso/opaco, alto contraste e DPI.
 - Nenhuma tarefa real/modelo ou teste de segurança em execução está validado nesta data.
+
+## Ronda C/D/E — validação posterior (suspensa por Rui)
+
+- [ ] Compilar a revisão integrada com o SDK incluindo C++/WinRT e obter resultados reais da suite; confirmar que a QA3 prévia apenas demonstrou texto com Go, sem regressão automatizada executada.
+- [ ] Verificar voz moderna e SAPI PT-PT, ausência/remoção da voz escolhida, dispositivo virtual, cancelamento e ausência de fallback, erros sem perda do texto; Whisper só após aprovar e incluir artefactos, corpus PT-PT, condições de silêncio/ruído/eco e interrupções. Nenhuma prova de AEC.
+- [ ] Confirmar caixa, vidro real, IME, teclado, atalhos, animações e listas de modelos com o aspecto aprovado, incluindo invalidação de respostas tardias, indicador de chave, uso sem nova configuração repetida.
+- [ ] Validar Go com chave de teste autorizada, sem uso do saldo; ausência de modelo/configuração, erros úteis, sem fallback; Ollama/LM Studio com modelos reais em loopback, e bloqueio de proxies/redirecionamentos. Opt-in separado de visão e revogação em trânsito; não confundir bloqueio de imagens com bloqueio total de contexto de acessibilidade.
+- [ ] Testar menus/separadores reais com recusa, ambiguidade, foco perdido e selecção incerta; completar os adaptadores Mac ainda em falta apenas com âmbito provado. Validar todas as funções de controlo nativo restantes, acessibilidade e segurança.
+- [ ] Produzir pacote com parser PE, dependências, manifestos/hash e atalhos, validar instalação/desinstalação/recuperação em Windows limpo; assinatura antes de distribuição. A presente revisão não é candidata validada.
+
+**Não iniciar esta lista até indicação expressa do Rui.** A VM tem rede completa por escolha anterior; os ensaios de privacidade requerem isolamento adequado e não devem usar chaves ou dados pessoais existentes.

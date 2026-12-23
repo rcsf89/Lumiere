@@ -132,6 +132,24 @@ public struct WindowsWhisperActivation: Sendable {
     /// VoicePipeline still calls prepare(), which checks the actual model
     /// SHA-256, loads the native model and allocates its state before opening
     /// a microphone. No engine is started by opening settings.
+    // An approved distribution can carry immutable RCDATA resources instead
+    // of reading a path from settings. This never searches the disk, downloads
+    // weights or initialises inference. The first voice request calls prepare().
+    public static func bundledDecoderIfAvailable() -> (any OfflinePortugalDecoder)? {
+        guard WindowsWhisperPortugalDecoder.engineIsCompiled else { return nil }
+        func resource(_ kind: Int32, maximum: Int) -> Data? {
+            var bytes: UnsafePointer<UInt8>?
+            var count = 0
+            guard lumiere_win_whisper_resource(kind, &bytes, &count) == 0,
+                  let bytes, count > 0, count <= maximum else { return nil }
+            // The executable's resource mapping is immutable and process-lived.
+            return Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), count: count, deallocator: .none)
+        }
+        guard let manifest = resource(1, maximum: WindowsWhisperApprovalManifest.maxManifestBytes),
+              let model = resource(2, maximum: WindowsWhisperPortugalDecoder.maxModelBytes) else { return nil }
+        return try? WindowsWhisperPortugalDecoder(approvalManifestBytes: manifest, approvedModelBytes: model)
+    }
+
     public func makeDecoder() -> (any OfflinePortugalDecoder)? {
         guard enabled, let manifestBytes, let modelBytes else { return nil }
         return try? WindowsWhisperPortugalDecoder(approvalManifestBytes: manifestBytes,

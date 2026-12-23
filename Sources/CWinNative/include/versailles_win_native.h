@@ -105,6 +105,16 @@ int versailles_win_sapi_synthesize(
 // >=0 count, -1 enumeration failure (discard any partial result).
 typedef void (*lumiere_win_voice_callback)(const char* id_utf8, const char* name_utf8, void* context);
 int lumiere_win_sapi_portugal_voices(lumiere_win_voice_callback callback, void* context);
+// Windows Runtime voice catalogue and plain-text synthesis, restricted to
+// Microsoft-signed installed pt-PT voices. IDs use a distinct "winrt:" prefix.
+// Metadata enumeration does not create a synthesizer. Status 3: no match.
+int lumiere_win_onecore_portugal_voices(lumiere_win_voice_callback callback, void* context);
+// The synchronous callback can be polled on the synthesis worker only;
+// 4 means the utterance was cancelled (no retry or alternative voice).
+typedef int32_t (*lumiere_win_speech_cancelled)(void* context);
+int lumiere_win_onecore_portugal_synthesize(const char* text_utf8, const char* token_id_utf8,
+    lumiere_win_speech_cancelled cancelled, void* context,
+    int16_t** out_samples, size_t* out_sample_count, int* out_sample_rate);
 // Like the previous synthesis API, but a non-empty ID is an exact token
 // request, never substituted. Status 3=unavailable locale/token; selected
 // token is checked again after SetVoice. Empty ID means exact-region
@@ -114,12 +124,19 @@ int lumiere_win_sapi_synthesize_voice(
     int16_t** out_samples, size_t* out_sample_count, int* out_sample_rate
 );
 
+int lumiere_win_sapi_synthesize_interruptible(const char* text_utf8, const char* locale_utf8,
+    const char* token_id_utf8, lumiere_win_speech_cancelled cancelled, void* context,
+    int16_t** out_samples, size_t* out_sample_count, int* out_sample_rate);
+
 // --- Optional, reviewed offline Portuguese speech --------------------------
 // No implementation/weights are bundled by default. A future reviewed build
 // must statically link the selected CPU-only Whisper and pin model bytes + SHA256.
 // 0=ok; 1=not built; 2=invalid input; 3=model rejected; 4=cancelled;
 // 5=engine failure; 6=uncertain audio; 7=deadline.
 int lumiere_win_whisper_compiled(void);
+// Borrowed, immutable RCDATA in this process image, never external files.
+// kind: 1=manifest, 2=model; lifetime is that of the main executable.
+int lumiere_win_whisper_resource(int kind, const uint8_t** bytes, size_t* count);
 // The approved manifest is an immutable build input pinned by SHA256 in
 // the executable. Model metadata must also match the compiled model pins.
 int lumiere_win_whisper_verify_manifest(const uint8_t* manifest, size_t manifest_count,
@@ -166,6 +183,8 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  11 = settings test connection (payload = JSON object)
 //  12 = invocation cancelled
 //  13 = explicit request for the isolated, fictitious training preview (payload = nonce:text|navigation|sensitive)
+//  14 = explicitly request the Go model catalogue (payload = scoped settings and catalogRequestID)
+//  15 = choose the global shortcut (payload = one predefined decimal "modifiers,vk" pair)
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -211,6 +230,10 @@ void versailles_win_ui_show_invocation(void* handle, int focus_voice);
 void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
 void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);
+// Returns only public model IDs, never credentials. The caller must echo the
+// request ID; stale replies cannot display or select a model.
+void versailles_win_ui_settings_set_go_models(void* handle, const char* request_id_utf8,
+                                             const char* ids_json_utf8, const char* message_utf8);
 void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk);
 

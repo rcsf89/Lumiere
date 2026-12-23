@@ -1,6 +1,26 @@
 import Foundation
 import VersaillesCore
 
+/// Only suppress digital silence before the first sample; an energy threshold
+/// here would discard quiet words and change the meaning of a command.
+enum SpeechPCMSilence {
+    static func isSilent(_ chunk: AudioChunk) -> Bool {
+        switch chunk.format.encoding {
+        case .pcmInt16:
+            return !chunk.data.contains(where: { $0 != 0 })
+        case .pcmFloat32:
+            guard chunk.data.count.isMultiple(of: 4) else { return false }
+            return chunk.data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
+                for offset in stride(from: 0, to: bytes.count, by: 4) {
+                    let bits = UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+                    if bits & 0x7fff_ffff != 0 { return false } // both +0 and -0 are silent
+                }
+                return true
+            }
+        }
+    }
+}
+
 /// Integration point for a *reviewed, statically linked* on-device decoder.
 /// No adapter from URL, executable, DLL path, or user-supplied configuration exists.
 /// The engine must check its already-installed, explicitly approved model in prepare(),
@@ -82,6 +102,7 @@ private actor OfflinePortugalSession: SpeechToTextSession {
             throw error
         }
         guard !chunk.data.isEmpty else { return }
+        if pcm.isEmpty, SpeechPCMSilence.isSilent(chunk) { return }
         if began == nil { began = Date() }
         pcm.append(chunk.data)
     }

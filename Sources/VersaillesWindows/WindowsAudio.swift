@@ -12,7 +12,7 @@ private final class LevelBroadcast: @unchecked Sendable {
     private var continuations: [Foundation.UUID: AsyncStream<Float>.Continuation] = [:]
 
     func subscribe() -> AsyncStream<Float> {
-        AsyncStream { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let id = Foundation.UUID()
             continuation.onTermination = { [weak self] _ in
                 self?.lock.withLock {
@@ -44,115 +44,119 @@ private final class LevelBroadcast: @unchecked Sendable {
     }
 }
 
-/// WASAPI microphone capture. `level` is a broadcast stream: every access
-/// returns an independent subscriber fed the same RMS values.
+/// WASAPI input. Start, native teardown and generation changes all run on the
+/// same queue, never on a WASAPI callback thread or the UI thread.
 public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
-    /// Per-capture state shared with the C callback thread.
     private final class CaptureContext: @unchecked Sendable {
-        let lock = NSLock()
-        var chunkContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+        let chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation
         let levels: LevelBroadcast
-
-        init(levels: LevelBroadcast) {
+        init(_ chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation, _ levels: LevelBroadcast) {
+            self.chunks = chunks
             self.levels = levels
         }
     }
 
-    private let lock = NSLock()
-    private var captureHandle: UnsafeMutableRawPointer?
-    private var contextPointer: UnsafeMutableRawPointer?
-    private var context: CaptureContext?
+    private let lifecycle = DispatchQueue(label: "lumiere.wasapi.capture")
     private let levels = LevelBroadcast()
+    // Only the lifecycle queue mutates these fields. The retained context
+    // outlives every callback, including on failure or cancellation.
+    private var active: (id: Foundation.UUID, handle: UnsafeMutableRawPointer, box: CaptureContext)?
 
     public init() {}
-
-    public var level: AsyncStream<Float> {
-        levels.subscribe()
+    deinit {
+        if let active {
+            // The final Swift reference can be dropped on a callback thread.
+            // Transfer teardown, including ownership of the context, to the queue.
+            let address = UInt(bitPattern: active.handle)
+            let box = active.box
+            lifecycle.async {
+                if let handle = UnsafeMutableRawPointer(bitPattern: address) {
+                    versailles_win_audio_input_stop(handle)
+                }
+                box.chunks.finish()
+            }
+        }
     }
+    public var level: AsyncStream<Float> { levels.subscribe() }
 
     public func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
-        stopCapture()
-        let context = CaptureContext(levels: levels)
-        let retained = Unmanaged.passRetained(context).toOpaque()
-        let stream = AsyncThrowingStream<AudioChunk, Error> { continuation in
-            context.lock.withLock {
-                context.chunkContinuation = continuation
-            }
-            continuation.onTermination = { [weak self] _ in
-                self?.stopCapture()
+        try Task.checkCancellation()
+        let id = Foundation.UUID()
+        let rate = config.format?.sampleRate ?? 16_000
+        let channels = config.format?.channelCount ?? 1
+        guard rate.isFinite, (8000...192000).contains(rate), rate.rounded() == rate,
+              (1...8).contains(channels), config.format?.encoding != .pcmFloat32 else {
+            throw VersaillesError.invalidInput("O formato do microfone não é compatível.")
+        }
+        let stream: AsyncThrowingStream<AudioChunk, Error> = try await withCheckedThrowingContinuation { pending in
+            lifecycle.async {
+                self.stopActive()
+                let pair = AsyncThrowingStream<AudioChunk, Error>.makeStream(bufferingPolicy: .bufferingOldest(128))
+                let box = CaptureContext(pair.continuation, self.levels)
+                pair.continuation.onTermination = { [weak self] _ in self?.retire(id) }
+                guard let handle = versailles_win_audio_input_start(
+                    Int32(rate), Int32(channels), Self.chunkCallback, Self.errorCallback,
+                    Unmanaged.passUnretained(box).toOpaque()
+                ) else {
+                    pair.continuation.finish()
+                    pending.resume(throwing: VersaillesError.providerUnavailable(
+                        "Não foi possível abrir o microfone. Verifica o dispositivo e a permissão de microfone do Windows, ou escreve o pedido."
+                    ))
+                    return
+                }
+                self.active = (id, handle, box)
+                pending.resume(returning: pair.stream)
             }
         }
-        let handle = versailles_win_audio_input_start(
-            Int32(config.format?.sampleRate ?? 16_000),
-            Int32(config.format?.channelCount ?? 1),
-            Self.chunkCallback,
-            Self.errorCallback,
-            retained
-        )
-        guard let handle else {
-            Unmanaged<CaptureContext>.fromOpaque(retained).release()
-            throw VersaillesError.system(operation: "audio.input.start", code: 0)
-        }
-        lock.withLock {
-            captureHandle = handle
-            contextPointer = retained
-            self.context = context
+        if Task.isCancelled {
+            retire(id)
+            throw CancellationError()
         }
         return stream
     }
 
     public func stop() async {
-        stopCapture()
+        await withCheckedContinuation { pending in
+            lifecycle.async { self.stopActive(); pending.resume() }
+        }
     }
 
-    /// Stops the WASAPI capture thread and releases the callback context.
-    /// The C side joins its thread before returning, so no callback can run
-    /// afterwards.
-    private func stopCapture() {
-        let (handle, retained): (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) = lock.withLock {
-            let h = captureHandle
-            let r = contextPointer
-            captureHandle = nil
-            contextPointer = nil
-            context = nil
-            return (h, r)
+    private func retire(_ id: Foundation.UUID) {
+        lifecycle.async { [weak self] in
+            guard let self, self.active?.id == id else { return }
+            self.stopActive()
         }
-        if let handle {
-            versailles_win_audio_input_stop(handle)
-        }
-        if let retained {
-            Unmanaged<CaptureContext>.fromOpaque(retained).release()
-        }
+    }
+
+    private func stopActive() {
+        guard let old = active else { return }
+        active = nil
+        // Never join the capture thread from inside its own callback.
+        versailles_win_audio_input_stop(old.handle)
+        old.box.chunks.finish()
     }
 
     private static let chunkCallback: versailles_win_audio_chunk_callback = { samples, sampleCount, rms, sampleRate, channels, context in
         guard let samples, let context else { return }
         let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
-        box.lock.withLock {
-            if let continuation = box.chunkContinuation {
-                let format = AudioFormat(
-                    sampleRate: Double(sampleRate),
-                    channelCount: Int(channels),
-                    encoding: .pcmInt16
-                )
-                let data = Data(bytes: UnsafeRawPointer(samples), count: Int(sampleCount) * MemoryLayout<Int16>.size)
-                continuation.yield(AudioChunk(format: format, data: data, hostTimeNanos: WindowsAudioInput.nowNanos()))
-            }
-            box.levels.broadcast(rms)
+        let format = AudioFormat(sampleRate: Double(sampleRate), channelCount: Int(channels), encoding: .pcmInt16)
+        let data = Data(bytes: UnsafeRawPointer(samples), count: Int(sampleCount) * MemoryLayout<Int16>.size)
+        let chunk = AudioChunk(format: format, data: data, hostTimeNanos: DispatchTime.now().uptimeNanoseconds)
+        switch box.chunks.yield(chunk) {
+        case .enqueued: box.levels.broadcast(rms)
+        case .terminated: break
+        default:
+            // Never interpret a partial utterance when the consumer falls behind.
+            box.chunks.finish(throwing: VersaillesError.providerUnavailable(
+                "A captura de som foi interrompida. Repete o pedido ou escreve-o."
+            ))
         }
     }
 
     private static let errorCallback: versailles_win_audio_error_callback = { code, _, context in
         guard let context else { return }
         let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
-        box.lock.withLock {
-            box.chunkContinuation?.finish(throwing: VersaillesError.system(operation: "audio.input", code: code))
-            box.chunkContinuation = nil
-        }
-    }
-
-    private static func nowNanos() -> UInt64 {
-        UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+        box.chunks.finish(throwing: VersaillesError.system(operation: "audio.input", code: code))
     }
 }
 
@@ -160,65 +164,95 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
 /// converts `.pcmFloat32` to Int16; the output handle opens lazily on the
 /// first chunk's format.
 public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
+    // One slot per utterance. Publishing, interrupting and withdrawing a
+    // native handle are ordered by this lock; close never races a stale stop.
+    private final class Playback: @unchecked Sendable {
+        var handle: UnsafeMutableRawPointer?
+        var interrupted = false
+    }
     private let lock = NSLock()
-    private var handle: UnsafeMutableRawPointer?
-    private var playing = false
+    private var current: Playback?
 
     public init() {}
 
     public var isPlaying: Bool {
-        get async { lock.withLock { playing } }
+        get async { lock.withLock { current?.handle != nil && current?.interrupted == false } }
+    }
+
+    /// Requires lock. The owner thread polls the atomic stop flag even when
+    /// writing or draining; it never tries to acquire this Swift lock.
+    private func interruptLocked(_ slot: Playback) {
+        guard !slot.interrupted else { return }
+        slot.interrupted = true
+        if let handle = slot.handle { versailles_win_audio_output_stop(handle) }
     }
 
     public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
-        var opened: UnsafeMutableRawPointer?
-        defer {
-            if let opened {
-                versailles_win_audio_output_drain(opened)
-                versailles_win_audio_output_close(opened)
-            }
-            lock.withLock {
-                playing = false
-                handle = nil
-            }
+        try Task.checkCancellation()
+        let slot = Playback()
+        lock.withLock {
+            if let previous = current { interruptLocked(previous) }
+            current = slot
         }
-        for try await chunk in chunks {
-            if opened == nil {
-                guard let handle = versailles_win_audio_output_open(
-                    Int32(chunk.format.sampleRate), Int32(chunk.format.channelCount)
-                ) else {
-                    throw VersaillesError.system(operation: "audio.output.open", code: 0)
-                }
-                opened = handle
-                lock.withLock {
-                    self.handle = handle
-                    playing = true
-                }
+        defer {
+            let mine = lock.withLock { () -> UnsafeMutableRawPointer? in
+                let h = slot.handle
+                slot.handle = nil
+                if current === slot { current = nil }
+                return h
             }
-            let samples = Self.int16Samples(from: chunk)
-            guard !samples.isEmpty, let handle = opened else { continue }
-            let written = samples.withUnsafeBufferPointer { buffer in
-                versailles_win_audio_output_write(handle, buffer.baseAddress, buffer.count)
-            }
-            if written < 0 {
-                // -1 means the stream was stopped or a WASAPI error aborted
-                // the write; a user stop() is not an error.
-                if lock.withLock({ playing }) {
+            if let mine { versailles_win_audio_output_close(mine) }
+        }
+        try await withTaskCancellationHandler {
+            var opened: UnsafeMutableRawPointer?
+            var format: AudioFormat?
+            for try await chunk in chunks {
+                guard !Task.isCancelled, lock.withLock({ !slot.interrupted }) else { return }
+                if chunk.data.isEmpty { continue }
+                let f = chunk.format
+                let bytesPerSample = f.encoding == .pcmInt16 ? 2 : 4
+                guard f.sampleRate.isFinite, f.sampleRate >= 8000, f.sampleRate <= 192000,
+                      f.sampleRate.rounded(.towardZero) == f.sampleRate,
+                      (1...8).contains(f.channelCount), chunk.data.count <= 4 * 1024 * 1024,
+                      chunk.data.count % (f.channelCount * bytesPerSample) == 0,
+                      format == nil || format == f else {
+                    throw VersaillesError.invalidInput("O formato do som da resposta não é suportado.")
+                }
+                if opened == nil {
+                    guard let handle = versailles_win_audio_output_open(Int32(f.sampleRate), Int32(f.channelCount)) else {
+                        throw VersaillesError.system(operation: "audio.output.open", code: 0)
+                    }
+                    let accepted = lock.withLock {
+                        guard current === slot, !slot.interrupted else { return false }
+                        slot.handle = handle
+                        return true
+                    }
+                    guard accepted else { versailles_win_audio_output_close(handle); return }
+                    opened = handle
+                    format = f
+                }
+                guard let handle = opened else { return }
+                let samples = Self.int16Samples(from: chunk)
+                let written = samples.withUnsafeBufferPointer {
+                    versailles_win_audio_output_write(handle, $0.baseAddress, $0.count)
+                }
+                if written != samples.count {
+                    if Task.isCancelled || lock.withLock({ slot.interrupted }) { return }
                     throw VersaillesError.system(operation: "audio.output.write", code: 0)
                 }
-                break
             }
+            // Drain only at natural completion. Interruption/invalid output
+            // must discard pending samples rather than replay the old tail.
+            if let opened, !Task.isCancelled, lock.withLock({ !slot.interrupted }) {
+                versailles_win_audio_output_drain(opened)
+            }
+        } onCancel: { [self] in
+            lock.withLock { interruptLocked(slot) }
         }
     }
 
     public func stop() async {
-        let handle = lock.withLock { () -> UnsafeMutableRawPointer? in
-            playing = false
-            return self.handle
-        }
-        if let handle {
-            versailles_win_audio_output_stop(handle)
-        }
+        lock.withLock { if let slot = current { interruptLocked(slot) } }
     }
 
     /// Decodes a chunk's PCM payload to host-order Int16 samples.
@@ -239,7 +273,8 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
                     | (UInt32(bytes[offset + 1]) << 8)
                     | (UInt32(bytes[offset + 2]) << 16)
                     | (UInt32(bytes[offset + 3]) << 24)
-                let value = max(-1.0, min(1.0, Float(bitPattern: bits)))
+                let raw = Float(bitPattern: bits)
+                let value = raw.isFinite ? max(-1.0, min(1.0, raw)) : 0
                 out[index] = Int16(value * 32_767)
             }
             return out
@@ -247,12 +282,24 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
     }
 }
 
-/// SAPI text-to-speech, synthesized on a background queue into ~100 ms
-/// PCM16 mono chunks.
+/// The native engines poll this while generating audio. It contains no text
+/// and never reaches a device, microphone, disk or network.
+private final class WindowsSpeechCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    func cancel() { lock.withLock { stopped = true } }
+    var isCancelled: Bool { lock.withLock { stopped } }
+    static let poll: lumiere_win_speech_cancelled = { context in
+        guard let context else { return 1 }
+        return Unmanaged<WindowsSpeechCancellation>.fromOpaque(context).takeUnretainedValue().isCancelled ? 1 : 0
+    }
+}
+
+/// Local Windows speech synthesis, produced off the UI thread in PCM16 mono.
 public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unchecked Sendable {
     public let id = ProviderID(rawValue: "windows-sapi-tts")
     public let kind: ProviderKind = .textToSpeech
-    public let displayName = "Windows Speech (SAPI)"
+    public let displayName = "Voz local do Windows"
     /// `.audioOutput` is not a Capability case; textToSpeech is the
     /// capability this provider satisfies.
     public let capabilities: Set<Capability> = [.textToSpeech]
@@ -267,36 +314,66 @@ public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unche
         let explicit = voice.flatMap { $0.isEmpty ? nil : $0 }
         let requested = explicit ?? (portugal ? portugalVoiceID : nil) ?? ""
         return AsyncThrowingStream { continuation in
+            let cancellation = WindowsSpeechCancellation()
+            continuation.onTermination = { why in
+                if case .cancelled = why { cancellation.cancel() }
+            }
+            guard !text.utf8.contains(0), text.utf8.count <= 256 * 1024 else {
+                continuation.finish(throwing: VersaillesError.invalidInput("A resposta não pode ser lida na íntegra. Continua disponível por escrito."))
+                return
+            }
             guard requested.isEmpty || WindowsSapiPortugalVoices.valid(requested, maxBytes: 2048) else {
                 continuation.finish(throwing: VersaillesError.invalidInput("A voz local selecionada já não é válida."))
                 return
             }
             DispatchQueue.global().async {
+                guard !cancellation.isCancelled else { continuation.finish(throwing: CancellationError()); return }
+                // Held strongly by this closure for every synchronous native callback.
+                let context = Unmanaged.passUnretained(cancellation).toOpaque()
+                let poll = WindowsSpeechCancellation.poll
                 var samples: UnsafeMutablePointer<Int16>?
                 var sampleCount = 0
                 var sampleRate: Int32 = 0
-                let status = text.withCString { textPointer in
+                let status: Int32 = text.withCString { textPointer in
                     locale.withCString { localePointer in
                         requested.withCString { tokenPointer in
-                            lumiere_win_sapi_synthesize_voice(
-                                textPointer,
-                                locale.isEmpty ? nil : localePointer,
-                                requested.isEmpty ? nil : tokenPointer,
-                                &samples, &sampleCount, &sampleRate
+                            if portugal && (requested.isEmpty || requested.hasPrefix("winrt:")) {
+                                let modern = lumiere_win_onecore_portugal_synthesize(
+                                    textPointer, requested.isEmpty ? nil : tokenPointer,
+                                    poll, context, &samples, &sampleCount, &sampleRate
+                                )
+                                // An explicit choice is exact. Only automatic selection can
+                                // consider another local engine; neither can select pt-BR.
+                                if modern == 0 || modern == 4 || !requested.isEmpty { return modern }
+                                if cancellation.isCancelled { return 4 }
+                                let classic = lumiere_win_sapi_synthesize_interruptible(
+                                    textPointer, localePointer, nil, poll, context, &samples, &sampleCount, &sampleRate
+                                )
+                                if classic == 0 || classic == 4 { return classic }
+                                return modern == 3 && classic == 3 ? 3 : 2
+                            }
+                            return lumiere_win_sapi_synthesize_interruptible(
+                                textPointer, locale.isEmpty ? nil : localePointer,
+                                requested.isEmpty ? nil : tokenPointer, poll, context, &samples, &sampleCount, &sampleRate
                             )
                         }
                     }
                 }
+                if status == 4 {
+                    continuation.finish(throwing: CancellationError()); return
+                }
                 if status == 3 {
                     continuation.finish(throwing: VersaillesError.unsupported(
                         portugal
-                            ? "Não está disponível a voz local em português de Portugal selecionada. Podes continuar por escrito; não foi usada outra voz."
+                            ? (requested.isEmpty
+                                ? "Não foi encontrada uma voz local em português de Portugal. Podes adicioná-la nas definições de voz do Windows. A resposta continua disponível por escrito."
+                                : "A voz portuguesa escolhida deixou de estar disponível. A resposta continua por escrito; não foi usada outra voz.")
                             : "A voz selecionada não está disponível. Podes continuar por escrito; não foi usada outra voz."
                     ))
                     return
                 }
                 guard status == 0, let samples, sampleCount > 0, sampleRate > 0 else {
-                    continuation.finish(throwing: VersaillesError.system(operation: "sapi.synthesize", code: Int32(status)))
+                    continuation.finish(throwing: VersaillesError.system(operation: "windows.localSpeech.synthesize", code: Int32(status)))
                     return
                 }
                 defer { versailles_win_free(samples) }
@@ -304,12 +381,13 @@ public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unche
                 let chunkSamples = max(1, Int(sampleRate) / 10) // ~100 ms per chunk
                 var offset = 0
                 while offset < sampleCount {
+                    guard !cancellation.isCancelled else { continuation.finish(throwing: CancellationError()); return }
                     let count = min(chunkSamples, sampleCount - offset)
                     let data = Data(bytes: UnsafeRawPointer(samples.advanced(by: offset)), count: count * MemoryLayout<Int16>.size)
                     continuation.yield(AudioChunk(
                         format: format,
                         data: data,
-                        hostTimeNanos: UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+                        hostTimeNanos: DispatchTime.now().uptimeNanoseconds
                     ))
                     offset += count
                 }

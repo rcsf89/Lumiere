@@ -109,6 +109,9 @@ public actor VoicePipeline {
         public var speechToText: any SpeechToTextProvider
         public var textToSpeech: (any TextToSpeechProvider)?
         public var audioOutput: (any AudioOutput)?
+        /// Let the caller explain a real output failure while retaining the text.
+        /// Opt-in to preserve existing clients' best-effort narration behaviour.
+        public var reportPlaybackFailure: Bool
         /// The person's microphone choice ("Reduzir ruído"). Called at every `start`, so a
         /// change in Ajustes applies to the next listening session without rebuilding the
         /// pipeline. The default reads what the person saved, see ``VoiceInputSettings/load(from:)``,
@@ -120,12 +123,14 @@ public actor VoicePipeline {
             speechToText: any SpeechToTextProvider,
             textToSpeech: (any TextToSpeechProvider)? = nil,
             audioOutput: (any AudioOutput)? = nil,
+            reportPlaybackFailure: Bool = false,
             voiceInput: @escaping @Sendable () -> VoiceInputSettings = { VoiceInputSettings.load() }
         ) {
             self.audioInput = audioInput
             self.speechToText = speechToText
             self.textToSpeech = textToSpeech
             self.audioOutput = audioOutput
+            self.reportPlaybackFailure = reportPlaybackFailure
             self.voiceInput = voiceInput
         }
     }
@@ -153,7 +158,7 @@ public actor VoicePipeline {
     private var session: (any SpeechToTextSession)?
     private var listenTask: Task<Void, Never>?
     private var levelTask: Task<Void, Never>?
-    private var speechTask: Task<Void, Never>?
+    private var speechTask: Task<Bool, Never>?
     private var isListening = false
     private var startingListenToken: UInt64?
     private var listenGeneration: UInt64 = 0
@@ -396,23 +401,29 @@ public actor VoicePipeline {
 
         let chunks = tts.synthesize(trimmed, voice: voice, locale: locale)
         let task = Task { [weak self] in
+            let failed: Bool
             do {
                 try await output.play(chunks)
+                failed = false
             } catch {
-                // Playback errors (including cancellation from barge-in or
-                // stop()) end speech without failing the pipeline.
-                _ = error
+                // A manual stop, mute, barge-in or stale generation is not a
+                // device failure. Never relay provider text or system diagnostics.
+                failed = !Task.isCancelled && !(error is CancellationError)
             }
             await self?.finishSpeaking(generation: generation)
+            return failed
         }
         speechTask = task
-        await withTaskCancellationHandler {
+        let failed = await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()
             Task { [weak self] in
                 await self?.stopSpeaking(ifGeneration: generation)
             }
+        }
+        if failed, dependencies.reportPlaybackFailure, speechGeneration == generation, !Task.isCancelled, !isMuted {
+            throw VersaillesError.providerUnavailable("speech.output")
         }
     }
 
@@ -601,8 +612,9 @@ public actor VoicePipeline {
         }
         defer {
             transcriptTask.cancel()
-            for transcript in pending.drain() {
-                eventsContinuation.yield(.transcript(transcript))
+            // An uncooperative provider may return after Stop or after a new listening turn.
+            if acceptsInput(generation) {
+                for transcript in pending.drain() { eventsContinuation.yield(.transcript(transcript)) }
             }
         }
 
@@ -611,7 +623,7 @@ public actor VoicePipeline {
             words = WordsEndpoint(marksPauses: session.marksPauses)
             speechAnnounced = false
             listening: for try await chunk in stream {
-                if Task.isCancelled { break }
+                guard acceptsInput(generation) else { break }
                 for transcript in pending.drain() {
                     words.hear(transcript)
                     // Too low for the detector, and still words: the person is talking.
@@ -621,6 +633,7 @@ public actor VoicePipeline {
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
                 _ = await noteLevel(level)
+                guard acceptsInput(generation) else { break }
                 if !manualEndpointing, isSpeaking {
                     // A reply plays and nobody talked over it yet: what the microphone hears is held.
                     held.keep(chunk, bargeIns: bargeIns)
@@ -642,11 +655,16 @@ public actor VoicePipeline {
         }
     }
 
+    private func acceptsInput(_ generation: UInt64) -> Bool {
+        isListening && listenGeneration == generation && !Task.isCancelled
+    }
+
     /// Hands one chunk to the detector and the recognizer, and ends the utterance at a detected endpoint
     /// (unless held to talk). False when listening must stop: the recognizer failed.
     private func forward(
         _ chunk: AudioChunk, session: any SpeechToTextSession, pending: PendingTranscripts, generation: UInt64
     ) async -> Bool {
+        guard acceptsInput(generation) else { return false }
         var activity = detector.ingest(chunk)
         let wordsEnded = words.ends(after: ReplyHeldAudio.duration(of: chunk), in: detector.background)
         if case .endpointReached? = activity, !manualEndpointing, words.areStillComing() {
@@ -662,6 +680,7 @@ public actor VoicePipeline {
             await handleListeningFailure(error, session: session, generation: generation)
             return false
         }
+        guard acceptsInput(generation) else { return false }
         if case .endpointReached? = activity, manualEndpointing {
             // Held to talk: a pause is not the end. The person's release is.
             detector.reset()
@@ -679,7 +698,9 @@ public actor VoicePipeline {
             }
             // Wake immediately once the provider delivers the final,
             // or after `finalDrainTimeout` if none arrives (B3).
+            guard acceptsInput(generation) else { return false }
             await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
+            guard acceptsInput(generation) else { return false }
             for transcript in pending.drainAndResetFinal() {
                 eventsContinuation.yield(.transcript(transcript))
             }
@@ -710,7 +731,9 @@ public actor VoicePipeline {
             await handleListeningFailure(error, session: session, generation: generation)
             return
         }
+        guard acceptsInput(generation) else { return }
         await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
+        guard acceptsInput(generation) else { return }
         for transcript in pending.drainAndResetFinal() {
             eventsContinuation.yield(.transcript(transcript))
         }
@@ -725,7 +748,9 @@ public actor VoicePipeline {
         self.session = nil
         oldLevelTask?.cancel()
         detector.reset()
+        let closedGeneration = listenGeneration
         await session.cancel()
+        guard listenGeneration == closedGeneration else { return }
         eventsContinuation.yield(.endpointReached)
     }
 
@@ -756,8 +781,10 @@ public actor VoicePipeline {
         levelTask = nil
         session = nil
         oldLevelTask?.cancel()
+        let closedGeneration = listenGeneration
         await dependencies.audioInput.stop()
         await failedSession.cancel()
+        guard listenGeneration == closedGeneration else { return }
         errorsContinuation.yield(Self.wrapError(error))
     }
 

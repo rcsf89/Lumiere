@@ -67,7 +67,7 @@ public struct ScreenIntentResolver: Sendable {
         }
         switch intent {
         case let .fullScreen(enter):
-            return fullScreen(enter: enter, elements: elements)
+            return fullScreen(enter: enter, elements: elements, snapshot: snapshot)
         case let .captions(on):
             return captions(on: on, elements: elements)
         case let .media(command):
@@ -134,20 +134,89 @@ public struct ScreenIntentResolver: Sendable {
 
     /// Menu titles tried for full screen, as macOS and common apps write them in Portuguese and English.
     public static func fullScreenMenuTitles(enter: Bool) -> [String] {
-        enter ? ["Enter Full Screen", "Entrar em Tela Cheia", "Usar Tela Cheia"]
-            : ["Exit Full Screen", "Sair da Tela Cheia", "Sair do Modo Tela Cheia"]
+        enter ? ["Enter Full Screen", "Entrar em Tela Cheia", "Usar Tela Cheia",
+                 "Entrar em ecrã inteiro", "Entrar em ecrã completo", "Entrar no modo de ecrã inteiro"]
+            : ["Exit Full Screen", "Sair da Tela Cheia", "Sair do Modo Tela Cheia",
+               "Sair do ecrã inteiro", "Sair do ecrã completo", "Sair do modo de ecrã inteiro"]
     }
 
     // MARK: - Intents
 
-    private func fullScreen(enter: Bool, elements: [ScreenElement]) -> ScreenIntentResolution {
+    private func fullScreen(enter: Bool, elements: [ScreenElement],
+                            snapshot: AccessibilitySnapshot?) -> ScreenIntentResolution {
         let wanted = Self.buttons(in: elements, named: enter ? ScreenControlVocabulary.enterFullScreen : ScreenControlVocabulary.exitFullScreen)
         if wanted.count == 1 { return .actions([Self.press(wanted[0])]) }
         if wanted.count > 1 { return .needsDecision(candidates: wanted.map(\.id)) }
         // The player offers only the way out: the video is already full screen.
         if enter, !Self.buttons(in: elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return .alreadyDone }
+        #if os(Windows)
+        if let snapshot {
+            // Do not call UI Automation directly from the router. A visible
+            // semantic menu command is still subject to the same executor,
+            // target identity, consent and Stop checks as a normal button.
+            let shown = Self.visibleWindowMenuItems(titledAnyOf: Self.fullScreenMenuTitles(enter: enter),
+                                                    in: snapshot)
+            if shown.count == 1 { return .actions([Self.press(shown[0])]) }
+            // Ambiguity is not permission to toggle with a blind shortcut.
+            if shown.count > 1 { return .needsPlanner }
+        }
+        #endif
         let fallback: Action = enter ? Self.fullScreenKey : Self.escape
         return .menu(titles: Self.fullScreenMenuTitles(enter: enter), fallback: [fallback])
+    }
+
+    /// The Windows semantic surface is intentionally small: a currently
+    /// visible direct child of the foreground window's top menu, no opening
+    /// menus or querying another window. Unknown ancestry, duplicate runtime
+    /// IDs, web content and incomplete snapshots do not establish a match.
+    static func visibleWindowMenuItems(titledAnyOf titles: [String],
+                                       in snapshot: AccessibilitySnapshot) -> [ScreenElement] {
+        guard !snapshot.truncated, let identity = snapshot.windowCaptureIdentity,
+              identity.pid > 0, snapshot.app.pid == identity.pid else { return [] }
+        let wanted = Set(titles.map(normalizedName))
+        var byID: [ElementID: ScreenElement] = [:]
+        for element in snapshot.elements {
+            guard byID.updateValue(element, forKey: element.id) == nil else { return [] }
+        }
+        func isDirectMenuItem(_ item: ScreenElement) -> Bool {
+            guard item.role == .menuItem, item.app?.pid == identity.pid,
+                  item.isEnabled, item.actions.contains("AXPress"),
+                  let frame = item.frame, frame.size.width > 0, frame.size.height > 0,
+                  identity.frame.contains(frame.center) else { return false }
+            var parent = item.parent
+            var topItems = 0
+            var reachedBar = false
+            var visited: Set<ElementID> = [item.id]
+            for _ in 0..<12 {
+                guard let id = parent, visited.insert(id).inserted,
+                      let ancestor = byID[id], ancestor.app?.pid == identity.pid,
+                      ancestor.rawRole != "AXWebArea" else { return false }
+                switch ancestor.role {
+                case .menuBar:
+                    guard !reachedBar, topItems == 1 else { return false }
+                    reachedBar = true
+                case .menuItem:
+                    guard !reachedBar else { return false }
+                    topItems += 1
+                    if topItems > 1 { return false } // not a submenu
+                case .menu:
+                    guard !reachedBar else { return false }
+                case .group:
+                    break
+                case .window:
+                    // The native menu bar must lead back to the scoped root,
+                    // not a menu bar inside web content or a different window.
+                    return reachedBar && ancestor.depth == 0 && ancestor.parent == nil
+                default: return false
+                }
+                parent = ancestor.parent
+            }
+            return false
+        }
+        return snapshot.elements.filter { item in
+            guard let title = item.title, wanted.contains(normalizedName(title)) else { return false }
+            return isDirectMenuItem(item)
+        }
     }
 
     /// The captions button of a player on screen; without one, whoever reads the screen decides. Whether the captions show is
@@ -603,11 +672,14 @@ enum ScreenControlVocabulary {
     static let enterFullScreen: Set<String> = [
         "tela cheia", "modo tela cheia", "entrar em tela cheia", "ativar tela cheia",
         "tela inteira", "modo tela inteira", "entrar em tela inteira",
+        "ecra inteiro", "ecra completo", "modo de ecra inteiro", "modo de ecra completo",
+        "entrar em ecra inteiro", "entrar em ecra completo", "entrar no modo de ecra inteiro",
         "full screen", "fullscreen", "enter full screen", "enter fullscreen", "full screen mode"
     ]
     static let exitFullScreen: Set<String> = [
         "sair da tela cheia", "sair do modo tela cheia", "desativar tela cheia",
         "sair da tela inteira", "sair do modo tela inteira",
+        "sair do ecra inteiro", "sair do ecra completo", "sair do modo de ecra inteiro", "sair do modo de ecra completo",
         "exit full screen", "exit fullscreen", "exit full screen mode", "leave full screen"
     ]
     static let pause: Set<String> = ["pausar", "pausa", "pause"]

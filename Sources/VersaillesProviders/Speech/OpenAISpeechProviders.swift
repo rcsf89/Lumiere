@@ -125,14 +125,41 @@ public final class OpenAISpeechToTextProvider: SpeechToTextProvider, @unchecked 
     }
 
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        OpenAISpeechToTextSession(
-            providerID: id.rawValue,
+        let normalized = locale.replacingOccurrences(of: "_", with: "-").lowercased()
+        guard configuration.sttLocales.contains(where: {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-").lowercased() == normalized
+        }) else { throw VersaillesError.unsupported("O reconhecedor não está configurado para este idioma.") }
+        guard !configuration.sttModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let endpoint = Self.transcriptionURL(configuration.baseURL) else {
+            throw VersaillesError.providerUnavailable("Configura o endereço e o modelo de transcrição antes de abrir o microfone.")
+        }
+        guard format.sampleRate.isFinite, (8000...192000).contains(format.sampleRate),
+              format.sampleRate.rounded() == format.sampleRate, (1...8).contains(format.channelCount) else {
+            throw VersaillesError.invalidInput("O formato do som não é compatível.")
+        }
+        return OpenAISpeechToTextSession(
+            endpoint: endpoint, providerID: id.rawValue,
             locale: Self.languageCode(for: locale),
             displayLocale: locale,
             expectedFormat: format,
             configuration: configuration,
             transport: transport
         )
+    }
+
+    // Accept an API root or its versioned base, retaining vendor path prefixes.
+    // Never insert credentials, query strings, a default host, or a second /v1.
+    static func transcriptionURL(_ base: URL) -> URL? {
+        guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else { return nil }
+        let scheme = parts.scheme?.lowercased()
+        guard scheme == "https" || (scheme == "http" && ["127.0.0.1", "::1", "[::1]"].contains(host)) else { return nil }
+        var path = parts.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        if !path.hasSuffix("/v1") { path += "/v1" }
+        parts.percentEncodedPath = path + "/audio/transcriptions"
+        return parts.url
     }
 
     /// OpenAI expects an ISO-639-1 language (`pt`), not a BCP-47 tag (`pt-BR`).
@@ -148,6 +175,9 @@ public final class OpenAISpeechToTextProvider: SpeechToTextProvider, @unchecked 
 public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Sendable {
     private struct State {
         var chunks: [AudioChunk] = []
+        var byteCount = 0
+        var finishing = false
+        var upload: Task<HTTPResponse, Error>?
         var cancelled = false
         var utteranceID = UUID()
         var startedAt = Date()
@@ -161,6 +191,7 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
         defer { lock.unlock() }
         return try body(&state)
     }
+    private let endpoint: URL
     private let providerID: String
     private let locale: String
     private let displayLocale: String
@@ -173,6 +204,7 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
     public var transcripts: AsyncThrowingStream<Transcript, Error> { stream }
 
     init(
+        endpoint: URL,
         providerID: String,
         locale: String,
         displayLocale: String,
@@ -180,6 +212,7 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
         configuration: OpenAISpeechConfiguration,
         transport: any HTTPTransport
     ) {
+        self.endpoint = endpoint
         self.providerID = providerID
         self.locale = locale
         self.displayLocale = displayLocale
@@ -199,6 +232,21 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
         }
         try withState { state in
             guard !state.cancelled else { throw VersaillesError.invalidInput("Speech session is cancelled") }
+            guard !chunk.data.isEmpty else { return }
+            let frameBytes = expectedFormat.channelCount * (expectedFormat.encoding == .pcmInt16 ? 2 : 4)
+            let limit = min(16 * 1024 * 1024, 30 * Int(expectedFormat.sampleRate) * frameBytes)
+            guard chunk.data.count.isMultiple(of: frameBytes), chunk.data.count <= limit - state.byteCount,
+                  state.chunks.count < 8192 else {
+                state.chunks.removeAll()
+                state.byteCount = 0
+                state.cancelled = true
+                state.upload?.cancel()
+                throw VersaillesError.invalidInput("A gravação é inválida ou demasiado longa. O pedido foi descartado por inteiro.")
+            }
+            // Silence from a muted/disconnected device must not consume the
+            // utterance budget or trigger an empty remote request on release.
+            if state.chunks.isEmpty, SpeechPCMSilence.isSilent(chunk) { return }
+            state.byteCount += chunk.data.count
             state.chunks.append(chunk)
         }
     }
@@ -210,12 +258,17 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
     public func finishInput() async throws {
         let snapshot: (chunks: [AudioChunk], utteranceID: UUID, startedAt: Date) = try withState { state in
             guard !state.cancelled else { throw VersaillesError.invalidInput("Speech session is cancelled") }
+            guard !state.finishing else { throw VersaillesError.providerUnavailable("Já está a decorrer uma transcrição.") }
+            state.finishing = true
             let snapshot = (chunks: state.chunks, utteranceID: state.utteranceID, startedAt: state.startedAt)
             state.chunks = []
+            state.byteCount = 0
             state.utteranceID = UUID()
             state.startedAt = Date()
             return snapshot
         }
+        defer { withState { $0.finishing = false; $0.upload = nil } }
+        try Task.checkCancellation()
         let chunks = snapshot.chunks
         let utteranceID = snapshot.utteranceID
         let startedAt = snapshot.startedAt
@@ -244,26 +297,45 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
         var headers = configuration.authorizationHeader()
         headers["Content-Type"] = "multipart/form-data; boundary=\(boundary)"
         let request = HTTPRequest(
-            url: configuration.appendingPath("v1/audio/transcriptions"),
+            url: endpoint,
             method: "POST",
             headers: headers,
             body: MultipartFormData.body(parts: parts, boundary: boundary)
         )
 
+        let pending: Task<HTTPResponse, Error> = try withState { state in
+            guard !state.cancelled else { throw VersaillesError.cancelled }
+            let task = Task { [transport] in
+                try Task.checkCancellation()
+                return try await transport.send(request)
+            }
+            state.upload = task
+            return task
+        }
         let response: HTTPResponse
         do {
-            response = try await transport.send(request)
+            response = try await withTaskCancellationHandler(operation: { try await pending.value },
+                                                              onCancel: { pending.cancel() })
+            try Task.checkCancellation()
+            guard !pending.isCancelled, !withState({ $0.cancelled }) else { throw VersaillesError.cancelled }
+        } catch is CancellationError {
+            throw VersaillesError.cancelled
         } catch let error as VersaillesError {
             throw error
         } catch {
             throw VersaillesError.network(String(describing: error))
         }
-        try SpeechHTTPError.check(response)
+        guard (200..<300).contains(response.statusCode) else {
+            // Some services echo user speech or credentials in error bodies.
+            throw VersaillesError.http(status: response.statusCode, bodyPreview: "")
+        }
+        guard response.body.count <= 256 * 1024 else { throw VersaillesError.decoding("A resposta do serviço de voz é demasiado longa.") }
 
         let text = try Self.parseText(from: response.body)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.count <= 16_384 else { throw VersaillesError.invalidInput("A transcrição é demasiado longa.") }
         guard !trimmed.isEmpty else { return }
-        continuation.yield(Transcript(
+        let transcript = Transcript(
             id: utteranceID,
             text: trimmed,
             isFinal: true,
@@ -272,12 +344,22 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
             startedAt: startedAt,
             updatedAt: Date(),
             providerID: providerID
-        ))
+        )
+        try withState { state in
+            guard !state.cancelled, !Task.isCancelled else { throw VersaillesError.cancelled }
+            switch continuation.yield(transcript) {
+            case .enqueued: break
+            case .terminated: throw VersaillesError.cancelled
+            default: throw VersaillesError.providerUnavailable("Não foi possível entregar a transcrição em segurança.")
+            }
+        }
     }
 
     public func cancel() async {
         withState { state in
             state.cancelled = true
+            state.upload?.cancel()
+            state.byteCount = 0
             state.chunks = []
         }
         continuation.finish()

@@ -14,6 +14,30 @@ if not defined VCVARS (
   exit /b 1
 )
 call "%VCVARS%" >nul
+if errorlevel 1 (
+  echo Visual Studio failed to initialize the x64 toolchain.
+  exit /b 1
+)
+rem The Windows SDK selected by vcvars64 provides the C++/WinRT local voice API.
+rem Use only its own headers and import library, no downloads or foreign SDK.
+if not defined WindowsSdkDir (
+  echo Windows SDK directory not initialized by vcvars64.
+  exit /b 1
+)
+if not defined WindowsSDKVersion (
+  echo Windows SDK version not initialized by vcvars64.
+  exit /b 1
+)
+for %%P in ("%WindowsSdkDir%\Include\%WindowsSDKVersion%\cppwinrt") do set "CPPWINRT=%%~fP"
+if not exist "%CPPWINRT%\winrt\Windows.Media.SpeechSynthesis.h" (
+  echo Missing C++/WinRT speech synthesis header for the selected Windows SDK.
+  exit /b 1
+)
+if not exist "%WindowsSdkDir%\Lib\%WindowsSDKVersion%\um\x64\windowsapp.lib" (
+  echo Missing windowsapp.lib for the selected Windows SDK.
+  exit /b 1
+)
+set "INCLUDE=%CPPWINRT%;%INCLUDE%"
 rem Discover the installed Swift toolchain/SDK instead of hardcoding a version.
 rem (for /d only expands a wildcard in the final component, so iterate the
 rem version level and append the rest.)

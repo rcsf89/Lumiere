@@ -56,7 +56,7 @@ foreach ($entry in $m.payload) {
     if ($f.PSIsContainer -or $entry.bytes -lt 0 -or $f.Length -ne $entry.bytes) { throw 'Payload type or size mismatch.' }
     Require-Hash $f $entry.sha256
 }
-foreach ($name in @('Lumiere.exe','AppIcon.ico','LICENSE','NOTICE')) {
+foreach ($name in @('Lumiere.exe','swiftCore.dll','AppIcon.ico','LICENSE','NOTICE')) {
     if (-not $expected.Contains($name)) { throw 'Missing required payload file.' }
 }
 $null = $expected.Add('payload-manifest.json')

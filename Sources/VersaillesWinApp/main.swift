@@ -108,8 +108,32 @@ private final class DesktopShell: Sendable {
         }
     }
 
+    /// Local shell preference only: no provider, microphone, input injection
+    /// or real coordinator is constructed merely to restore a keyboard shortcut.
+    private func applyInvocationShortcut(_ preset: String, persist: Bool) {
+        let chord: (modifiers: UInt32, key: UInt32)
+        switch preset {
+        case "3,32": chord = (3, 32)  // Ctrl+Alt+Space
+        case "6,32": chord = (6, 32)  // Ctrl+Shift+Space
+        case "3,76": chord = (3, 76)  // Ctrl+Alt+L
+        case "0,0":  chord = (0, 0)   // Tray remains available
+        default: return
+        }
+        guard host.setHotkey(modifiers: chord.modifiers, vk: chord.key) else { return }
+        if persist {
+            UserDefaults.standard.set(preset, forKey: WindowsSessionAssembly.hotkeyDefaultsKey)
+        }
+    }
+
+    func restoreInvocationShortcut() {
+        guard let saved = UserDefaults.standard.string(forKey: WindowsSessionAssembly.hotkeyDefaultsKey) else { return }
+        applyInvocationShortcut(saved, persist: false)
+    }
+
     func handle(_ action: WindowsUIAction) {
         switch action {
+        case .changeInvocationShortcut(let preset):
+            applyInvocationShortcut(preset, persist: true)
         case .hotkeyPressed:
             host.showInvocation(focusVoice: false)
         case .invocationTextSubmitted(let text):
@@ -143,6 +167,11 @@ private final class DesktopShell: Sendable {
                 await assembly?.applySettings(json: json)
                 return false
             }
+        case .settingsListGoModels(let json):
+            runReal(.settings, create: true) { assembly in
+                await assembly?.listGoModels(json: json)
+                return false
+            }
         case .settingsTestConnection(let json):
             runReal(.settings, create: true) { assembly in
                 await assembly?.testConnection(json: json)
@@ -166,6 +195,7 @@ private final class DesktopShell: Sendable {
 
 let host = WindowsUIHost(enableShell: true)
 private let shell = DesktopShell(host: host)
+shell.restoreInvocationShortcut()
 host.onAction = { [shell] action in shell.handle(action) }
 
 // Setup is now opened explicitly through the tray. In particular a fresh install

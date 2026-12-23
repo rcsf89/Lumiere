@@ -298,6 +298,7 @@ public enum SpokenMessages: Sendable {
             return switch refusal {
             case .noBalance: "O OpenCode não tem saldo de API. Adiciona crédito em opencode.ai/console ou, se subscreveste o Go, escolhe «Plano Go» em Definições › Fornecedores."
             case .goLimit: "O plano Go do OpenCode atingiu o limite de utilização. Espera pela renovação ou escolhe «Saldo da API» em Definições › Fornecedores."
+            case .goModelUnavailable: "O modelo escolhido não está disponível para o Lumière no plano OpenCode Go. Escolhe outro modelo do plano em Definições. Não precisas de voltar a introduzir a chave."
             case .modelOff: "Este modelo está desativado na tua conta OpenCode. Ativa-o em opencode.ai/console, na página do Go, ou escolhe outro em Definições › Fornecedores."
             }
         }
@@ -309,6 +310,10 @@ public enum SpokenMessages: Sendable {
         case .goLimit:
             appText("O plano Go do OpenCode chegou ao limite de uso. Espere ele renovar ou escolha “Saldo da API” em Ajustes › Provedores.",
                     "The OpenCode Go plan reached its usage limit. Wait for it to renew or choose “API Balance” in Settings › Providers.",
+                    preferredLanguages: preferredLanguages)
+        case .goModelUnavailable:
+            appText("O modelo escolhido não está disponível para o Lumière no plano OpenCode Go. Escolhe outro modelo do plano; a chave mantém-se.",
+                    "The selected model is unavailable to Lumière on OpenCode Go. Choose another Go model; your saved key is unchanged.",
                     preferredLanguages: preferredLanguages)
         case .modelOff:
             appText("Este modelo está desligado na sua conta do OpenCode. Ligue-o em opencode.ai/console, na página do Go, ou escolha outro em Ajustes › Provedores.",
@@ -323,6 +328,11 @@ public enum SpokenMessages: Sendable {
         _ error: Error,
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String? {
+        if LocalModelProxyPolicy.rejected(error) {
+            return appText("O pedido local não foi enviado: o processo tem um proxy configurado. Abre o Lumière num ambiente sem proxy para usar o modelo local.",
+                           "The local request was not sent: this process has a proxy configured. Start Lumière in an environment without a proxy to use the local model.",
+                           preferredLanguages: preferredLanguages)
+        }
         let pt = isPortuguese(preferredLanguages)
         if let timedOut = error as? TextModelTimedOut {
             let seconds = max(1, Int(timedOut.limit.components.seconds))
