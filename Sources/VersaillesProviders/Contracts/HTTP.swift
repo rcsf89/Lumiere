@@ -216,6 +216,19 @@ public extension HTTPTransport {
     func warmUp(host: String, port: Int) async {}
 }
 
+/// A loopback URL alone does not ensure a loopback first hop: libcurl can
+/// consult the process environment. Never inspect or report a proxy address.
+enum LocalModelProxyPolicy {
+    static func blocksRequest(in environment: [String: String]) -> Bool {
+        environment.contains { item in
+            let key = item.key.lowercased()
+            return (key == "http_proxy" || key == "https_proxy" || key == "all_proxy") && !item.value.isEmpty
+        }
+    }
+
+    static let blocked = VersaillesError.invalidInput("Local model request blocked by the process proxy configuration")
+}
+
 /// A URLSession-backed transport that reuses one session so HTTP/2 connections can stay warm.
 ///
 /// With a `KeepAlivePolicy` (the default), every https host it talks to keeps its connection open while the app
@@ -225,9 +238,17 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let streamDelegate: HTTPStreamDelegate
     let keepAlive: ConnectionKeepAlive?
+    /// Non-nil only for transports dedicated to local models. Re-read per I/O operation.
+    private let localProxyGuard: (@Sendable () -> Bool)?
 
-    public init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard,
+    public convenience init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard,
                 refuseAllRedirects: Bool = false) {
+        self.init(configuration: configuration, keepAlive: policy, refuseAllRedirects: refuseAllRedirects, localProxyGuard: nil)
+    }
+
+    private init(configuration: URLSessionConfiguration, keepAlive policy: KeepAlivePolicy?,
+                 refuseAllRedirects: Bool, localProxyGuard: (@Sendable () -> Bool)?) {
+        self.localProxyGuard = localProxyGuard
         let delegate = HTTPStreamDelegate(refuseAllRedirects: refuseAllRedirects)
         self.streamDelegate = delegate
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
@@ -242,13 +263,19 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     /// Dedicated transport for an explicitly local model session. The usual
     /// delegate refuses every redirect on buffered and streamed local requests.
     public static func forLoopbackModels() -> URLSessionTransport {
+        forLoopbackModels(proxyEnvironment: { ProcessInfo.processInfo.environment })
+    }
+
+    /// The injection point is internal and never changes the process environment.
+    static func forLoopbackModels(proxyEnvironment: @escaping @Sendable () -> [String: String]) -> URLSessionTransport {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        return URLSessionTransport(configuration: config, keepAlive: nil, refuseAllRedirects: true)
+        return URLSessionTransport(configuration: config, keepAlive: nil, refuseAllRedirects: true,
+            localProxyGuard: { LocalModelProxyPolicy.blocksRequest(in: proxyEnvironment()) })
     }
 
     deinit {
@@ -263,6 +290,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        guard localProxyGuard?() != true else { throw LocalModelProxyPolicy.blocked }
         noteUse(request.url)
         let urlRequest = makeURLRequest(request)
         let (data, response) = try await session.data(for: urlRequest)
@@ -286,6 +314,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     public func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        guard localProxyGuard?() != true else { return Self.blockedProxyStream() }
         noteUse(request.url)
         if HTTPConnectionScope.requiresFreshConnection {
             return freshStream(request)
@@ -301,6 +330,10 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         }
     }
 
+    private static func blockedProxyStream() -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { $0.finish(throwing: LocalModelProxyPolicy.blocked) }
+    }
+
     /// How many requests went out on a session of their own (`HTTPConnectionScope`), for the tests.
     var freshSessionsOpened: Int { freshSessionsLock.withLock { freshSessions } }
     private let freshSessionsLock = NSLock()
@@ -311,6 +344,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     /// through a delegate of its own (task identifiers are per session). The session is let go once its one
     /// task ends.
     private func freshStream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        guard localProxyGuard?() != true else { return Self.blockedProxyStream() }
         freshSessionsLock.withLock { freshSessions += 1 }
         let configuration: URLSessionConfiguration = session.configuration.copy() as? URLSessionConfiguration
             ?? session.configuration
@@ -332,7 +366,9 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     /// Establishes transport connectivity without credentials, a request body, or model usage. The pill opening
     /// counts as a use: the connection is then kept for the keep-alive's `linger`.
     public func warmUp(host: String, port: Int) async {
-        guard !host.isEmpty else { return }
+        // The local diagnostic transport must never perform speculative I/O, even
+        // if a caller holds it directly instead of through LoopbackModelTransport.
+        guard localProxyGuard == nil, !host.isEmpty else { return }
         await keepAlive?.noteUse(host: host, port: port)
         await Self.head(session: session, host: host, port: port)
     }

@@ -1,5 +1,7 @@
 # Lumière: modelos locais no Windows (Fase A)
 
+**Proxy e isolamento:** a aplicação recusa pedidos de modelos locais e testes ao catálogo se o processo tiver uma variável de proxy HTTP, HTTPS ou global não vazia (`http_proxy`, `https_proxy` ou `all_proxy`, em qualquer combinação de maiúsculas e minúsculas). Nem `NO_PROXY` anula a recusa. Os valores não são registados nem é alterado o ambiente global. Este controlo não prova a ausência de proxies, túneis, filtros de sistema ou reencaminhamentos configurados por outras vias. Antes de usar dados reais é obrigatório testar numa máquina virtual com **saída para a Internet bloqueada**, tanto para o Lumière como para o motor local. Um nome de modelo ou um endereço de loopback, por si só, não certifica inferência sem rede.
+
 O código já incluía conectores compatíveis com Ollama e LM Studio. Uma preferência por um modelo local, por si só, não excluía os geradores remotos listados na mesma sessão. A nova política de fornecedores separa as duas utilizações.
 
 ## Configuração da sessão
