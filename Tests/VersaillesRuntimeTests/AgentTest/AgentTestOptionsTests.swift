@@ -158,20 +158,21 @@ struct AgentTestOptionsTests {
         let targetDir = base.appendingPathComponent("real-dir")
         try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
         let dirLink = base.appendingPathComponent("dir-link")
-        try fm.createSymbolicLink(at: dirLink, withDestinationURL: targetDir)
-
-        #expect(throws: (any Error).self) {
-            try AgentTestOptions.validateReportDestination(dirLink.path)
-        }
-        // Trailing slash must NOT hide that the final component is a symlink.
-        #expect(throws: (any Error).self) {
-            try AgentTestOptions.validateReportDestination(dirLink.path + "/")
+        if try createSymbolicLinkIfPermitted(at: dirLink, withDestinationURL: targetDir) {
+            #expect(throws: (any Error).self) {
+                try AgentTestOptions.validateReportDestination(dirLink.path)
+            }
+            // Trailing slash must NOT hide that the final component is a symlink.
+            #expect(throws: (any Error).self) {
+                try AgentTestOptions.validateReportDestination(dirLink.path + "/")
+            }
         }
 
         let danglingLink = base.appendingPathComponent("dangling-link")
-        try fm.createSymbolicLink(atPath: danglingLink.path, withDestinationPath: base.appendingPathComponent("missing").path)
-        #expect(throws: (any Error).self) {
-            try AgentTestOptions.validateReportDestination(danglingLink.path)
+        if try createSymbolicLinkIfPermitted(atPath: danglingLink.path, withDestinationPath: base.appendingPathComponent("missing").path) {
+            #expect(throws: (any Error).self) {
+                try AgentTestOptions.validateReportDestination(danglingLink.path)
+            }
         }
 
         let regularFile = base.appendingPathComponent("file.txt")

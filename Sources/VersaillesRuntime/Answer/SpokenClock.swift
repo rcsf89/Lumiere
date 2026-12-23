@@ -14,16 +14,11 @@ struct SpokenClock: Sendable {
     }
     var places: PlaceNames = .shared
 
-    /// The recognition/typed locale is an explicit Windows speech preference.
-    /// On Mac preserve the system-language rule unless the speaker chose PT-PT;
+    /// Preserve the system-language rule unless the speaker chose PT-PT;
     /// a system set to Portugal must never be treated as Brazil.
     static func outputLocale(heard: String, preferredLanguages: [String]) -> String {
         let input = heard.replacingOccurrences(of: "_", with: "-").lowercased()
         if input == "pt-pt" { return "pt_PT" }
-        #if os(Windows)
-        if input == "pt-br" { return "pt_BR" }
-        if input.hasPrefix("en") { return "en_US" }
-        #endif
         let system = preferredLanguages.first?.replacingOccurrences(of: "_", with: "-").lowercased() ?? ""
         if system == "pt-pt" { return "pt_PT" }
         return system.hasPrefix("pt") ? "pt_BR" : "en_US"

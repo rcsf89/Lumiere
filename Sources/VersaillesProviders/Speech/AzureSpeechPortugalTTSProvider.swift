@@ -1,0 +1,388 @@
+import Foundation
+import VersaillesCore
+
+/// Official European Portuguese (`pt-PT`) neural voices available on Azure AI Speech
+/// (including the permanent Free F0 tier: 500,000 neural characters/month).
+///
+/// Strictly limited to European Portuguese voices; never falls back to `pt-BR`.
+public enum AzurePortugalVoice: String, CaseIterable, Hashable, Codable, Sendable {
+    /// Natural female European Portuguese neural voice (default recommendation).
+    case raquel = "pt-PT-RaquelNeural"
+    /// Natural male European Portuguese neural voice.
+    case duarte = "pt-PT-DuarteNeural"
+    /// Expressive female European Portuguese neural voice.
+    case fernanda = "pt-PT-FernandaNeural"
+
+    /// Human-readable label shown in the Lumière voice selector.
+    public var displayName: String {
+        switch self {
+        case .raquel: return "Raquel (PT-PT Neural)"
+        case .duarte: return "Duarte (PT-PT Neural)"
+        case .fernanda: return "Fernanda (PT-PT Neural)"
+        }
+    }
+
+    /// Strict BCP-47 locale enforced in SSML `<speak xml:lang="...">`.
+    public static let locale = "pt-PT"
+
+    /// Resolves a voice identifier strictly within the European Portuguese neural catalog.
+    /// Accepts either the full Azure short name (`pt-PT-RaquelNeural`) or the short key (`raquel`).
+    /// Rejects any non-`pt-PT` voice (such as `pt-BR-*` or `en-US-*`) by returning `nil`.
+    public static func resolve(_ raw: String?) -> AzurePortugalVoice? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let exact = AzurePortugalVoice(rawValue: trimmed) {
+            return exact
+        }
+        switch trimmed.lowercased() {
+        case "pt-pt-raquelneural", "raquel":
+            return .raquel
+        case "pt-pt-duarteneural", "duarte":
+            return .duarte
+        case "pt-pt-fernandaneural", "fernanda":
+            return .fernanda
+        default:
+            return nil
+        }
+    }
+}
+
+/// Configuration for the opt-in Azure AI Speech Neural PT-PT TTS provider.
+public struct AzureSpeechPortugalConfiguration: Sendable {
+    /// Maximum characters accepted per single synthesis request.
+    public static let maxInputCharacters = 4_000
+    /// Raw PCM output format requested from Azure (matches `AudioFormat` 24 kHz mono PCM16).
+    public static let outputFormat = "raw-24khz-16bit-mono-pcm"
+    /// Sample rate in Hz for ``outputFormat``.
+    public static let sampleRateHz = 24_000
+    /// Default European Azure region close to Portugal.
+    public static let defaultRegion = "westeurope"
+
+    /// Azure Speech resource region (e.g. `"westeurope"`, `"swedencentral"`, `"northeurope"`).
+    public var region: String
+    /// Azure Speech subscription key (`Ocp-Apim-Subscription-Key`), kept in ``Secret``.
+    public var apiKey: Secret?
+    /// Selected European Portuguese neural voice.
+    public var defaultVoice: AzurePortugalVoice
+    /// Speaking rate multiplier clamped to `[0.65, 1.45]` (`1.0` = natural speed).
+    public var speakingRate: Double
+    /// Pitch adjustment in percent clamped to `[-15, 15]` (`0` = neutral).
+    public var pitchPercent: Int
+    /// User-Agent string sent to Azure Speech.
+    public var userAgent: String
+
+    public init(
+        region: String = AzureSpeechPortugalConfiguration.defaultRegion,
+        apiKey: Secret?,
+        defaultVoice: AzurePortugalVoice = .raquel,
+        speakingRate: Double = 1.0,
+        pitchPercent: Int = 0,
+        userAgent: String = "Lumiere-Windows/1.0"
+    ) {
+        self.region = region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.apiKey = apiKey
+        self.defaultVoice = defaultVoice
+        self.speakingRate = Self.clampedRate(speakingRate)
+        self.pitchPercent = Self.clampedPitch(pitchPercent)
+        self.userAgent = userAgent
+    }
+
+    /// Convenience initializer driven by a ``ProviderConfig`` (`options["region"]`, `options["voice"]`,
+    /// `options["rate"]`, `options["pitch"]`).
+    public init(config: ProviderConfig, apiKey: Secret?) {
+        let region = config.options["region"] ?? Self.defaultRegion
+        let voice = AzurePortugalVoice.resolve(config.options["voice"] ?? config.model) ?? .raquel
+        let rate = config.options["rate"].flatMap(Double.init) ?? 1.0
+        let pitch = config.options["pitch"].flatMap(Int.init) ?? 0
+        self.init(
+            region: region,
+            apiKey: apiKey,
+            defaultVoice: voice,
+            speakingRate: rate,
+            pitchPercent: pitch
+        )
+    }
+
+    /// Validates that `region` is a safe Azure region identifier (`[a-z0-9-]{2,32}`, no dots/slashes/spaces)
+    /// to prevent SSRF or host injection.
+    public static func isValidRegion(_ region: String) -> Bool {
+        let trimmed = region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.count >= 2, trimmed.count <= 32 else { return false }
+        guard let first = trimmed.first, let last = trimmed.last,
+              first.isASCII, (first.isLetter || first.isNumber),
+              last.isASCII, (last.isLetter || last.isNumber) else {
+            return false
+        }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 97 && scalar.value <= 122) || // a-z
+            (scalar.value >= 48 && scalar.value <= 57) ||  // 0-9
+            scalar.value == 45                             // -
+        }
+    }
+
+    /// Official HTTPS synthesis endpoint for the validated Azure region.
+    /// Returns `nil` when `region` fails strict host-safety validation.
+    public var endpointURL: URL? {
+        guard Self.isValidRegion(region) else { return nil }
+        return URL(string: "https://\(region).tts.speech.microsoft.com/cognitiveservices/v1")
+    }
+
+    public static func clampedRate(_ rate: Double) -> Double {
+        guard rate.isFinite else { return 1.0 }
+        return min(max(rate, 0.65), 1.45)
+    }
+
+    public static func clampedPitch(_ pitch: Int) -> Int {
+        min(max(pitch, -15), 15)
+    }
+}
+
+/// XML-safe SSML builder for Azure AI Speech European Portuguese synthesis.
+///
+/// Escapes all XML metacharacters and strips control characters so arbitrary text
+/// can never inject raw SSML tags or directives.
+public enum AzureSpeechPortugalSSML {
+    public static func escapeXML(_ text: String) -> String {
+        var result = String()
+        result.reserveCapacity(text.count + 16)
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": result.append("&amp;")
+            case "<": result.append("&lt;")
+            case ">": result.append("&gt;")
+            case "\"": result.append("&quot;")
+            case "'": result.append("&apos;")
+            default:
+                // Permit printable scalars plus tab/LF/CR; strip C0/C1 control characters.
+                let v = scalar.value
+                if v == 0x09 || v == 0x0A || v == 0x0D || (v >= 0x20 && v != 0x7F && !(v >= 0x80 && v <= 0x9F)) {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result
+    }
+
+    public static func formatRate(_ rate: Double) -> String {
+        let clamped = AzureSpeechPortugalConfiguration.clampedRate(rate)
+        let percent = Int(((clamped - 1.0) * 100.0).rounded())
+        if percent == 0 { return "0%" }
+        return percent > 0 ? "+\(percent)%" : "\(percent)%"
+    }
+
+    public static func formatPitch(_ pitchPercent: Int) -> String {
+        let clamped = AzureSpeechPortugalConfiguration.clampedPitch(pitchPercent)
+        if clamped == 0 { return "0%" }
+        return clamped > 0 ? "+\(clamped)%" : "\(clamped)%"
+    }
+
+    /// Builds a strict `pt-PT` SSML document for Azure Speech.
+    public static func build(
+        text: String,
+        voice: AzurePortugalVoice,
+        speakingRate: Double = 1.0,
+        pitchPercent: Int = 0
+    ) -> String {
+        let escaped = escapeXML(text)
+        let rateAttr = formatRate(speakingRate)
+        let pitchAttr = formatPitch(pitchPercent)
+        return """
+        <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="\(AzurePortugalVoice.locale)">\
+        <voice name="\(voice.rawValue)">\
+        <prosody rate="\(rateAttr)" pitch="\(pitchAttr)">\(escaped)</prosody>\
+        </voice>\
+        </speak>
+        """
+    }
+}
+
+/// Opt-in streaming European Portuguese (`pt-PT`) neural text-to-speech provider backed
+/// by Microsoft Azure AI Speech (compatible with the permanent Free F0 tier).
+///
+/// - Requests raw `raw-24khz-16bit-mono-pcm` so streamed bytes map directly to ``AudioChunk``
+///   values with odd-byte carryover alignment.
+/// - Strictly enforces European Portuguese (`pt-PT`) voices with zero fallback to `pt-BR`.
+/// - Never logs or leaks the subscription key in errors.
+public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchecked Sendable {
+    public let id: ProviderID
+    public let kind = ProviderKind.textToSpeech
+    public let displayName: String
+    public let capabilities: Set<Capability> = [.textToSpeech, .streamingOutput]
+
+    private let configuration: AzureSpeechPortugalConfiguration
+    private let transport: any HTTPTransport
+
+    public init(
+        id: ProviderID = ProviderID(rawValue: "azure-speech-pt-pt"),
+        displayName: String = "Azure AI Speech Neural (PT-PT)",
+        configuration: AzureSpeechPortugalConfiguration,
+        transport: any HTTPTransport
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.configuration = configuration
+        self.transport = transport
+    }
+
+    public convenience init(config: ProviderConfig, apiKey: Secret?, transport: any HTTPTransport) {
+        self.init(
+            id: config.id,
+            displayName: "Azure AI Speech Neural (PT-PT)",
+            configuration: AzureSpeechPortugalConfiguration(config: config, apiKey: apiKey),
+            transport: transport
+        )
+    }
+
+    /// Validates that a caller-supplied locale does not request another Portuguese variant or language.
+    /// Empty strings or `pt-PT` / `pt_PT` are accepted; `pt-BR` or other locales are explicitly refused.
+    public static func isAcceptableLocale(_ locale: String) -> Bool {
+        let normalized = locale
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        if normalized.isEmpty { return true }
+        return normalized == "pt-pt"
+    }
+
+    /// Maps Azure Speech HTTP status codes into safe, actionable PT-PT errors without leaking secrets.
+    public static func mapHTTPError(status: Int) -> VersaillesError {
+        switch status {
+        case 401, 403:
+            return .providerUnavailable(
+                "Chave ou região Azure Speech inválida (HTTP \(status)). Verifica a chave e a região do recurso Speech; nenhum fallback alternativo foi usado."
+            )
+        case 429:
+            return .providerUnavailable(
+                "Limite de utilização do Azure Speech atingido (HTTP 429, ex. quota mensal do plano gratuito F0). A resposta escrita foi mantida."
+            )
+        case 400:
+            return .invalidInput(
+                "Pedido SSML rejeitado pelo Azure Speech (HTTP 400). Verifica a voz PT-PT seleccionada."
+            )
+        default:
+            return .providerUnavailable(
+                "Serviço Azure Speech temporariamente indisponível (HTTP \(status)). A resposta escrita foi mantida sem recurso a outra variante."
+            )
+        }
+    }
+
+    public func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error> {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configuration = self.configuration
+        let transport = self.transport
+
+        return AsyncThrowingStream<AudioChunk, Error> { continuation in
+            guard !trimmed.isEmpty else {
+                continuation.finish()
+                return
+            }
+            guard trimmed.count <= AzureSpeechPortugalConfiguration.maxInputCharacters else {
+                continuation.finish(throwing: VersaillesError.invalidInput(
+                    "Texto demasiado longo para síntese Azure Speech (máximo \(AzureSpeechPortugalConfiguration.maxInputCharacters) caracteres)."
+                ))
+                return
+            }
+            guard Self.isAcceptableLocale(locale) else {
+                continuation.finish(throwing: VersaillesError.invalidInput(
+                    "Azure AI Speech no Lumière suporta exclusivamente português de Portugal (pt-PT). Pedido '\(locale)' recusado sem fallback."
+                ))
+                return
+            }
+
+            let resolvedVoice: AzurePortugalVoice
+            if let requestedVoice = voice?.trimmingCharacters(in: .whitespacesAndNewlines), !requestedVoice.isEmpty {
+                guard let matched = AzurePortugalVoice.resolve(requestedVoice) else {
+                    continuation.finish(throwing: VersaillesError.invalidInput(
+                        "Voz '\(requestedVoice)' não pertence ao catálogo neural PT-PT suportado (Raquel, Duarte ou Fernanda). Nenhum fallback foi usado."
+                    ))
+                    return
+                }
+                resolvedVoice = matched
+            } else {
+                resolvedVoice = configuration.defaultVoice
+            }
+
+            guard let endpoint = configuration.endpointURL else {
+                continuation.finish(throwing: VersaillesError.invalidInput(
+                    "Região Azure Speech inválida ('\(configuration.region)'). Usa uma região oficial como 'westeurope'."
+                ))
+                return
+            }
+
+            guard let apiKey = configuration.apiKey?.reveal().trimmingCharacters(in: .whitespacesAndNewlines),
+                  !apiKey.isEmpty else {
+                continuation.finish(throwing: VersaillesError.providerUnavailable(
+                    "Falta a chave de API do Azure AI Speech. Configura a chave do plano F0 ou muda para voz local PT-PT."
+                ))
+                return
+            }
+
+            let ssml = AzureSpeechPortugalSSML.build(
+                text: trimmed,
+                voice: resolvedVoice,
+                speakingRate: configuration.speakingRate,
+                pitchPercent: configuration.pitchPercent
+            )
+            let body = Data(ssml.utf8)
+
+            let headers: [String: String] = [
+                "Ocp-Apim-Subscription-Key": apiKey,
+                "Content-Type": "application/ssml+xml",
+                "X-Microsoft-OutputFormat": AzureSpeechPortugalConfiguration.outputFormat,
+                "User-Agent": configuration.userAgent,
+            ]
+            let request = HTTPRequest(
+                url: endpoint,
+                method: "POST",
+                headers: headers,
+                body: body
+            )
+
+            let task = Task {
+                do {
+                    let sampleRate = Double(AzureSpeechPortugalConfiguration.sampleRateHz)
+                    let chunkFormat = AudioFormat(sampleRate: sampleRate, channelCount: 1, encoding: .pcmInt16)
+                    var leftover: UInt8?
+                    var samplesEmitted: UInt64 = 0
+
+                    func emit(_ data: Data) {
+                        guard !data.isEmpty else { return }
+                        let hostTime = UInt64((Double(samplesEmitted) / sampleRate) * 1_000_000_000)
+                        samplesEmitted += UInt64(data.count / 2)
+                        continuation.yield(AudioChunk(format: chunkFormat, data: data, hostTimeNanos: hostTime))
+                    }
+
+                    for try await data in transport.stream(request) {
+                        if Task.isCancelled { break }
+                        guard !data.isEmpty else { continue }
+                        var merged = Data()
+                        if let pending = leftover { merged.append(pending) }
+                        merged.append(data)
+                        if merged.count % 2 == 1 {
+                            leftover = merged.last
+                            merged = merged.dropLast()
+                        } else {
+                            leftover = nil
+                        }
+                        emit(merged)
+                    }
+                    continuation.finish()
+                } catch let error as VersaillesError {
+                    if case let .http(status, _) = error {
+                        continuation.finish(throwing: Self.mapHTTPError(status: status))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
+                } catch {
+                    if Task.isCancelled {
+                        continuation.finish(throwing: VersaillesError.cancelled)
+                    } else {
+                        continuation.finish(throwing: VersaillesError.network(String(describing: error)))
+                    }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

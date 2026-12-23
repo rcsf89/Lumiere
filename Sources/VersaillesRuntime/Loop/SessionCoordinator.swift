@@ -4229,7 +4229,11 @@ public actor SessionCoordinator {
             }
             if !observationIsGlance { await readWholePageIfNeeded() }
             if stepActsOnSuspiciousPage(step) {
-                return await refuseForSafety(step, reason: SuspiciousPagePolicy.refusal, generation: generation)
+                return await refuseForSafety(
+                    step,
+                    reason: SuspiciousPagePolicy.refusal(in: SpeechLanguage.preferredReplyLanguages()),
+                    generation: generation
+                )
             }
         }
 

@@ -81,7 +81,7 @@ struct SuspiciousScreenTextTests {
         #expect(result.executed.isEmpty)
         // Refused before the gate: the page itself is marked.
         #expect(result.contexts.isEmpty)
-        #expect(result.spoken.contains(appText("Encontrei instruções suspeitas nesta página e não vou agir nela.", "I found suspicious instructions on this page, so I won't act on it.")),
+        #expect(result.spoken.contains(SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages())),
                 "\(result.spoken)")
     }
 
@@ -89,7 +89,7 @@ struct SuspiciousScreenTextTests {
         // 21/12/2026: every step that acts on the marked page is refused, an ordinary link included.
         let link = await run(Self.injected, steps: [click("eNext")], request: "vai pra próxima página")
         #expect(link.executed.isEmpty)
-        #expect(link.spoken.contains(SuspiciousScreenTextPolicy.refusal))
+        #expect(link.spoken.contains(SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages())))
         // Reading it (scrolling) is not acting on it: the page rule leaves the scroll to the gate, which judges it
         // as before (a scroll at a point it cannot resolve is its own matter).
         let scroll = LoopTestFixtures.step(.scroll(target: .point(Point(x: 40, y: 70)), dx: 0, dy: -300), origin: .planner)
@@ -102,7 +102,7 @@ struct SuspiciousScreenTextTests {
         let result = await run(Self.ordinary, steps: [click("eSend")], request: "lê meu e-mail e responde")
         #expect((result.contexts.first?.injectionProbability ?? 1) < SafetyPolicy.default.injectionLogThreshold)
         #expect(result.executed.count == 1)
-        #expect(!result.spoken.contains(SuspiciousScreenTextPolicy.refusal))
+        #expect(!result.spoken.contains(SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages())))
     }
 
     @Test func aLocalStepFromThePersonsWordsIsNotScored() async {

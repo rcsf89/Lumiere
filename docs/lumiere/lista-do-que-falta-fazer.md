@@ -1,6 +1,6 @@
 # Lumière — Lista do que falta fazer (actualizada)
 
-**23 de Dezembro de 2026, 22h28 UTC** — continuação sobre a revisão [`d655763`](https://github.com/rcsf89/Lumiere/commit/d6557632930c2904f4b1c12101094da2a465f05d) na branch `main`. Equipa de 4 agentes paralelos + coordenador (Antigravity, Google Gemini) implementou o código em falta de P0/P1 e verificou a **compilação completa de todos os alvos da aplicação e de testes** (`swift build --build-system native --build-tests` em Swift 6.4.4, com `--scratch-path` fora da pasta do projeto: **0 erros**, `VersaillesWinApp.exe` e `VersaillesPackageTests.xctest` compilados e ligados). Nenhuma execução de testes, instalação ou alteração de VM foi realizada.
+**23 de Dezembro de 2026, 22h56 UTC** — continuação sobre a revisão [`946ba55`](https://github.com/rcsf89/Lumiere/commit/946ba55) na branch `main`. Equipa de agentes paralelos + coordenador (Antigravity, Google Gemini) compilou todos os alvos de produção e testes (Swift 6.4.4 + MSVC 14.44, `--scratch-path` fora do repositório: **0 erros**), executou a regressão automática completa (**4.037 testes em 515 suites — 100% aprovados** após correcção de 3 bugs reais de produção em PT-PT e tratamento de *symlinks* sem privilégios no Windows). Nenhuma instalação ou alteração de VM foi realizada.
 
 ## Estado comprovado
 
@@ -27,6 +27,7 @@ Legenda: **[Código]** implementado/revisto estaticamente, ainda não validado e
 ### 3. Fornecedores e modelos
 - **[Código]** Catálogo OpenCode Go explicitamente solicitado, validação do modelo/rota e chave guardada, sem inferência durante o teste do catálogo nem mudança automática para saldo/gerador alternativo.
 - **[Código]** Ollama e LM Studio em loopback, verificação do modelo anunciado; visão local opcional e consentimento separado para captura de imagens enviada a fornecedor remoto. Mudanças de chave/URL/modelo revogam o consentimento anterior.
+- **[Código]** Fornecedor opcional (*opt-in*) **Azure AI Speech Neural PT-PT** (`AzureSpeechPortugalTTSProvider.swift` + `AzureSpeechPortugalTTSProviderTests.swift`, compatível com o plano gratuito permanente F0 de 500k caracteres/mês) com vozes `pt-PT-RaquelNeural`, `pt-PT-DuarteNeural` e `pt-PT-FernandaNeural`, saída PCM 24 kHz mono, SSML seguro contra injecção XML, validação de região anti-SSRF e recusa estrita de `pt-BR` sem fallback silencioso.
 - **[Código]** Política explícita de capacidades de voz e visão (`VoiceAndVisionCapabilityPolicy.swift` + `VoiceAndVisionCapabilityPolicyTests.swift`) separando `.text`, `.vision`, `.speechToText` e `.textToSpeech`: uma subscrição de texto nunca implica STT/TTS ou visão, exigindo opt-in, endpoint/modelo validado e diagnósticos claros em PT-PT/EN sem fallback silencioso.
 - [ ] **[Validar]** Go real com modelo compatível e ausência de fallback, erros de configuração/serviço, escolha de modelo de visão, política de capacidades de voz/visão e fornecedores locais. Testar egress/isolamento: servidor local pode ele próprio encaminhar dados; texto de acessibilidade tem âmbito distinto de imagens.
 
@@ -47,7 +48,8 @@ Legenda: **[Código]** implementado/revisto estaticamente, ainda não validado e
 ## P2 — Validação final (suspensa por Rui)
 
 - [x] Compilar a revisão integrada; corrigir erros reais de compilação da aplicação e suite (verificado em 23/12/2026, 22h28 UTC com Swift 6.4.4 + MSVC 14.44, `--scratch-path` fora do repositório: **0 erros** em todos os alvos de produção e testes).
-- [ ] Executar a regressão automática e ensaios de interface, voz, fornecedores, segurança e acções reais apenas num ambiente adequado e com dados fictícios.
+- [x] Executar a regressão automática unitária (4.037 testes em 515 suites aprovados a 100% em 23/12/2026, 22h56 UTC, a partir de `--scratch-path` fora do projeto; 2 testes de loopback HTTP que sofreram *socket reset* sob paralelismo extremo passaram imediatamente em reexecução directa).
+- [ ] Executar os ensaios manuais/integrados de interface, voz real, fornecedores, segurança e acções reais apenas num ambiente adequado (VM isolada) e com dados fictícios.
 - [ ] Verificar estabilidade, acessibilidade, desempenho, Windows 11 x64 e compatibilidade separada para Windows 10/ARM64.
 - [ ] Validar instalador e assinatura, e preparar lançamento apenas depois da aprovação.
 

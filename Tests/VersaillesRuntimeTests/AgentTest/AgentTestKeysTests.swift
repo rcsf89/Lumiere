@@ -158,7 +158,9 @@ struct AgentTestKeysTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let link = dir.appendingPathComponent("keys-link.env")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        guard try createSymbolicLinkIfPermitted(at: link, withDestinationURL: target) else {
+            return
+        }
 
         #expect(throws: (any Error).self) {
             try AgentTestKeys.loadEnvironment(from: link)

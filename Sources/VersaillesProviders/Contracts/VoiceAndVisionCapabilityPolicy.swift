@@ -40,6 +40,8 @@ public enum ProviderProfileKind: String, CaseIterable, Hashable, Codable, Sendab
     case localOfflinePortugalSTT
     /// Windows local WinRT/SAPI European Portuguese (pt-PT) text-to-speech engine.
     case windowsLocalPortugalTTS
+    /// Opt-in Azure AI Speech Neural European Portuguese (pt-PT) text-to-speech (Free F0 / BYOK).
+    case azureSpeechPortugalTTS
     /// Apple platform speech services.
     case appleSpeech
 
@@ -47,7 +49,7 @@ public enum ProviderProfileKind: String, CaseIterable, Hashable, Codable, Sendab
     public var requiresValidatedEndpoint: Bool {
         switch self {
         case .openCodeGo, .openCodeAPI, .openRouter, .openAICompatible, .openAISpeech,
-             .anthropic, .gemini, .ollamaLocal, .lmStudioLocal:
+             .anthropic, .gemini, .ollamaLocal, .lmStudioLocal, .azureSpeechPortugalTTS:
             return true
         case .chatGPTSubscription, .claudeCodeSubscription,
              .localOfflinePortugalSTT, .windowsLocalPortugalTTS, .appleSpeech:
@@ -60,7 +62,8 @@ public enum ProviderProfileKind: String, CaseIterable, Hashable, Codable, Sendab
         switch self {
         case .openCodeGo, .openCodeAPI, .openRouter, .openAICompatible, .openAISpeech,
              .anthropic, .gemini, .chatGPTSubscription, .claudeCodeSubscription,
-             .ollamaLocal, .lmStudioLocal, .localOfflinePortugalSTT, .windowsLocalPortugalTTS:
+             .ollamaLocal, .lmStudioLocal, .localOfflinePortugalSTT, .windowsLocalPortugalTTS,
+             .azureSpeechPortugalTTS:
             return true
         case .appleSpeech:
             return false
@@ -81,7 +84,7 @@ public enum ProviderProfileKind: String, CaseIterable, Hashable, Codable, Sendab
     /// Whether this provider strictly requires European Portuguese (`pt-PT`) without variant fallback.
     public var requiresStrictPortugalLocale: Bool {
         switch self {
-        case .localOfflinePortugalSTT, .windowsLocalPortugalTTS:
+        case .localOfflinePortugalSTT, .windowsLocalPortugalTTS, .azureSpeechPortugalTTS:
             return true
         default:
             return false
@@ -276,6 +279,11 @@ public enum VoiceAndVisionCapabilityPolicy: Sendable {
         case (.windowsLocalPortugalTTS, .textToSpeech):
             return .supported(requiresOptIn: false, isRemote: false)
         case (.windowsLocalPortugalTTS, .text), (.windowsLocalPortugalTTS, .vision), (.windowsLocalPortugalTTS, .speechToText):
+            return .unsupported
+
+        case (.azureSpeechPortugalTTS, .textToSpeech):
+            return .supported(requiresOptIn: true, isRemote: true)
+        case (.azureSpeechPortugalTTS, .text), (.azureSpeechPortugalTTS, .vision), (.azureSpeechPortugalTTS, .speechToText):
             return .unsupported
 
         case (.appleSpeech, .speechToText), (.appleSpeech, .textToSpeech):

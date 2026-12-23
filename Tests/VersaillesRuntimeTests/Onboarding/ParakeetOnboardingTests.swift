@@ -192,7 +192,7 @@ struct ParakeetOnboardingTests {
 
         let outsideFile = dir.appendingPathComponent("outside.bin")
         try Data(repeating: 3, count: 9_999).write(to: outsideFile)
-        try FileManager.default.createSymbolicLink(
+        _ = try createSymbolicLinkIfPermitted(
             at: modelDir.appendingPathComponent("escape.bin"),
             withDestinationURL: outsideFile
         )

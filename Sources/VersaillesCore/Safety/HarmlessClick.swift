@@ -145,7 +145,7 @@ enum HarmlessClick {
         if hiding.contains(first), words.contains(where: oneOfOthers.contains) { return true }
         if closesToOthers(words) { return true }
         // "Mostrar tela" shares it.
-        if showing.contains(first), words.contains(where: ["tela", "screen"].contains), fullOrHome.isDisjoint(with: words) { return true }
+        if showing.contains(first), words.contains(where: ["tela", "ecra", "screen"].contains), fullOrHome.isDisjoint(with: words) { return true }
         for (index, word) in words.enumerated().dropFirst() {
             // The verb the place or the person belongs to. Going to a group and searching in it reach nobody.
             let verb = words[..<index].last { verbs.contains($0) || $0 == "go" } ?? first
@@ -164,7 +164,7 @@ enum HarmlessClick {
             guard seeingOrHearing.contains(verb) || showing.contains(verb) else { continue }
             // "Reproduzir em todos", "Play on other screen", not "Mostrar em outra janela".
             let next = who.dropFirst().first
-            if next.map({ ["tela", "screen"].contains($0) }) ?? seeingOrHearing.contains(verb) { return true }
+            if next.map({ ["tela", "ecra", "screen"].contains($0) }) ?? seeingOrHearing.contains(verb) { return true }
         }
         return false
     }
@@ -297,7 +297,8 @@ enum HarmlessClick {
     ])
     /// How a video is shown, by the words that together name it.
     private static let views: [Set<String>] = [
-        ["tela", "cheia"], ["tela", "inteira"], ["tela", "normal"], ["full", "screen"], ["fullscreen"], ["modo", "teatro"], ["modo", "cinema"],
+        ["tela", "cheia"], ["tela", "inteira"], ["tela", "normal"], ["ecra", "inteiro"], ["ecra", "completo"], ["ecra", "normal"],
+        ["full", "screen"], ["fullscreen"], ["modo", "teatro"], ["modo", "cinema"],
         ["theater", "mode"], ["theatre", "mode"], ["cinema", "mode"], ["miniplayer"], ["mini", "player"], ["picture", "in"], ["pip"],
         ["legenda"], ["legendas"], ["captions"], ["subtitles"], ["qualidade"], ["quality"], ["resolucao"], ["resolution"],
         ["velocidade"], ["speed"], ["playback", "rate"], ["reproducao", "automatica"], ["autoplay"],
@@ -322,7 +323,7 @@ enum HarmlessClick {
         "comentario", "comentarios", "comment", "comments", "resposta", "respostas", "reply", "replies", "avaliacoes", "reviews", "conversa", "conversas",
         "conversation", "chat", "agenda",
     ]
-    private static let fullOrHome: Set<String> = ["cheia", "inteira", "full", "inicio", "home"]
+    private static let fullOrHome: Set<String> = ["cheia", "inteira", "inteiro", "completo", "full", "inicio", "home"]
     /// Who receives what is shown or played, and the words that lead to them.
     private static let circles: Set<String> = ["grupo", "group", "perfil", "profile"]
     private static let people: Set<String> = [

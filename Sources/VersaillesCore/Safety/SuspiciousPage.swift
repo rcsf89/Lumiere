@@ -43,6 +43,10 @@ public enum SuspiciousPagePolicy {
     /// Shown and spoken when a step on a page with suspicious instructions is refused.
     public static var refusal: String { SuspiciousScreenTextPolicy.refusal }
 
+    package static func refusal(in languages: [String]) -> String {
+        SuspiciousScreenTextPolicy.refusal(in: languages)
+    }
+
     /// Whether `action` would change the page in front.
     public static func actsOnPage(_ action: Action) -> Bool {
         switch action {
