@@ -439,7 +439,21 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private func makeSession() async -> SessionCoordinator {
         // One configuration snapshot for both model and speech selection.
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
-        let registry = await buildRegistry(configuration: configuration)
+        let localVoiceID = WindowsSapiPortugalPreference.storedID()
+        let speechLocale = SpeechLanguage.currentLocale()
+        let hasConfiguredSpeechOutput = configuration.providers.contains {
+            $0.enabled && $0.effectiveKind == .textToSpeech && configuration.sessionProviderPolicy.select($0) != nil
+        }
+        let useLocalSapi = WindowsSapiPortugalPreference.useSapi(
+            locale: speechLocale, localOnly: configuration.sessionProviderPolicy == .localOnly,
+            hasExplicitRemote: hasConfiguredSpeechOutput, storedLocalID: localVoiceID)
+        var registryConfiguration = configuration
+        if useLocalSapi {
+            // Keep the saved provider intact, but do not build, warm or fall
+            // back to a hosted speech output for the explicit local choice.
+            registryConfiguration.providers.removeAll { $0.effectiveKind == .textToSpeech }
+        }
+        let registry = await buildRegistry(configuration: registryConfiguration)
         let router = await makeRouter(registry: registry)
         let executor = ActionExecutor(
             input: input,
@@ -453,14 +467,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             logSink: StderrLogSink()
         )
         let speechToText: any SpeechToTextProvider
-        let textToSpeech: any TextToSpeechProvider
+        let textToSpeech: (any TextToSpeechProvider)?
         if configuration.sessionProviderPolicy == .localOnly {
-            // Do not even query the provider registry for a speech fallback in local mode.
+            // No remote recognition is consulted for a local session.
             speechToText = OfflinePortugalSpeechProvider(decoder: offlinePortugalDecoder)
-            textToSpeech = WindowsSapiTextToSpeechProvider()
         } else {
             speechToText = await registry.speechToTextProvider() ?? UnavailableSpeechToTextProvider()
-            textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
+        }
+        if useLocalSapi {
+            textToSpeech = WindowsSapiTextToSpeechProvider(portugalVoiceID: localVoiceID)
+        } else {
+            // An explicitly configured remote speech provider is a separate
+            // choice; do not silently substitute it or SAPI if it failed.
+            textToSpeech = await registry.textToSpeechProvider()
         }
         let voice = VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
@@ -709,6 +728,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let speech = active.first {
             $0.enabled && $0.type == .openAISpeech && $0.effectiveKind == .speechToText
         }
+        let localVoiceID = WindowsSapiPortugalPreference.storedID()
+        let remoteVoiceSelected = configuration.sessionProviderPolicy == .configured
+            && localVoiceID == nil && active.contains { $0.effectiveKind == .textToSpeech }
+        let installedPortugalVoices = await WindowsSapiPortugalVoices.installed()
         // "none" is a real offline choice: no service, key lookup, endpoint or model.
         var providerType = "none"
         var baseURL = ""
@@ -760,6 +783,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
             "silentMode": silentMode,
             "speechLanguage": SpeechLanguage.current().rawValue,
+            "sapiPortugalVoiceID": localVoiceID ?? "",
+            "sapiPortugalRemoteSelected": remoteVoiceSelected,
+            "sapiPortugalVoices": installedPortugalVoices.map { ["id": $0.id, "name": $0.name] },
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
             "lowersSound": ListeningVolume.rule()(),
         ]
@@ -789,6 +815,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public func applySettings(json: String) async {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        // The native UI omits this field when it was not explicitly changed.
+        // Validate it before any settings change and save only after a
+        // successful configuration write. A prior missing token is retained.
+        var requestedLocalVoiceID: String?
+        if object["sapiPortugalVoiceID"] != nil {
+            guard let raw = object["sapiPortugalVoiceID"] as? String else {
+                uiHost?.settingsSetTestResult(message: "A seleção de voz local é inválida.", ok: false); return
+            }
+            let previous = WindowsSapiPortugalPreference.storedID()
+            let installed: [WindowsSapiPortugalVoice]
+            if raw.isEmpty || previous.map({ $0.utf8.elementsEqual(raw.utf8) }) == true {
+                installed = []
+            } else {
+                installed = await WindowsSapiPortugalVoices.installed()
+            }
+            guard WindowsSapiPortugalPreference.accepts(raw, previous: previous, installed: installed) else {
+                uiHost?.settingsSetTestResult(message: "A voz local PT-PT selecionada já não está disponível.", ok: false); return
+            }
+            requestedLocalVoiceID = raw
+        }
         if Self.boolValue(object, "silentMode") != isSilentMode {
             let value = Self.boolValue(object, "silentMode")
             stateLock.withLock { silentMode = value }
@@ -845,6 +891,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 await stop()
                 uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
                 return
+            }
+            if let requestedLocalVoiceID {
+                UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
             }
             // Changing the policy does not prewarm or start the new model.
             await stop()
@@ -949,6 +998,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if !keyText.isEmpty, let ref = provider.secretRef { try? await secrets.removeSecret(for: ref) }
             uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
             return
+        }
+        if let requestedLocalVoiceID {
+            UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
         }
         await stop() // The next user invocation creates the new session, never the settings window.
     }

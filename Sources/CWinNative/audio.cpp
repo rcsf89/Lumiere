@@ -594,6 +594,77 @@ bool voiceSupportsLanguage(ISpObjectToken* token, LANGID language) {
     return match;
 }
 
+// The local PT-PT selector does not treat the mere presence of Portuguese
+// among multilingual attributes as proof of the selected accent. Require an
+// unambiguous single 0816 language, not 0416 or a mixed locale token.
+constexpr bool sapiPortugalOnly(const wchar_t* list) {
+    if (!list) return false;
+    for (const wchar_t* p = list; *p; ++p) if (*p == L';') return false;
+    return sapiLanguageMatches(list, 0x0816);
+}
+static_assert(sapiPortugalOnly(L"0816"));
+static_assert(sapiPortugalOnly(L" 816 "));
+static_assert(!sapiPortugalOnly(L"0416"));
+static_assert(!sapiPortugalOnly(L"0816;0416"));
+
+std::string checkedVoiceUTF8(const wchar_t* input, size_t maxBytes) {
+    if (!input || !*input) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input, -1,
+                                           nullptr, 0, nullptr, nullptr);
+    if (needed < 2 || static_cast<size_t>(needed - 1) > maxBytes) return {};
+    std::string value(static_cast<size_t>(needed), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input, -1,
+                             value.data(), needed, nullptr, nullptr)) return {};
+    value.pop_back();
+    return value;
+}
+
+std::wstring tokenID(ISpObjectToken* token) {
+    if (!token) return {};
+    LPWSTR raw = nullptr;
+    if (FAILED(token->GetId(&raw)) || !raw) return {};
+    std::wstring id(raw);
+    CoTaskMemFree(raw);
+    return id;
+}
+
+bool portugalSystemVoice(ISpObjectToken* token, const std::wstring& id) {
+    // Limit this choice to machine-installed Microsoft desktop SAPI voices;
+    // don't enumerate a OneCore registry workaround, arbitrary COM providers
+    // or user-defined/cloud tokens. Metadata is NOT a binary-signature check.
+    constexpr wchar_t prefix[] = L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens\\";
+    constexpr int prefixLength = static_cast<int>(sizeof(prefix)/sizeof(prefix[0]) - 1);
+    if (id.size() <= static_cast<size_t>(prefixLength) ||
+        CompareStringOrdinal(id.c_str(), prefixLength, prefix, prefixLength, TRUE) != CSTR_EQUAL) return false;
+    ComPtr<ISpDataKey> attributes;
+    if (!token || FAILED(token->OpenKey(L"Attributes", attributes.out())) || !attributes) return false;
+    LPWSTR language = nullptr, vendor = nullptr;
+    if (FAILED(attributes->GetStringValue(L"Language", &language)) || !language) return false;
+    const bool portugal = sapiPortugalOnly(language);
+    CoTaskMemFree(language);
+    if (!portugal || FAILED(attributes->GetStringValue(L"Vendor", &vendor)) || !vendor) return false;
+    const bool microsoft =
+        CompareStringOrdinal(vendor, -1, L"Microsoft", -1, TRUE) == CSTR_EQUAL ||
+        CompareStringOrdinal(vendor, -1, L"Microsoft Corporation", -1, TRUE) == CSTR_EQUAL;
+    CoTaskMemFree(vendor);
+    return microsoft;
+}
+
+bool voiceTokens(ComPtr<IEnumSpObjectTokens>& tokens, ULONG& count) {
+    ComPtr<ISpObjectTokenCategory> category;
+    return SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_INPROC_SERVER,
+        IID_ISpObjectTokenCategory, ppv(category))) && category &&
+        SUCCEEDED(category->SetId(SPCAT_VOICES, FALSE)) &&
+        SUCCEEDED(category->EnumTokens(nullptr, nullptr, tokens.out())) && tokens &&
+        SUCCEEDED(tokens->GetCount(&count)) && count <= 4096;
+}
+
+struct VoiceCOM {
+    const HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool usable() const { return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE; }
+    ~VoiceCOM() { if (SUCCEEDED(status)) CoUninitialize(); }
+};
+
 // Extracts a contiguous byte span from a GetData VARIANT (SAFEARRAY of
 // bytes or BSTR).
 bool variantBytes(const VARIANT& var, const uint8_t*& data, size_t& size) {
@@ -627,9 +698,46 @@ bool variantBytes(const VARIANT& var, const uint8_t*& data, size_t& size) {
 
 extern "C" {
 
+int lumiere_win_sapi_portugal_voices(lumiere_win_voice_callback callback, void* context) {
+    if (!callback) return -1;
+    VoiceCOM com;
+    if (!com.usable()) return -1;
+    try {
+        ComPtr<IEnumSpObjectTokens> tokens;
+        ULONG count = 0;
+        if (!voiceTokens(tokens, count)) return -1;
+        int emitted = 0;
+        for (ULONG i = 0; i < count; ++i) {
+            ComPtr<ISpObjectToken> token;
+            if (FAILED(tokens->Item(i, token.out())) || !token) continue;
+            const auto id = tokenID(token.get());
+            if (!portugalSystemVoice(token.get(), id)) continue;
+            const auto utf8ID = checkedVoiceUTF8(id.c_str(), 2048);
+            if (utf8ID.empty()) continue;
+            LPWSTR name = nullptr;
+            if (FAILED(token->GetStringValue(nullptr, &name)) || !name) continue;
+            const auto utf8Name = checkedVoiceUTF8(name, 512);
+            CoTaskMemFree(name);
+            if (utf8Name.empty()) continue;
+            if (emitted == 256) return -1;
+            callback(utf8ID.c_str(), utf8Name.c_str(), context);
+            ++emitted;
+        }
+        return emitted;
+    } catch (...) { return -1; }
+}
+
 int versailles_win_sapi_synthesize(
+    const char* text_utf8, const char* locale_utf8,
+    int16_t** out_samples, size_t* out_sample_count, int* out_sample_rate) {
+    return lumiere_win_sapi_synthesize_voice(text_utf8, locale_utf8, nullptr,
+        out_samples, out_sample_count, out_sample_rate);
+}
+
+int lumiere_win_sapi_synthesize_voice(
     const char* text_utf8,
     const char* locale_utf8,
+    const char* token_id_utf8,
     int16_t** out_samples,
     size_t* out_sample_count,
     int* out_sample_rate) {
@@ -638,7 +746,8 @@ int versailles_win_sapi_synthesize(
         *out_samples = nullptr;
         *out_sample_count = 0;
         *out_sample_rate = 0;
-        const bool didInitCOM = ensureThreadCOM();
+        VoiceCOM com;
+        if (!com.usable()) return 2;
         int result = 2;
 
         ComPtr<ISpVoice> voice;
@@ -662,34 +771,40 @@ int versailles_win_sapi_synthesize(
         if (FAILED(format->put_Type(SAFT24kHz16BitMono))) goto done;
         if (FAILED(memAuto->putref_Format(format.get()))) goto done;
 
-        // A Portugal request never silently switches to the Brazilian/system
-        // voice. Non-PT-PT requests retain the legacy default if necessary.
-        if (locale_utf8 && *locale_utf8) {
-            std::wstring name = utf8ToWide(locale_utf8);
+        // A requested token is exact and never falls back to another.
+        // For PT-PT even automatic selection is restricted to the same
+        // locally enumerated Microsoft system voices as the selector.
+        {
+            const bool explicitToken = token_id_utf8 && *token_id_utf8;
+            if (explicitToken && std::strlen(token_id_utf8) > 2048) { result = 3; goto done; }
+            const auto requested = explicitToken ? utf8ToWide(token_id_utf8) : std::wstring{};
+            std::wstring name = locale_utf8 && *locale_utf8 ? utf8ToWide(locale_utf8) : std::wstring{};
             for (auto& ch : name) if (ch == L'_') ch = L'-';
-            const bool requireExact = CompareStringOrdinal(name.c_str(), -1, L"pt-PT", -1, TRUE) == CSTR_EQUAL;
-            const LCID localeId = LocaleNameToLCID(name.c_str(), 0);
+            const bool portugal = CompareStringOrdinal(name.c_str(), -1, L"pt-PT", -1, TRUE) == CSTR_EQUAL;
+            const LCID localeId = name.empty() ? 0 : LocaleNameToLCID(name.c_str(), 0);
             const LANGID language = LANGIDFROMLCID(localeId);
             bool selected = false;
-            ComPtr<ISpObjectTokenCategory> category;
             ComPtr<IEnumSpObjectTokens> tokens;
-            if (localeId && SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_INPROC_SERVER,
-                                           IID_ISpObjectTokenCategory, ppv(category))) && category &&
-                SUCCEEDED(category->SetId(SPCAT_VOICES, FALSE)) &&
-                SUCCEEDED(category->EnumTokens(nullptr, nullptr, tokens.out())) && tokens) {
-                ULONG count = 0;
-                if (SUCCEEDED(tokens->GetCount(&count))) {
-                    for (ULONG i = 0; i < count; ++i) {
-                        ComPtr<ISpObjectToken> token;
-                        if (FAILED(tokens->Item(i, token.out())) || !token) continue;
-                        if (voiceSupportsLanguage(token.get(), language) && SUCCEEDED(voice->SetVoice(token.get()))) {
-                            selected = true;
-                            break;
-                        }
+            ULONG count = 0;
+            if ((portugal || explicitToken || localeId) && voiceTokens(tokens, count)) {
+                for (ULONG i = 0; i < count; ++i) {
+                    ComPtr<ISpObjectToken> token;
+                    if (FAILED(tokens->Item(i, token.out())) || !token) continue;
+                    const auto id = tokenID(token.get());
+                    if (explicitToken && (requested.empty() || id != requested)) continue;
+                    if (portugal ? !portugalSystemVoice(token.get(), id)
+                                 : (!localeId || !voiceSupportsLanguage(token.get(), language))) continue;
+                    if (id.empty() || FAILED(voice->SetVoice(token.get()))) continue;
+                    ComPtr<ISpObjectToken> actual;
+                    if (FAILED(voice->GetVoice(actual.out())) || tokenID(actual.get()) != id) {
+                        // Never speak if selection was redirected to another token.
+                        result = 3; goto done;
                     }
+                    selected = true;
+                    break;
                 }
             }
-            if (requireExact && !selected) { result = 3; goto done; }
+            if ((portugal || explicitToken) && !selected) { result = 3; goto done; }
         }
 
         if (FAILED(voice->SetOutput(memStream.get(), TRUE))) goto done;
@@ -747,7 +862,7 @@ done:
         memAuto.reset();
         memStream.reset();
         voice.reset();
-        if (didInitCOM) CoUninitialize();
+
         return result;
     } catch (...) {
         return 2;

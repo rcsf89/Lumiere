@@ -257,29 +257,41 @@ public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unche
     /// capability this provider satisfies.
     public let capabilities: Set<Capability> = [.textToSpeech]
 
-    public init() {}
+    private let portugalVoiceID: String?
+    public init(portugalVoiceID: String? = WindowsSapiPortugalPreference.storedID()) {
+        self.portugalVoiceID = portugalVoiceID
+    }
 
     public func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error> {
-        _ = voice // SAPI voice selection by name is not exposed by the C ABI.
+        let portugal = WindowsSapiPortugalPreference.isPortugal(locale)
+        let explicit = voice.flatMap { $0.isEmpty ? nil : $0 }
+        let requested = explicit ?? (portugal ? portugalVoiceID : nil) ?? ""
         return AsyncThrowingStream { continuation in
+            guard requested.isEmpty || WindowsSapiPortugalVoices.valid(requested, maxBytes: 2048) else {
+                continuation.finish(throwing: VersaillesError.invalidInput("A voz local selecionada já não é válida."))
+                return
+            }
             DispatchQueue.global().async {
                 var samples: UnsafeMutablePointer<Int16>?
                 var sampleCount = 0
                 var sampleRate: Int32 = 0
                 let status = text.withCString { textPointer in
                     locale.withCString { localePointer in
-                        versailles_win_sapi_synthesize(
-                            textPointer,
-                            locale.isEmpty ? nil : localePointer,
-                            &samples,
-                            &sampleCount,
-                            &sampleRate
-                        )
+                        requested.withCString { tokenPointer in
+                            lumiere_win_sapi_synthesize_voice(
+                                textPointer,
+                                locale.isEmpty ? nil : localePointer,
+                                requested.isEmpty ? nil : tokenPointer,
+                                &samples, &sampleCount, &sampleRate
+                            )
+                        }
                     }
                 }
                 if status == 3 {
                     continuation.finish(throwing: VersaillesError.unsupported(
-                        "Não está disponível uma voz local em português de Portugal. Podes continuar por escrito. Não foi usada outra voz."
+                        portugal
+                            ? "Não está disponível a voz local em português de Portugal selecionada. Podes continuar por escrito; não foi usada outra voz."
+                            : "A voz selecionada não está disponível. Podes continuar por escrito; não foi usada outra voz."
                     ))
                     return
                 }

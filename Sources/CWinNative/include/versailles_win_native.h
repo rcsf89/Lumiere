@@ -99,6 +99,21 @@ int versailles_win_sapi_synthesize(
     int* out_sample_rate
 );
 
+// Enumerates local Microsoft SAPI voice token metadata for PT-PT. No
+// ISpVoice/engine is created and there is no speech or microphone access.
+// Callback strings are valid only during the synchronous callback.
+// >=0 count, -1 enumeration failure (discard any partial result).
+typedef void (*lumiere_win_voice_callback)(const char* id_utf8, const char* name_utf8, void* context);
+int lumiere_win_sapi_portugal_voices(lumiere_win_voice_callback callback, void* context);
+// Like the previous synthesis API, but a non-empty ID is an exact token
+// request, never substituted. Status 3=unavailable locale/token; selected
+// token is checked again after SetVoice. Empty ID means exact-region
+// automatic choice for PT-PT; no system voice fallback in that locale.
+int lumiere_win_sapi_synthesize_voice(
+    const char* text_utf8, const char* locale_utf8, const char* token_id_utf8,
+    int16_t** out_samples, size_t* out_sample_count, int* out_sample_rate
+);
+
 // --- Optional, reviewed offline Portuguese speech --------------------------
 // No implementation/weights are bundled by default. A future reviewed build
 // must statically link the selected CPU-only Whisper and pin model bytes + SHA256.
