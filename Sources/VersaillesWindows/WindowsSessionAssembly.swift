@@ -86,6 +86,7 @@ enum WindowsTrace {
 struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, ScreenlessRouting {
     let engine: TurnRouterEngine
     let agent: AgentProcessIdentity
+    let boundary: WindowsSessionBoundary
 
     /// Keep the original observation available to the safety gate. Only the
     /// outbound tree is pruned, including descendants whose owner was not
@@ -93,7 +94,7 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     func externalSnapshot(_ source: AccessibilitySnapshot?,
                           metadata: ObservationMetadata? = nil) -> AccessibilitySnapshot? {
         let identity = agent
-        guard var snapshot = source, !identity.matches(snapshot.app) else { return nil }
+        guard boundary.isActive, var snapshot = source, !identity.matches(snapshot.app) else { return nil }
         var removed = Set(snapshot.elements.filter { identity.matches($0.app) }.map(\.id))
         if !removed.isEmpty {
             var children: [ElementID: [ElementID]] = [:]
@@ -130,6 +131,7 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 
     func warmUp() async {
+        guard boundary.isActive, !Task.isCancelled else { return }
         async let grammar: Void? = engine.jevOnly?.prewarm()
         async let decision: Void? = engine.decisionProvider?.warmUp()
         async let writing: Void? = engine.generator?.warmUp()
@@ -155,19 +157,23 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 
     func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String? {
-        writer.directWritingInstruction(for: transcript, snapshot: nil)
+        guard boundary.isActive, !Task.isCancelled else { return nil }
+        return writer.directWritingInstruction(for: transcript, snapshot: nil)
     }
 
     func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan? {
-        writer.directWritingPlan(for: transcript, snapshot: nil)
+        guard boundary.isActive, !Task.isCancelled else { return nil }
+        return writer.directWritingPlan(for: transcript, snapshot: nil)
     }
 
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>? {
-        writer.directTextStream(instruction: instruction, locale: locale)
+        guard boundary.isActive, !Task.isCancelled else { return nil }
+        return writer.directTextStream(instruction: instruction, locale: locale)
     }
 
     func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
-        writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
+        guard boundary.isActive, !Task.isCancelled else { return nil }
+        return writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 
     func cancelSpeculation() async {
@@ -175,12 +181,14 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 
     func earlyRound(transcript: Transcript, context: RoutingContext) async -> EarlyPlannerRound? {
+        guard boundary.isActive, !Task.isCancelled else { return nil }
         var outbound = context
         outbound.snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         return await engine.earlyRound(transcript: transcript, context: outbound)
     }
 
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? {
+        guard boundary.isActive, !Task.isCancelled else { return nil }
         var outbound = context
         outbound.snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         return await engine.speculate(transcript: transcript, context: outbound)
@@ -191,6 +199,7 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 
     func route(transcript: Transcript, context: RoutingContext, preparedRoute: PreparedRoute?) async throws -> TurnRoute {
+        try boundary.checkActive()
         guard transcript.isFinal else { return .ignore }
         let snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         switch try await engine.route(transcript: transcript, snapshot: snapshot,
@@ -241,6 +250,7 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
 
     func continuePlanner(transcript: Transcript, context: RoutingContext) async throws
         -> AsyncThrowingStream<PlannedStep, Error>? {
+        try boundary.checkActive()
         var outbound = context
         outbound.snapshot = externalSnapshot(context.snapshot, metadata: context.observationMetadata)
         return try await engine.continuePlanner(transcript: transcript, context: outbound)
@@ -256,7 +266,7 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
 public final class WindowsSessionAssembly: @unchecked Sendable {
     // MARK: - Platform ports (public so the app shell and CLI can reach them)
 
-    public let screen: WindowsScreenSource
+    public var screen: WindowsScreenSource? { sessionLock.withLock { sessionResources?.screen } }
     public let accessibility: WindowsAccessibilityReader
     public let input: WindowsInputDriver
     public let applications: WindowsApplicationController
@@ -274,11 +284,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let uiOverlay: WindowsOverlay?
     public let pointerGuide: WindowsPointerGuide
     public let uiHost: WindowsUIHost?
-    public let journal = ActionJournal()
-    public let recentRequest = RecentRequest()
+    /// Follow-ups and undo data belong to the same provider/locale lifetime, never a later one.
+    public var journal: ActionJournal { sessionLock.withLock { sessionResources?.journal ?? ActionJournal() } }
+    public var recentRequest: RecentRequest { sessionLock.withLock { sessionResources?.recentRequest ?? RecentRequest() } }
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog
-    public let screenObserver: ScreenObserver
+    public var screenObserver: ScreenObserver? { sessionLock.withLock { sessionResources?.observer } }
 
     /// `UserDefaults` key mirroring the settings window's silent-mode toggle.
     public static let silentModeDefaultsKey = "Versailles.silentMode"
@@ -289,15 +300,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let secrets: any SecretStore
     private let configurationStore: ConfigurationStore
     private let offlinePortugalDecoder: (any OfflinePortugalDecoder)?
-    private let captureGate: WindowsCaptureGate
+    private struct SessionResources {
+        let boundary: WindowsSessionBoundary
+        let screen: WindowsScreenSource
+        let observer: ScreenObserver
+        let journal: ActionJournal
+        let recentRequest: RecentRequest
+        let locale: String
+        let vision: Bool
+    }
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
     private var listeningTask: Task<Void, Never>?
-    /// Serializes session creation/teardown; held across `await` on purpose so
-    /// two concurrent `ensureSession` callers cannot build two coordinators.
+    /// Protects the current claim and revocation. Never held across an await.
     private let sessionLock = NSLock()
     private let stateLock = NSLock()
     private var session: SessionCoordinator?
+    private var sessionResources: SessionResources?
+    private var building: [UUID: WindowsSessionBoundary] = [:]
+    private var retiringSessions = 0
+    private var settingsChanging = false
     private var sessionGeneration: UInt64 = 0
     private var silentMode: Bool
 
@@ -328,17 +350,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.offlinePortugalDecoder = offlinePortugalDecoder
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
-        let gate = WindowsCaptureGate()
         let hostPolicy: WindowsInputHostPolicy = uiHost == nil ? .headless : .requiresHost
         let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
                                             requireWindowScopedSnapshots: true, inputHostPolicy: hostPolicy)
-        captureGate = gate
         accessibility = reader
-        screen = WindowsScreenSource(protectedFrameProvider: { config in
-            try await gate.capture(config, reader: reader)
-        }, protectedDispatchCheck: { capture in
-            gate.maySend(capture, reader: reader)
-        })
         input = WindowsInputDriver(hostPolicy: hostPolicy, beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
         applications = WindowsApplicationController(hostPolicy: hostPolicy)
         textInserter = WindowsTextInserter(reader: accessibility)
@@ -362,10 +377,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)
         catalog = InstalledAppsCatalog(initialApps: applications.installedApplications())
         self.secrets = secrets ?? WindowsCredentialStore()
-        var observation = ScreenObserverConfiguration()
-        // As in the Mac app: the first notification is often only the start of a change.
-        observation.notificationsEndWait = false
-        screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
     }
 
     // MARK: - Session lifecycle
@@ -376,55 +387,78 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await ensureSession()
     }
 
-    /// Deny new frames immediately, including any observation returning during shutdown.
-    public func stop() async {
-        let current = sessionLock.withLock { () -> SessionCoordinator? in
-            captureGate.invalidate()
+    /// Revoke this coordinator and all in-flight builds before waiting for shutdown.
+    public func stop() async { _ = await retireSession() }
+
+    private func retireSession() async -> (hadSession: Bool, generation: UInt64) {
+        let retired = sessionLock.withLock { () -> (SessionCoordinator?, SessionResources?, UInt64) in
             sessionGeneration &+= 1
-            let current = session
+            sessionResources?.boundary.revoke()
+            for boundary in building.values { boundary.revoke() }
+            building.removeAll()
+            let retired = (session, sessionResources, sessionGeneration)
+            if session != nil { retiringSessions += 1 }
             session = nil
-            return current
+            sessionResources = nil
+            return retired
         }
         listeningTask?.cancel()
         listeningVolume.giveBackBeforeQuitting()
-        if let current {
+        // Purge this coordinator's context, not a shared object the replacement could be using.
+        retired.1?.recentRequest.forget()
+        await retired.1?.observer.stop()
+        if let current = retired.0 {
             await current.stop()
+            retired.1?.recentRequest.forget()
+            await retired.1?.journal.clear()
+            sessionLock.withLock { retiringSessions -= 1 }
         }
+        return (retired.0 != nil, retired.2)
     }
 
-    /// Reloads `ProvidersConfiguration` and rebuilds the running session so
-    /// provider/key changes apply without restarting the app.
+    /// Restart only if no newer stop/settings mutation superseded this reload.
     public func reloadConfiguration() async {
-        let current = sessionLock.withLock { () -> SessionCoordinator? in
-            captureGate.invalidate()
-            sessionGeneration &+= 1
-            let current = session
-            session = nil
-            return current
-        }
-        guard let current else { return }
-        await current.stop()
-        await ensureSession()
+        let retired = await retireSession()
+        if retired.hadSession { await ensureSession(expectedGeneration: retired.generation) }
     }
 
-    private func ensureSession() async {
-        guard let generation = sessionLock.withLock({ session == nil ? sessionGeneration : nil }) else { return }
-        // Build outside the lock (makeSession awaits providers); the claim
-        // below is atomic so a racing caller drops its duplicate instead of
-        // starting a second coordinator.
-        let coordinator = await makeSession()
+    private func ensureSession(expectedGeneration: UInt64? = nil) async {
+        let candidate = sessionLock.withLock { () -> (UUID, WindowsSessionBoundary)? in
+            guard session == nil, retiringSessions == 0, !settingsChanging,
+                  expectedGeneration == nil || expectedGeneration == sessionGeneration else { return nil }
+            let id = UUID(), boundary = WindowsSessionBoundary(generation: sessionGeneration)
+            building[id] = boundary
+            return (id, boundary)
+        }
+        guard let (id, boundary) = candidate else { return }
+        let built = await makeSession(boundary: boundary)
         let claimed = sessionLock.withLock { () -> Bool in
-            if session != nil || generation != sessionGeneration { return false }
-            session = coordinator
-            captureGate.open(generation)
+            let stillBuilding = building.removeValue(forKey: id) != nil
+            guard stillBuilding, session == nil, retiringSessions == 0, !settingsChanging,
+                  boundary.generation == sessionGeneration,
+                  boundary.activate(vision: built.resources.vision) else {
+                boundary.revoke()
+                return false
+            }
+            // Discard any parallel build of the same generation. It cannot inherit this claim.
+            for other in building.values { other.revoke() }
+            building.removeAll()
+            session = built.coordinator
+            sessionResources = built.resources
             return true
         }
-        guard claimed else { return }
+        guard claimed else {
+            await built.resources.observer.stop()
+            return
+        }
+        let coordinator = built.coordinator
         listeningVolume.recover()
         let events = await eventBus.subscribe()
+        guard boundary.isActive else { return }
         listeningTask?.cancel()
         listeningTask = Task { [listeningVolume] in
             for await event in events {
+                guard boundary.isActive, !Task.isCancelled else { break }
                 guard case let .stateChanged(state) = event else { continue }
                 if state == .listening { listeningVolume.listeningBegan() } else { listeningVolume.listeningEnded() }
             }
@@ -436,16 +470,16 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         sessionLock.withLock { session }
     }
 
-    private func makeSession() async -> SessionCoordinator {
-        // One configuration snapshot for both model and speech selection.
+    private func makeSession(boundary: WindowsSessionBoundary) async -> (coordinator: SessionCoordinator, resources: SessionResources) {
+        // One configuration and locale snapshot for the new model/voice/observation lifetime.
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
         let localVoiceID = WindowsSapiPortugalPreference.storedID()
-        let speechLocale = SpeechLanguage.currentLocale()
+        let locale = SpeechLanguage.currentLocale()
         let hasConfiguredSpeechOutput = configuration.providers.contains {
             $0.enabled && $0.effectiveKind == .textToSpeech && configuration.sessionProviderPolicy.select($0) != nil
         }
         let useLocalSapi = WindowsSapiPortugalPreference.useSapi(
-            locale: speechLocale, localOnly: configuration.sessionProviderPolicy == .localOnly,
+            locale: locale, localOnly: configuration.sessionProviderPolicy == .localOnly,
             hasExplicitRemote: hasConfiguredSpeechOutput, storedLocalID: localVoiceID)
         var registryConfiguration = configuration
         if useLocalSapi {
@@ -453,8 +487,23 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             // back to a hosted speech output for the explicit local choice.
             registryConfiguration.providers.removeAll { $0.effectiveKind == .textToSpeech }
         }
-        let registry = await buildRegistry(configuration: registryConfiguration)
-        let router = await makeRouter(registry: registry)
+        let registry = await buildRegistry(configuration: registryConfiguration, boundary: boundary)
+        let (router, vision) = await makeRouter(registry: registry, boundary: boundary)
+        let reader = accessibility
+        let captureGate = boundary.captureGate
+        let screen = WindowsScreenSource(protectedFrameProvider: { config in
+            try await captureGate.capture(config, reader: reader)
+        }, protectedDispatchCheck: { capture in
+            captureGate.maySend(capture, reader: reader)
+        }, protectedCaptureAllowed: { boundary.allowsCapture })
+        var observation = ScreenObserverConfiguration()
+        observation.notificationsEndWait = false
+        observation.includeImageInUpdates = vision
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: screen, configuration: observation)
+        let journal = ActionJournal()
+        let recentRequest = RecentRequest()
+        let resources = SessionResources(boundary: boundary, screen: screen, observer: observer,
+                                         journal: journal, recentRequest: recentRequest, locale: locale, vision: vision)
         let executor = ActionExecutor(
             input: input,
             applications: applications,
@@ -491,12 +540,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             ownProcessIdentity: agentIdentity(),
             preferencesStore: UserDefaultsConfirmationPreferencesStore()
         )
-        return SessionCoordinator(
+        let coordinator = SessionCoordinator(
             dependencies: .init(
                 router: router,
                 gate: gate,
                 executor: executor,
-                observer: screenObserver,
+                observer: observer,
                 voice: voice,
                 overlay: overlay,
                 journal: journal,
@@ -508,13 +557,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 mediaPlayback: CoreAudioPlaybackProbe(),
                 recentRequest: recentRequest
             ),
-            configuration: sessionConfiguration(),
+            configuration: sessionConfiguration(locale: locale),
             applicationResolver: catalog
         )
+        return (coordinator, resources)
     }
 
-    private func buildRegistry(configuration snapshot: ProvidersConfiguration) async -> ProviderRegistry {
-        let factory = ProviderFactory(secretStore: secrets, transport: URLSessionTransport())
+    private func buildRegistry(configuration snapshot: ProvidersConfiguration, boundary: WindowsSessionBoundary) async -> ProviderRegistry {
+        let factory = ProviderFactory(
+            secretStore: WindowsSessionSecrets(boundary: boundary, store: secrets),
+            transport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil)),
+            localTransport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport.forLoopbackModels())
+        )
         var configuration = snapshot
         // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
         let words = PersonalWords.load().words
@@ -534,7 +588,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return result.registry
     }
 
-    private func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
+    private func makeRouter(registry: ProviderRegistry, boundary: WindowsSessionBoundary) async -> (any TurnRouter, Bool) {
         var fastPathConfig = FastPathConfig.default
         // Windows aliases: spoken pt-BR/en names -> exe names the installed-app
         // catalog also lists as alternate names.
@@ -587,11 +641,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onScreenIntent = { report in WindowsTrace.log(report.logLine) }
         engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
-        return WindowsInvokedRouter(engine: engine, agent: agentIdentity())
+        // The fallback planner uses the primary generator's capabilities.
+        let vision = decision?.capabilities.contains(.imageInput) == true ||
+            generator?.capabilities.contains(.imageInput) == true
+        return (WindowsInvokedRouter(engine: engine, agent: agentIdentity(), boundary: boundary), vision)
     }
 
-    private func sessionConfiguration() -> SessionCoordinatorConfiguration {
-        SessionCoordinatorConfiguration(silentMode: silentMode, requireVerifiedActionWindow: true)
+    private func sessionConfiguration(locale: String) -> SessionCoordinatorConfiguration {
+        SessionCoordinatorConfiguration(defaultLocale: locale, silentMode: silentMode, requireVerifiedActionWindow: true)
     }
 
     private func agentIdentity() -> AgentProcessIdentity {
@@ -633,13 +690,16 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         await ensureSession()
-        guard let session = currentSession() else { return }
+        guard let (session, resources) = sessionLock.withLock({ () -> (SessionCoordinator, SessionResources)? in
+            guard let session, let sessionResources, sessionResources.boundary.isActive else { return nil }
+            return (session, sessionResources)
+        }) else { return }
         let now = Date()
         let transcript = Transcript(
             id: UUID(),
             text: trimmed,
             isFinal: true,
-            locale: SpeechLanguage.currentLocale(),
+            locale: resources.locale,
             startedAt: now,
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID
@@ -815,6 +875,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public func applySettings(json: String) async {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard sessionLock.withLock({
+            if settingsChanging { return false }
+            settingsChanging = true
+            return true
+        }) else { return }
+        defer { sessionLock.withLock { settingsChanging = false } }
+        // Old snapshots/providers/locale are no longer eligible while this save is in progress,
+        // even if validation fails. A new invocation later reads one committed configuration.
+        await stop()
         // The native UI omits this field when it was not explicitly changed.
         // Validate it before any settings change and save only after a
         // successful configuration write. A prior missing token is retained.
@@ -888,7 +957,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 configuration.providers.append(selected)
             }
             do { try configurationStore.save(configuration) } catch {
-                await stop()
                 uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
                 return
             }
@@ -896,7 +964,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
             }
             // Changing the policy does not prewarm or start the new model.
-            await stop()
             return
         }
         guard policy == .configured else {
@@ -1002,7 +1069,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if let requestedLocalVoiceID {
             UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
         }
-        await stop() // The next user invocation creates the new session, never the settings window.
+        // The next user invocation creates the new session, never the settings window.
     }
 
     /// Tests the provider described by the settings JSON without saving it,

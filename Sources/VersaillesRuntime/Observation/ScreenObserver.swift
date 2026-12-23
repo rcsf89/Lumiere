@@ -423,7 +423,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
 
     /// The person opened the panel or is speaking: a picture is likely soon.
     private func prepareCapture() {
-        guard configuration.includeImageInUpdates, frameMonitorTask == nil else { return }
+        guard configuration.includeImageInUpdates, screenSource.isCaptureAllowed, frameMonitorTask == nil else { return }
         let (source, capture) = (screenSource, configuration.captureConfiguration)
         Task { await source.prepareCapture(capture) }
     }
@@ -441,6 +441,17 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     /// Stops all observer work permanently and finishes measurement streams.
     public func stop() async {
         stopped = true
+        invalidateLatestGeneration()
+        latestObservation = nil
+        latestHitTestIndex = nil
+        latestSnapshotInstant = nil
+        latestFrame = nil
+        latestFrameFront = .unknown
+        documentInFront = nil
+        speechGeneration = nil
+        speechOperation = nil
+        listening = nil
+        earlyReader = nil
         isActive = false
         activityController.stop()
         inflightObservation?.task.cancel()
@@ -496,6 +507,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         guard let entry = pageScans[document] else { return nil }
         if let latest = entry.latest { return latest }
         let first = await entry.first.value
+        guard !stopped else { return nil }
         return pageScans[document]?.latest ?? first
     }
 
@@ -516,7 +528,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let reader = accessibilityReader
         let (ownProcessID, ownBundleIdentifiers) = (configuration.ownProcessID, ownBundleIdentifiers)
         return Task {
-            guard let read = try? await reader.snapshot(query) else { return nil }
+            guard let read = try? await reader.snapshot(query), !Task.isCancelled else { return nil }
             var part = PageInstructionScan(
                 assessment: PageInstructionReading.assess(read, ownProcessID: ownProcessID, ownBundleIdentifiers: ownBundleIdentifiers),
                 isWhole: !read.truncated)
@@ -768,6 +780,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let window = await accessibilityReader.windowInFront(of: front, at: nil).map {
             ScreenElement(id: ElementID(rawValue: "front-window"), role: .window, rawRole: "AXWindow", frame: $0, app: front)
         }
+        guard !stopped else { return nil }
         return ObservationUpdate(
             snapshot: AccessibilitySnapshot(app: front, elements: window.map { [$0] } ?? [], capturedAt: Date()),
             metadata: ObservationMetadata(focusedApp: front))
@@ -780,7 +793,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let read = try? await captureSnapshotBody(
             kind: .current, operationStartedAt: clock.now, settleDuration: nil, settleEvidence: nil,
             staleFrameSequence: nil, query: query, wantsPicture: false)
-        guard let read else { return nil }
+        guard !stopped, let read else { return nil }
         var update = read.update
         update.generation = read.generation
         update.metadata = read.metadata
@@ -862,6 +875,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
               window.subrole != "AXSystemDialog" else { return nil }
         window.value = nil
         var focus = try? await accessibilityReader.focusedElementNow(in: front)
+        guard !stopped else { return nil }
         // A password field is never typed into nor sent keys to on this short check.
         if let found = focus, found.rawRole.contains("Secure") || found.subrole?.contains("Secure") == true { return nil }
         if forTyping {
@@ -1001,6 +1015,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         }
         forwardingTask.cancel()
         removeInterest(interestID, from: operationID)
+        try throwIfStopped()
         return withoutUnboundPicture(try result.get())
     }
 
@@ -1487,6 +1502,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         let picture = needsCapture ? Task { try? await screenSource.capture(captureConfiguration) } : nil
         defer { picture?.cancel() }
         let rawSnapshot = try await accessibilityReader.snapshot(query ?? configuration.snapshotQuery)
+        try Task.checkCancellation()
+        guard !stopped, operationEpoch == invalidationEpoch else { throw CancellationError() }
         let treeDuration = snapshotStarted.duration(to: clock.now)
         // The document's whole tree is read once, beside this observation and without delaying it.
         documentInFront = ScreenDocument(snapshot: rawSnapshot)
@@ -1788,7 +1805,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                     guard !Task.isCancelled else { break }
                     // Asked here, before the actor: the frame is kept together with what was in front.
                     let front = (try? await reader.frontmostResolution()) ?? .unknown
-                    await self?.ingestFrame(frame, front: front)
+                    await self?.ingestFrame(frame, front: front, monitorID: monitorID)
                 }
             } catch {
                 await self?.frameMonitorFinished(id: monitorID, clearLatestFrame: true)
@@ -1798,7 +1815,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         }
     }
 
-    private func ingestFrame(_ frame: ScreenFrame, front: FrontmostResolution) {
+    private func ingestFrame(_ frame: ScreenFrame, front: FrontmostResolution, monitorID: UInt64) {
+        guard !stopped, frameMonitorID == monitorID, screenSource.isCaptureAllowed else { return }
         latestFrame = frame
         latestFrameFront = front
         latestFrameReceptionSequence += 1
@@ -1853,6 +1871,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     }
 
     private func ingestAccessibilityChange(_ change: AccessibilityChange) {
+        guard !stopped else { return }
         heardChanges += 1
         recentChanges.append((heardChanges, clock.now, change.kind))
         if recentChanges.count > Self.recentChangesKept {

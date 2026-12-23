@@ -142,23 +142,28 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
 
     private let protectedFrameProvider: (@Sendable (CaptureConfiguration) async throws -> ScreenFrame)?
     private let protectedDispatchCheck: (@Sendable (VerifiedWindowCapture) -> Bool)?
+    private let protectedCaptureAllowed: (@Sendable () -> Bool)?
 
+    public var isCaptureAllowed: Bool { protectedCaptureAllowed?() ?? true }
     public var requiresVerifiedWindowCapture: Bool { protectedFrameProvider != nil }
     public func maySendVerifiedWindowCapture(_ capture: VerifiedWindowCapture) -> Bool {
-        protectedDispatchCheck?(capture) == true
+        isCaptureAllowed && protectedDispatchCheck?(capture) == true
     }
 
     public init(secureRectsProvider: (@Sendable () -> [Rect])? = nil) {
         self.secureRectsProvider = secureRectsProvider
         self.protectedFrameProvider = nil
         self.protectedDispatchCheck = nil
+        self.protectedCaptureAllowed = nil
     }
 
     /// The GUI must never drop into unscoped BitBlt if redaction coverage is unavailable.
     init(protectedFrameProvider: @escaping @Sendable (CaptureConfiguration) async throws -> ScreenFrame,
-         protectedDispatchCheck: @escaping @Sendable (VerifiedWindowCapture) -> Bool) {
+         protectedDispatchCheck: @escaping @Sendable (VerifiedWindowCapture) -> Bool,
+         protectedCaptureAllowed: @escaping @Sendable () -> Bool) {
         self.protectedFrameProvider = protectedFrameProvider
         self.protectedDispatchCheck = protectedDispatchCheck
+        self.protectedCaptureAllowed = protectedCaptureAllowed
     }
 
     public func displays() async throws -> [DisplayInfo] {
@@ -175,6 +180,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
 
     public func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
         if let protectedFrameProvider {
+            guard isCaptureAllowed else { throw WindowsCaptureGate.unavailable }
             var frame = try await protectedFrameProvider(config)
             guard let capture = frame.verifiedWindowCapture, maySendVerifiedWindowCapture(capture) else {
                 throw WindowsCaptureGate.unavailable

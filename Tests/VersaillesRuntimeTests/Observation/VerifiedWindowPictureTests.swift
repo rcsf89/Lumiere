@@ -90,6 +90,25 @@ struct VerifiedWindowPictureTests {
         }
     }
 
+    @Test func stoppedObserverDoesNotReturnItsRetainedSnapshotOrPicture() async throws {
+        let source = VerifiedFixtureSource(Self.frame(Self.proof), live: Self.proof)
+        var snapshot = Self.tree(Self.window)
+        let hit = ScreenElement(id: ElementID(rawValue: "private"), role: .button, rawRole: "AXButton",
+                                title: "fixture-private", frame: Self.rect, app: Self.app)
+        snapshot.elements = [hit]
+        let observer = Self.observer(tree: snapshot, source: source)
+        let update = try await observer.currentObservation()
+        #expect(update.image != nil)
+        #expect(await observer.hitTest(Point(x: 2, y: 2)) != nil)
+        await observer.stop()
+        #expect(await observer.hitTest(Point(x: 2, y: 2)) == nil)
+        #expect(!(await observer.mayStillSendPicture(of: update)))
+        do {
+            _ = try await observer.currentObservation()
+            Issue.record("A stopped observer returned old context")
+        } catch { }
+    }
+
     @Test func serialisedEvidenceCannotReviveAWindowOrConsent() throws {
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         #expect(try decoder.decode(ScreenFrame.self, from: encoder.encode(Self.frame(Self.proof))).verifiedWindowCapture == nil)
