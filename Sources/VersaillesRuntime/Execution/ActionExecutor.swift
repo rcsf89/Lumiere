@@ -656,9 +656,11 @@ public struct ActionExecutor: Sendable {
             outcome = .cancelled
         } catch VersaillesError.cancelled {
             outcome = .cancelled
-        } catch InputDispatchRefusal.hostUnavailable {
+        } catch let refusal as InputDispatchRefusal {
             lostApprovedScope = true
-            outcome = .failed(reason: "Native UI refused input; no retry is permitted")
+            outcome = .failed(reason: refusal == .hostUnavailable
+                ? "Native UI refused input; no retry is permitted"
+                : "Approved native window changed; no retry is permitted")
         } catch let error as TargetResolutionError {
             // Moving onto a different approved field/application is not a stale tree snapshot:
             // a new action requires a new request. No assumption about who moved the focus.
@@ -1236,8 +1238,8 @@ public struct ActionExecutor: Sendable {
         let before = now
         do {
             try await step(live, of: bar, forward: forward, context: context)
-        } catch InputDispatchRefusal.hostUnavailable {
-            throw InputDispatchRefusal.hostUnavailable
+        } catch let refusal as InputDispatchRefusal {
+            throw refusal
         } catch let error where !(error is CancellationError) && !Task.isCancelled {
             // Not sent: the bar took neither.
             logSink?.log(.info, category: "ActionExecutor", "bar steps sent=no")
@@ -1445,8 +1447,8 @@ public struct ActionExecutor: Sendable {
                 try await accessibility.perform(preferred, on: element.id)
                 logClick(.ax, element: approvedID)
                 return preferred
-            } catch InputDispatchRefusal.hostUnavailable {
-                throw InputDispatchRefusal.hostUnavailable
+            } catch let refusal as InputDispatchRefusal {
+                throw refusal
             } catch let error as ApprovedElementError {
                 throw error
             } catch let error as TargetResolutionError {
@@ -1531,8 +1533,8 @@ public struct ActionExecutor: Sendable {
         do {
             await context.tracker.use(.accessibility)
             try await accessibility.select(element.id)
-        } catch InputDispatchRefusal.hostUnavailable {
-            throw InputDispatchRefusal.hostUnavailable
+        } catch let refusal as InputDispatchRefusal {
+            throw refusal
         } catch let error as ApprovedElementError {
             throw error
         } catch is CancellationError {
@@ -1616,8 +1618,8 @@ public struct ActionExecutor: Sendable {
             do {
                 await context.tracker.use(.accessibility)
                 try await accessibility.focus(element.id)
-            } catch InputDispatchRefusal.hostUnavailable {
-                throw InputDispatchRefusal.hostUnavailable
+            } catch let refusal as InputDispatchRefusal {
+                throw refusal
             } catch is CancellationError {
                 throw CancellationError()
             } catch VersaillesError.cancelled {

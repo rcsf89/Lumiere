@@ -235,38 +235,38 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
 
     static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0,
                             hostPolicy: WindowsInputHostPolicy = .requiresHost, verify: () throws -> Void = {}) throws {
-        func authorize(pointer: Bool) throws {
+        func authorize(pointer: Bool, at point: Point? = nil) throws {
             try verify()
-            try hostPolicy.authorize(pointer: pointer)
+            try hostPolicy.authorize(pointer: pointer, at: point)
             try verify()
         }
         try verify()
         switch primitive {
         case let .moveMouse(to: point):
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try move(to: point)
         case let .mouseDown(button, at: point):
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try move(to: point)
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try send([mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag)])
         case let .mouseUp(button, at: point):
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try move(to: point)
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try send([mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag)])
         case let .click(button, at: point, count):
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try move(to: point)
             for _ in 0..<max(1, count) {
-                try authorize(pointer: true)
+                try authorize(pointer: true, at: point)
                 try send([
                     mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag),
                     mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag),
                 ])
             }
         case let .scroll(at: point, dx, dy):
-            try authorize(pointer: true)
+            try authorize(pointer: true, at: point)
             try move(to: point)
             var inputs: [INPUT] = []
             let clampedDy = min(max(dy, -10_000), 10_000)
@@ -278,7 +278,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             if clampedDx != 0 {
                 inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
             }
-            if !inputs.isEmpty { try authorize(pointer: true); try send(inputs) }
+            if !inputs.isEmpty { try authorize(pointer: true, at: point); try send(inputs) }
         case let .press(combo):
             let keys = try pressInputs(combo, agentTag: agentTag)
             try authorize(pointer: false)

@@ -4,7 +4,23 @@ import VersaillesCore
 /// The native host refused dispatch (e.g. active confirmation or unknown UI state). A new action
 /// must not be attempted by retry/fallback in the same turn.
 public enum InputDispatchRefusal: Error, Equatable, Sendable {
-    case hostUnavailable
+    case hostUnavailable, windowChanged
+}
+
+/// In-memory evidence of the exact native window whose snapshot a step was judged against.
+/// Task-local, not persisted or sent to a provider. The actual platform validates it again.
+public struct ActionWindowEvidence: Sendable {
+    public let identity: WindowCaptureIdentity
+    public let rootElement: ElementID?
+
+    public init(identity: WindowCaptureIdentity, rootElement: ElementID?) {
+        self.identity = identity
+        self.rootElement = rootElement
+    }
+}
+
+public enum ActionWindowContext {
+    @TaskLocal public static var current: ActionWindowEvidence? = nil
 }
 
 /// A low-level input primitive injected by the platform input driver.

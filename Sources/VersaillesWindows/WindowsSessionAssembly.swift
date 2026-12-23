@@ -572,7 +572,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func sessionConfiguration() -> SessionCoordinatorConfiguration {
-        SessionCoordinatorConfiguration(silentMode: silentMode)
+        SessionCoordinatorConfiguration(silentMode: silentMode, requireVerifiedActionWindow: true)
     }
 
     private func agentIdentity() -> AgentProcessIdentity {

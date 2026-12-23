@@ -268,7 +268,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         guard point.x.isFinite, point.y.isFinite, abs(point.x) <= 1_000_000_000, abs(point.y) <= 1_000_000_000 else {
             return nil
         }
-        try inputHostPolicy.authorize(pointer: true)
+        try inputHostPolicy.authorize(pointer: true, at: point)
         guard let text = Self.string(from: versailles_uia_element_from_point(Int32(point.x), Int32(point.y))),
               let data = text.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
@@ -311,8 +311,20 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         throw ApprovedElementError.covered(approved.id)
     }
 
-    public func perform(_ actionName: String, on element: ElementID) async throws {
+    private func authorizeMutation(on element: ElementID) throws {
         try inputHostPolicy.authorize(pointer: false)
+        if let evidence = ActionWindowContext.current {
+            guard let root = evidence.rootElement,
+                  versailles_uia_same_window(root.rawValue, element.rawValue) != 0 else {
+                throw InputDispatchRefusal.windowChanged
+            }
+            // UIA can stall while resolving runtime IDs. Recheck exact foreground/host immediately before mutation.
+            try inputHostPolicy.authorize(pointer: false)
+        }
+    }
+
+    public func perform(_ actionName: String, on element: ElementID) async throws {
+        try authorizeMutation(on: element)
         switch versailles_uia_perform(element.rawValue, actionName) {
         case 0:
             return
@@ -324,7 +336,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
-        try inputHostPolicy.authorize(pointer: false)
+        try authorizeMutation(on: element)
         switch versailles_uia_set_value(element.rawValue, value) {
         case 0:
             return
@@ -336,7 +348,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func select(_ element: ElementID) async throws {
-        try inputHostPolicy.authorize(pointer: false)
+        try authorizeMutation(on: element)
         switch versailles_uia_perform(element.rawValue, "AXSelect") {
         case 0: return
         case 3: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
@@ -377,7 +389,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         guard let window = foregroundWindow(), window.pid == app.pid else { return nil }
         if let point {
             guard point.x.isFinite, point.y.isFinite, abs(point.x) < 1e9, abs(point.y) < 1e9 else { return nil }
-            guard (try? inputHostPolicy.authorize(pointer: true)) != nil else { return nil }
+            guard (try? inputHostPolicy.authorize(pointer: true, at: point)) != nil else { return nil }
             guard let hit = WindowFromPoint(POINT(x: LONG(point.x), y: LONG(point.y))),
                   let root = GetAncestor(hit, UINT(GA_ROOT)), handleValue(root) == handleValue(window.handle) else { return nil }
         }
@@ -393,7 +405,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func focus(_ element: ElementID) async throws {
-        try inputHostPolicy.authorize(pointer: false)
+        try authorizeMutation(on: element)
         switch versailles_uia_set_focus(element.rawValue) {
         case 0:
             return

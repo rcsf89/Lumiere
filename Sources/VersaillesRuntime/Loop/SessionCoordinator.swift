@@ -48,6 +48,9 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     public var explanationDisplayDuration: Duration
     /// The shortcut held to answer a question, as a person reads it ("Fn+Control"). Nil: only the button answers.
     public var answerShortcut: String?
+    /// Require locally verified app-window ownership at every visual action; never adopt a new
+    /// foreground application merely because it appeared. Windows enables this on its GUI/runtime.
+    public var requireVerifiedActionWindow: Bool
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -71,9 +74,11 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         terminalCleanupTimeout: Duration = .milliseconds(100),
         openedApplicationFrontTimeout: Duration = .seconds(3),
         explanationDisplayDuration: Duration = .seconds(3),
-        answerShortcut: String? = nil
+        answerShortcut: String? = nil,
+        requireVerifiedActionWindow: Bool = false
     ) {
         self.answerShortcut = answerShortcut
+        self.requireVerifiedActionWindow = requireVerifiedActionWindow
         self.maxStepsPerTurn = max(1, maxStepsPerTurn)
         self.turnTimeLimit = turnTimeLimit
         self.interruptedDisplayDuration = interruptedDisplayDuration
@@ -462,6 +467,7 @@ public actor SessionCoordinator {
     private var pendingPreparedRoute: PendingPreparedRoute?
     /// The application the current turn opened locally, for the turn's own shortcuts that follow it.
     private var turnOpenedApplication: AppRef?
+    private var verifiedTurnScope: (generation: UInt64, policy: VerifiedActionWindowScope)?
     /// When the words being heard now began.
     private var speechStart = SpeechStart()
     /// The item this turn's last step chose (clicked, typed into, filled, pressed by accessibility): the only one a
@@ -4136,6 +4142,18 @@ public actor SessionCoordinator {
             return refusal
         }
 
+        // Even a screenless shortcut targeting an application needs real window ownership in
+        // Windows; do not send keys to whichever app happens to be foreground when the model replies.
+        if configuration.requireVerifiedActionWindow, VerifiedActionWindowScope.requiresWindow(step),
+           currentObservation?.snapshot.windowCaptureIdentity == nil {
+            // A short readiness probe may have intentionally synthesized an identity-less tree.
+            // Re-observe rather than using that probe as native window evidence.
+            if let fresh = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = fresh
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+        }
+
         // 1. Validate action and @eN references against the current snapshot.
         do {
             try step.action.validate()
@@ -4335,6 +4353,7 @@ public actor SessionCoordinator {
             return .failure(reason: refusal.reason, userMessage: refusal.userMessage, refused: true)
         }
 
+        var confirmedTransition = false
         switch decision {
         case .allow:
             break
@@ -4352,7 +4371,7 @@ public actor SessionCoordinator {
             }
             switch outcome {
             case .approved:
-                break
+                confirmedTransition = true
             case .declined:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
                 await dependencies.journal.record(
@@ -4386,6 +4405,35 @@ public actor SessionCoordinator {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
         }
+
+        let windowEvidence: ActionWindowEvidence?
+        if configuration.requireVerifiedActionWindow {
+            var policy = verifiedTurnScope.flatMap { $0.generation == generation ? $0.policy : nil }
+                ?? VerifiedActionWindowScope()
+            let explicitNavigation: Bool
+            switch step.action {
+            case .openApplication:
+                explicitNavigation = confirmedTransition || step.origin == .fastPath || gateContext.applicationNameFromUserRequest
+            case let .activate(app):
+                explicitNavigation = confirmedTransition || step.origin == .fastPath
+                    || Self.applicationNamed(in: currentRequestText, names: [app.name, app.bundleID ?? app.name])
+            case let .openURL(url):
+                explicitNavigation = confirmedTransition || step.origin == .fastPath
+                    || currentRequestText?.contains(url.absoluteString) == true
+            default: explicitNavigation = false
+            }
+            do {
+                windowEvidence = try policy.authorize(step, snapshot: gateContext.snapshot,
+                    focusedApplication: gateContext.focusedApp, target: approvedTarget, dropTarget: approvedDropTarget,
+                    explicitNavigation: explicitNavigation)
+                verifiedTurnScope = (generation, policy)
+            } catch {
+                return await refuseForSafety(step,
+                    reason: appText("A janela aprovada mudou ou não foi possível verificar o alvo. Faz um novo pedido para mudar de aplicação.",
+                                    "The approved window changed or could not be verified. Make a new request to change application."),
+                    generation: generation)
+            }
+        } else { windowEvidence = nil }
 
         // 3. Serial execution in .acting state.
         let detail: String?
@@ -4434,22 +4482,31 @@ public actor SessionCoordinator {
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
         let marked = ExistingTextProtection.marked(step, request: currentRequestText)
         let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
-        var executionResult = if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
-            await dependencies.executor.executeLastStep(
+        let urlTarget = urlApplication(for: step)
+        var executionResult = await ActionWindowContext.$current.withValue(windowEvidence) {
+            if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
+                return await dependencies.executor.executeLastStep(
+                    marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
+                    approvedApplication: gateContext.focusedApp, openURLWith: urlTarget,
+                    scrollPoint: scroll?.point
+                )
+            }
+            return await dependencies.executor.executeStep(
                 marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
-                approvedApplication: gateContext.focusedApp, openURLWith: urlApplication(for: step),
-                scrollPoint: scroll?.point
-            )
-        } else {
-            await dependencies.executor.executeStep(
-                marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
-                approvedApplication: gateContext.focusedApp, openURLWith: urlApplication(for: step),
+                approvedApplication: gateContext.focusedApp, openURLWith: urlTarget,
                 scrollPoint: scroll?.point
             )
         }
+        if configuration.requireVerifiedActionWindow, activeTurnGeneration == generation,
+           !Task.isCancelled, executionResult.outcome == .success, executionResult.effectApplied,
+           executionResult.interruptSource == nil, verifiedTurnScope?.generation == generation {
+            verifiedTurnScope?.policy.navigationApplied(step.action, opened: executionResult.openedApplication,
+                                                        urlApplication: urlTarget)
+        }
         isExecutingStep = false
-        if executionResult.interruptSource == nil, !executionResult.hiddenBehind.isEmpty,
+        if !configuration.requireVerifiedActionWindow, executionResult.interruptSource == nil, !executionResult.hiddenBehind.isEmpty,
            case .click(.element, _, _) = step.action, let hidden = approvedTarget {
+            // The Windows bound-window mode must not scroll/recover under a different window.
             if let clicked = await clickFromUnder(
                 executionResult.hiddenBehind, step: step, target: hidden, application: gateContext.focusedApp,
                 turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
@@ -4993,8 +5050,9 @@ public actor SessionCoordinator {
         continuousGlide = glide
         guard distance > 0 else { return .gliding(screenChanged: changed) }
         let dy = up ? distance : -distance
-        if let wheel = glide.wheel,
+        if !configuration.requireVerifiedActionWindow, let wheel = glide.wheel,
            await dependencies.executor.glide(dx: 0, dy: dy, at: wheel.point, in: wheel.app, checksWindow: checksWindow) {
+            // Windows keeps going via whole gated steps below, never the wheel shortcut without a fresh bound window.
             guard canContinueGeneration(generation) else { return .stopped }
             continuousRun?.stepsRun += 1
             return .gliding(screenChanged: changed)
