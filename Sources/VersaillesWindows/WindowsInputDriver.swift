@@ -194,19 +194,34 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         try Self.executeSync(primitive, agentTag: agentTag)
     }
 
-    static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0) throws {
+    /// Classic CLI final dispatch: after an async guide/approval, verify again directly before native input.
+    /// The CLI does not use a volume-ducking callback. The desktop runtime retains its own audio lifecycle.
+    public func executeChecked(_ primitive: InputPrimitive, verify: () throws -> Void) throws {
+        try Self.executeSync(primitive, agentTag: agentTag, verify: verify)
+    }
+
+    /// Cleanup ONLY for a mouse-down sent by this driver. Do not move to a new window to release it.
+    public func releaseInjectedButton(_ button: MouseButton) throws {
+        try Self.send([Self.mouseInput(flags: Self.buttonFlags(button, isDown: false), agentTag: agentTag)])
+    }
+
+    static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0, verify: () throws -> Void = {}) throws {
+        try verify()
         switch primitive {
         case let .moveMouse(to: point):
             move(to: point)
         case let .mouseDown(button, at: point):
             move(to: point)
+            try verify()
             try send([mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag)])
         case let .mouseUp(button, at: point):
             move(to: point)
+            try verify()
             try send([mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag)])
         case let .click(button, at: point, count):
             move(to: point)
             for _ in 0..<max(1, count) {
+                try verify()
                 try send([
                     mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag),
                     mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag),
@@ -224,9 +239,11 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             if clampedDx != 0 {
                 inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
             }
-            if !inputs.isEmpty { try send(inputs) }
+            if !inputs.isEmpty { try verify(); try send(inputs) }
         case let .press(combo):
-            try send(pressInputs(combo, agentTag: agentTag))
+            let keys = try pressInputs(combo, agentTag: agentTag)
+            try verify()
+            try send(keys)
         case let .typeText(text):
             var inputs: [INPUT] = []
             inputs.reserveCapacity(text.utf16.count * 2)
@@ -234,7 +251,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                 inputs.append(unicodeInput(unit, keyUp: false, agentTag: agentTag))
                 inputs.append(unicodeInput(unit, keyUp: true, agentTag: agentTag))
             }
-            if !inputs.isEmpty { try send(inputs) }
+            if !inputs.isEmpty { try verify(); try send(inputs) }
         }
     }
 

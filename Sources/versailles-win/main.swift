@@ -379,6 +379,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         await overlay?.show(state: .thinking, detail: "step \(step)")
         // Mask secure fields (password boxes) out of the frame before any
         // provider can see them; refreshed from the live tree each step.
+        let frontAtObservation = WindowsRunInputFence.foreground()
         let observation: WindowsWindowObservation?
         if let scopedApp {
             let bound = try screen.beginWindowObservation(pid: scopedApp.pid)
@@ -569,9 +570,14 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         await pointerTravelIfPointTarget(action, guide: pointerGuide)
         do {
             if let observation { try screen.validateWindow(observation) }
-            let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp, input: input, controller: controller, reader: reader)
+            let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp,
+                observedWindow: observation ?? frontAtObservation, interruptMonitor: interruptMonitor,
+                input: input, controller: controller, reader: reader)
             print("step \(step): \(cleaned) -> \(result)")
             history.append("step \(step): \(cleaned) -> \(result)")
+        } catch let refusal as WindowsRunRefusal {
+            print("Action stopped before further input: \(refusal)")
+            return refusal == .stopped ? 0 : 1
         } catch {
             let message = "step \(step): \(cleaned) failed: \(error)"
             print(message)
@@ -792,6 +798,8 @@ func execute(
     snapshot: AccessibilitySnapshot,
     approvedTarget: ScreenElement?,
     snapshotApp: AppRef?,
+    observedWindow: WindowsWindowObservation?,
+    interruptMonitor: RunInterruptMonitor,
     input: WindowsInputDriver,
     controller: WindowsApplicationController,
     reader: WindowsAccessibilityReader
@@ -815,24 +823,54 @@ func execute(
         }
         return (liveFrame.center, pinned.app?.pid)
     }
-    func runPrimitives(_ primitives: [InputPrimitive]) async throws {
-        for primitive in primitives {
-            try await input.execute(primitive)
-        }
+    func guardForeground(expectedPID: Int32?, point: Point? = nil, allowOwn: Bool = false) throws {
+        let stopped = interruptMonitor.triggered || Task.isCancelled
+        if stopped { throw WindowsRunRefusal.stopped }
+        let covered = point.map { WindowsRunInputFence.covers($0, observed: observedWindow) } ?? false
+        try WindowsRunInputFence.check(stopped: interruptMonitor.triggered || Task.isCancelled,
+            observed: observedWindow, foreground: WindowsRunInputFence.foreground(), requiredPID: expectedPID,
+            covered: covered || (!allowOwn && reader.isOwnForegroundWindow()))
     }
-    /// Refuses input while our own console is in front, or while the
-    /// foreground window is not the expected app. Checked immediately
-    /// before each primitive batch so a person clicking elsewhere (or the
-    /// agent's own y/N console) never receives keys or clicks.
-    func guardForeground(expectedPID: Int32?) throws {
-        if reader.isOwnForegroundWindow() {
-            throw CLIError(description: "foreground window is the agent's own console; refusing input")
-        }
-        if let expectedPID, foregroundWindowSummary()?.pid != expectedPID {
-            throw CLIError(description: "foreground window changed before input; aborted")
+    func runPrimitives(_ primitives: [InputPrimitive], approvedField: ElementID? = nil) throws {
+        var held: MouseButton?
+        do {
+            for primitive in primitives {
+                let point: Point?
+                switch primitive {
+                case let .click(_, at, _), let .scroll(at, _, _), let .moveMouse(at),
+                     let .mouseDown(_, at), let .mouseUp(_, at): point = at
+                case .press, .typeText: point = nil
+                }
+                try input.executeChecked(primitive) {
+                    if case .typeText = primitive {
+                        try verifyKeyFocus(approvedField)
+                    } else if case .press = primitive {
+                        try verifyKeyFocus(approvedField)
+                    }
+                    try guardForeground(expectedPID: snapshot.app.pid, point: point)
+                }
+                if case let .mouseDown(button, _) = primitive { held = button }
+                if case .mouseUp = primitive { held = nil }
+            }
+        } catch {
+            // If stopped mid-drag, undo the held button without moving, clicking, or continuing the drag.
+            if let held {
+                do { try input.releaseInjectedButton(held) }
+                catch { throw WindowsRunRefusal.releaseUnconfirmed }
+            }
+            throw error
         }
     }
 
+    func verifyKeyFocus(_ approved: ElementID?) throws {
+        if interruptMonitor.triggered || Task.isCancelled { throw WindowsRunRefusal.stopped }
+        let current = reader.focusedElementAtDispatch()
+        try WindowsRunInputFence.checkField(approved: approved, current: current?.id,
+            secure: current?.subrole == "AXSecureTextField", enabled: current?.isEnabled == true)
+    }
+
+    if interruptMonitor.triggered || Task.isCancelled { throw WindowsRunRefusal.stopped }
+    try WindowsRunInputFence.checkTransition(scoped: snapshotApp != nil, action: action)
     switch action {
     case let .click(target, button, count):
         let point: Point
@@ -851,15 +889,15 @@ func execute(
         case .focused: throw CLIError(description: "focused click target is not supported in the vision loop")
         }
         try guardForeground(expectedPID: expectedPID)
-        try await runPrimitives([.click(button: button, at: point, count: count)])
+        try runPrimitives([.click(button: button, at: point, count: count)])
         return "clicked (\(Int(point.x)),\(Int(point.y)))"
     case let .moveMouse(to: point):
         try guardForeground(expectedPID: snapshot.app.pid)
-        try await runPrimitives([.moveMouse(to: point)])
+        try runPrimitives([.moveMouse(to: point)])
         return "moved"
     case let .drag(from, to):
         try guardForeground(expectedPID: snapshot.app.pid)
-        try await runPrimitives([
+        try runPrimitives([
             .moveMouse(to: from),
             .mouseDown(button: .left, at: from),
             .moveMouse(to: to),
@@ -888,21 +926,23 @@ func execute(
             expectedPID = approvedTarget?.app?.pid
         }
         try guardForeground(expectedPID: expectedPID)
-        try await runPrimitives([.scroll(at: point, dx: dx, dy: dy)])
+        try runPrimitives([.scroll(at: point, dx: dx, dy: dy)])
         return "scrolled"
     case let .typeText(text, into):
         var expectedPID: Int32?
         switch into {
         case let .element(id):
             let pinned = try await reader.pin(snapshotElement(id))
+            try guardForeground(expectedPID: pinned.app?.pid)
             try await reader.focus(pinned.id)
-            let fresh = try await reader.snapshot(AccessibilityQuery(app: snapshotApp, maxElements: 50, maxDepth: 10, interactiveOnly: true, includeOffscreen: false))
+            let fresh = try await reader.snapshot(AccessibilityQuery(app: snapshotApp, maxElements: 50, maxDepth: 10, interactiveOnly: true, includeOffscreen: false),
+                selectedWindow: snapshotApp == nil ? nil : observedWindow?.token)
             guard fresh.focusedElement == pinned.id || fresh.elements.first(where: { $0.isFocused })?.id == pinned.id else {
-                throw CLIError(description: "focus did not land on the approved element \(id)")
+                throw WindowsRunRefusal.focusChanged
             }
             expectedPID = pinned.app?.pid
         case let .point(point):
-            try await runPrimitives([.click(button: .left, at: point, count: 1)])
+            try runPrimitives([.click(button: .left, at: point, count: 1)])
             expectedPID = snapshot.app.pid
         case .focused, nil:
             expectedPID = approvedTarget?.app?.pid ?? snapshot.app.pid
@@ -910,19 +950,22 @@ func execute(
         // SendInput types into whatever is focused at send time; the guard
         // re-checks the foreground window immediately before the batch.
         try guardForeground(expectedPID: expectedPID)
-        try await runPrimitives([.typeText(text)])
+        try runPrimitives([.typeText(text)], approvedField: approvedTarget?.id)
         return "typed \(text.count) characters"
     case let .press(combo):
         try guardForeground(expectedPID: approvedTarget?.app?.pid ?? snapshot.app.pid)
-        try await runPrimitives([.press(combo)])
+        try runPrimitives([.press(combo)], approvedField: approvedTarget?.id)
         return "pressed \(combo.key)"
     case let .openApplication(name):
+        try guardForeground(expectedPID: nil, allowOwn: true)
         let app = try await controller.open(application: name)
         return "opened \(app.name) (pid \(app.pid))"
     case let .openURL(url):
+        try guardForeground(expectedPID: nil, allowOwn: true)
         try await controller.open(url: url)
         return "opened URL"
     case let .activate(app):
+        try guardForeground(expectedPID: nil, allowOwn: true)
         try await controller.activate(app)
         return "activated \(app.name)"
     case let .wait(milliseconds):
@@ -930,10 +973,13 @@ func execute(
         return "waited \(milliseconds)ms"
     case let .performElementAction(id, name):
         let pinned = try await reader.pin(snapshotElement(id))
+        try guardForeground(expectedPID: pinned.app?.pid ?? snapshot.app.pid)
         try await reader.perform(name, on: pinned.id)
         return "performed \(name)"
     case let .setValue(id, value):
         let pinned = try await reader.pin(snapshotElement(id))
+        guard pinned.isEnabled, pinned.subrole != "AXSecureTextField" else { throw WindowsRunRefusal.focusChanged }
+        try guardForeground(expectedPID: pinned.app?.pid ?? snapshot.app.pid)
         try await reader.setValue(value, on: pinned.id)
         return "set value"
     }

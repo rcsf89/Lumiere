@@ -393,7 +393,10 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     /// The element holding keyboard focus right now, or nil when UIA reports
     /// none.
-    public func focusedElement() async -> ScreenElement? {
+    public func focusedElement() async -> ScreenElement? { focusedElementAtDispatch() }
+
+    /// Synchronous final focus observation for the classic CLI. Do not retain or log the field value.
+    public func focusedElementAtDispatch() -> ScreenElement? {
         guard let decoded = Self.decode(versailles_uia_focused_element()) else { return nil }
         return buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
             processAppRef(pid: Int32(pid))
