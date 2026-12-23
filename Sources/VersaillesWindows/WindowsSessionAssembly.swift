@@ -624,7 +624,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             id: UUID(),
             text: trimmed,
             isFinal: true,
-            locale: "pt-BR",
+            locale: SpeechLanguage.currentLocale(),
             startedAt: now,
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID
@@ -760,6 +760,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "sttModel": speech?.model ?? "",
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
             "silentMode": silentMode,
+            "speechLanguage": SpeechLanguage.current().rawValue,
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
             "lowersSound": ListeningVolume.rule()(),
         ]
@@ -794,6 +795,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             stateLock.withLock { silentMode = value }
             UserDefaults.standard.set(value, forKey: Self.silentModeDefaultsKey)
             await currentSession()?.setSilentMode(value)
+        }
+        if let raw = object["speechLanguage"] as? String, let language = SpeechLanguage(rawValue: raw) {
+            UserDefaults.standard.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
         }
         // Both are read again at every use, so they apply at once.
         if object["useBrowserHistory"] != nil {
