@@ -6,8 +6,11 @@
 
 #if defined(LUMIERE_WITH_REVIEWED_WHISPER)
 
-#if !defined(LUMIERE_WHISPER_MODEL_SHA256) || !defined(LUMIERE_WHISPER_MODEL_BYTES)
-#error "The reviewed build must supply exact model size and SHA256 pins"
+#if !defined(LUMIERE_WHISPER_MODEL_SHA256) || !defined(LUMIERE_WHISPER_MODEL_BYTES) || !defined(LUMIERE_WHISPER_MANIFEST_SHA256)
+#error "The reviewed build must supply exact model size, model SHA256 and approval manifest SHA256 pins"
+#endif
+#if !defined(_M_X64) && !defined(__x86_64__)
+#error "The reviewed manifest ABI currently targets Windows x64 only"
 #endif
 
 #ifndef NOMINMAX
@@ -41,22 +44,25 @@ namespace {
 constexpr size_t kMaxModel = 512u * 1024u * 1024u;
 constexpr size_t kModelBytes = LUMIERE_WHISPER_MODEL_BYTES;
 constexpr std::string_view kSha = LUMIERE_WHISPER_MODEL_SHA256;
+constexpr std::string_view kManifestSha = LUMIERE_WHISPER_MANIFEST_SHA256;
+constexpr size_t kMaxManifest = 64u * 1024u;
 constexpr size_t kMaxAudio = 30u * 16000u * 2u;
 constexpr size_t kMaxText = 16384u;
 constexpr int hex(char c) {
     return c >= '0' && c <= '9' ? c-'0' :
            c >= 'a' && c <= 'f' ? c-'a'+10 : -1;
 }
-constexpr bool digestPinValid() {
-    if (kSha.size() != 64) return false;
+constexpr bool digestPinValid(std::string_view digest) {
+    if (digest.size() != 64) return false;
     bool nonzero = false;
-    for (char c : kSha) { if (hex(c) < 0) return false; if (c != '0') nonzero = true; }
+    for (char c : digest) { if (hex(c) < 0) return false; if (c != '0') nonzero = true; }
     return nonzero;
 }
 static_assert(kModelBytes > 0 && kModelBytes <= kMaxModel);
-static_assert(digestPinValid());
+static_assert(digestPinValid(kSha));
+static_assert(digestPinValid(kManifestSha));
 
-bool verifyModel(const std::vector<uint8_t>& bytes) {
+bool verifyDigest(const std::vector<uint8_t>& bytes, std::string_view expected) {
     BCRYPT_ALG_HANDLE alg = nullptr;
     if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;
     std::array<uint8_t, 32> actual{};
@@ -67,7 +73,7 @@ bool verifyModel(const std::vector<uint8_t>& bytes) {
     if (status != 0) return false;
     unsigned different = 0;
     for (size_t i = 0; i < actual.size(); ++i) {
-        different |= actual[i] ^ static_cast<uint8_t>(hex(kSha[2*i])*16 + hex(kSha[2*i+1]));
+        different |= actual[i] ^ static_cast<uint8_t>(hex(expected[2*i])*16 + hex(expected[2*i+1]));
     }
     return different == 0;
 }
@@ -92,15 +98,29 @@ std::once_flag logConfigured;
 
 extern "C" int lumiere_win_whisper_compiled(void) { return 1; }
 
-extern "C" int lumiere_win_whisper_open(const uint8_t* bytes, size_t count, void** out_model) {
+extern "C" int lumiere_win_whisper_verify_manifest(const uint8_t* manifest, size_t manifest_count,
+                                                     const char* model_sha256, size_t model_count) {
+    if (!manifest || manifest_count == 0 || manifest_count > kMaxManifest ||
+        !model_sha256 || model_count != kModelBytes || kSha != model_sha256) return 3;
+    try {
+        const std::vector<uint8_t> copy(manifest, manifest + manifest_count);
+        return verifyDigest(copy, kManifestSha) ? 0 : 3;
+    } catch (...) { return 5; }
+}
+extern "C" int lumiere_win_whisper_open(const uint8_t* manifest, size_t manifest_count,
+                                         const char* model_sha256, const uint8_t* bytes,
+                                         size_t count, void** out_model) {
     if (!out_model) return 2;
     *out_model = nullptr;
     if (!bytes || count != kModelBytes) return 3;
+    // Model loading also independently requires the pinned manifest; calling
+    // the native open API cannot bypass the approval check.
+    if (lumiere_win_whisper_verify_manifest(manifest, manifest_count, model_sha256, count) != 0) return 3;
     try {
         // Hash and parse the SAME private byte copy. No reopened file, mutable
         // path, config-selected hash, or model downloaded by this process.
         std::vector<uint8_t> copy(bytes, bytes + count);
-        if (!verifyModel(copy)) return 3;
+        if (!verifyDigest(copy, kSha)) return 3;
         std::call_once(logConfigured, [] { whisper_log_set(quiet, nullptr); });
         auto params = whisper_context_default_params();
         params.use_gpu = false;
@@ -215,7 +235,9 @@ extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size
 // Default product: no engine, no audio handling, no external library, no file
 // access, no implicit download or fallback. Opt-in flags and pins are absent.
 extern "C" int lumiere_win_whisper_compiled(void) { return 0; }
-extern "C" int lumiere_win_whisper_open(const uint8_t*, size_t, void** out_model) {
+extern "C" int lumiere_win_whisper_verify_manifest(const uint8_t*, size_t, const char*, size_t) { return 1; }
+extern "C" int lumiere_win_whisper_open(const uint8_t*, size_t, const char*, const uint8_t*,
+                                         size_t, void** out_model) {
     if (out_model) *out_model = nullptr;
     return 1;
 }

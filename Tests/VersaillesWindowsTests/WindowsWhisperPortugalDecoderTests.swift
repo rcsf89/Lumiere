@@ -21,13 +21,13 @@ struct WindowsWhisperPortugalDecoderTests {
         // the native branch this assertion must change in that build's tests.
         #expect(!WindowsWhisperPortugalDecoder.engineIsCompiled)
         #expect(throws: VersaillesError.self) {
-            _ = try WindowsWhisperPortugalDecoder(approvedModelBytes: Data([1, 2, 3]))
+            _ = try WindowsWhisperPortugalDecoder(approvalManifestBytes: Data(), approvedModelBytes: Data([1, 2, 3]))
         }
     }
 
     @Test func emptyWeightsCannotProvisionARecognizer() throws {
         #expect(throws: VersaillesError.self) {
-            _ = try WindowsWhisperPortugalDecoder(approvedModelBytes: Data())
+            _ = try WindowsWhisperPortugalDecoder(approvalManifestBytes: Data(), approvedModelBytes: Data())
         }
     }
 }

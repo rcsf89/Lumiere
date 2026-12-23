@@ -120,7 +120,13 @@ int lumiere_win_sapi_synthesize_voice(
 // 0=ok; 1=not built; 2=invalid input; 3=model rejected; 4=cancelled;
 // 5=engine failure; 6=uncertain audio; 7=deadline.
 int lumiere_win_whisper_compiled(void);
-int lumiere_win_whisper_open(const uint8_t* bytes, size_t count, void** out_model);
+// The approved manifest is an immutable build input pinned by SHA256 in
+// the executable. Model metadata must also match the compiled model pins.
+int lumiere_win_whisper_verify_manifest(const uint8_t* manifest, size_t manifest_count,
+                                        const char* model_sha256, size_t model_count);
+int lumiere_win_whisper_open(const uint8_t* manifest, size_t manifest_count,
+                            const char* model_sha256, const uint8_t* bytes,
+                            size_t count, void** out_model);
 void lumiere_win_whisper_close(void* model);
 void* lumiere_win_whisper_cancel_token(void);
 void lumiere_win_whisper_cancel(void* token);

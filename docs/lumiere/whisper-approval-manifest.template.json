@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "abi": "lumiere-whisper-v1",
+  "architecture": "windows-x64",
+  "release": "v1.7.6",
+  "sourceCommit": "a8d002cfd879315632a579e73f0148d06959de36",
+  "engineLicense": "MIT",
+  "staticLink": true,
+  "cpuOnly": true,
+  "engine": {
+    "name": "whisper.lib",
+    "sha256": null,
+    "bytes": null
+  },
+  "ggmlLibraries": [],
+  "model": {
+    "filename": "ggml-base.bin",
+    "revision": "fb5ed9369c26eaf08392504d8446da431e0fffb9",
+    "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    "bytes": 147951465,
+    "multilingual": true,
+    "license": "MIT"
+  },
+  "review": {
+    "approved": false,
+    "staticReviewReportSHA256": null,
+    "dependencyInventorySHA256": null,
+    "isolatedValidationReportSHA256": null
+  }
+}

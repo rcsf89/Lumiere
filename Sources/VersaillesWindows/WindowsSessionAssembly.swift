@@ -343,13 +343,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         pointerGuide: WindowsPointerGuide? = nil,
         secrets: (any SecretStore)? = nil,
         configurationStore: ConfigurationStore = ConfigurationStore(),
-        // No production decoder is bundled. Only the trusted composition root can supply one.
-        offlinePortugalDecoder: (any OfflinePortugalDecoder)? = nil
+        // No production decoder is bundled. A future explicitly approved
+        // composition root must supply a manifest pinned to this build.
+        whisperActivation: WindowsWhisperActivation = .disabled
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.configurationStore = configurationStore
-        self.offlinePortugalDecoder = offlinePortugalDecoder
+        self.offlinePortugalDecoder = whisperActivation.makeDecoder()
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
         let hostPolicy: WindowsInputHostPolicy = uiHost == nil ? .headless : .requiresHost

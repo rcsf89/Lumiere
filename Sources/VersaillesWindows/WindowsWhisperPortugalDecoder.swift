@@ -31,20 +31,22 @@ public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
     }
 
     private let queue = DispatchQueue(label: "lumiere.whisper.cpu", qos: .userInitiated)
+    private let approvalManifestBytes: Data
+    private let approvedManifest: WindowsWhisperApprovalManifest
     private var pendingModel: Data?
     private var model: Model?
     private var busy = false
 
-    public init(approvedModelBytes: Data) throws {
-        guard Self.engineIsCompiled else {
-            throw VersaillesError.providerUnavailable("O motor de voz local não foi incluído nesta versão.")
-        }
-        guard !approvedModelBytes.isEmpty, approvedModelBytes.count <= Self.maxModelBytes else {
+    public init(approvalManifestBytes: Data, approvedModelBytes: Data) throws {
+        let manifest = try WindowsWhisperApprovalManifest.verifyForThisBuild(approvalManifestBytes)
+        guard approvedModelBytes.count == manifest.model.bytes,
+              !approvedModelBytes.isEmpty, approvedModelBytes.count <= Self.maxModelBytes else {
             throw VersaillesError.invalidInput("O tamanho do modelo de voz local é inválido.")
         }
-        // The native initializer verifies the actual bytes against a compiled
-        // size + digest; a caller's assertion that the bytes are approved has
-        // no authority of its own.
+        // The native initializer checks the same approval again and verifies
+        // the actual weights against their compiled size and digest.
+        self.approvedManifest = manifest
+        self.approvalManifestBytes = approvalManifestBytes
         pendingModel = approvedModelBytes
     }
 
@@ -57,11 +59,17 @@ public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
         }
         busy = true
         defer { busy = false }
+        let approval = approvalManifestBytes, sha = approvedManifest.model.sha256
         let loaded: Model = try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 var opaque: UnsafeMutableRawPointer?
                 let result = bytes.withUnsafeBytes { raw in
-                    lumiere_win_whisper_open(raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &opaque)
+                    approval.withUnsafeBytes { manifest in
+                        sha.withCString { digest in
+                            lumiere_win_whisper_open(manifest.bindMemory(to: UInt8.self).baseAddress,
+                                manifest.count, digest, raw.bindMemory(to: UInt8.self).baseAddress, raw.count, &opaque)
+                        }
+                    }
                 }
                 guard result == 0, let opaque else {
                     if let opaque { lumiere_win_whisper_close(opaque) }
