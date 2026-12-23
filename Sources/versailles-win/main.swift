@@ -6,11 +6,13 @@ import VersaillesProviders
 import VersaillesRuntime
 import VersaillesWindows
 
-// Per-monitor DPI awareness must be set before any DC/window exists, or
-// capture and input coordinates disagree on scaled displays.
-enablePerMonitorV2DPIAwareness()
-
 let arguments = Array(CommandLine.arguments.dropFirst())
+
+// Training does not initialise the desktop at all. Even malformed dry-run
+// invocations fail in the strict simulator parser, never fall through to real input.
+if arguments.first != "train" && !(arguments.first == "run" && requestsTraining(arguments)) {
+    enablePerMonitorV2DPIAwareness()
+}
 
 do {
     let code = try await run(arguments)
@@ -37,6 +39,8 @@ func run(_ arguments: [String]) async throws -> Int {
         return try await screenshot(rest)
     case "run":
         return try await runAgent(rest)
+    case "train":
+        return train(rest)
     case "hardware":
         return try await hardware(rest)
     case "permissions":
@@ -64,6 +68,7 @@ func printUsage() {
       versailles-win screenshot --output frame.png [--display N] [--max-dimension N]
                                 [--format png|jpeg] [--quality FLOAT]
       versailles-win run "<task>" [options]
+      versailles-win train [--actions-file ABSOLUTE_LOCAL_PATH]
       versailles-win hardware
       versailles-win permissions
       versailles-win secrets <set|status|delete> <name> [value]
@@ -80,7 +85,9 @@ func printUsage() {
       --max-dimension N             longest screenshot side in pixels (default 1568)
       --format jpeg|png             screenshot format (default jpeg with a model, png otherwise)
       --quality FLOAT               JPEG quality 0.05...1.0 (default 0.85)
-      --dry-run                     evaluate the safety gate and print decisions, never execute
+      --dry-run                     offline training alias (no screen, provider or real input);
+                                    accepts only optional --actions-file and a discarded task
+      --action-summary              local aggregate footer, without action arguments or screen data
       --actions-file FILE           take canonical action lines from FILE instead of a model
       --response-file FILE          take one model reply per line from FILE instead of a model
       --save-frames DIR             save each step screenshot into DIR
@@ -211,7 +218,70 @@ func screenshotQuality(_ arguments: [String]) -> Double {
     return min(1.0, max(0.05, value))
 }
 
+func requestsTraining(_ arguments: [String]) -> Bool {
+    // Treat common malformed spellings as a training request and reject them in
+    // the strict parser, instead of unexpectedly executing a real run.
+    arguments.contains {
+        let item = $0.lowercased()
+        return item == "--dry-run" || item.hasPrefix("--dry-run=")
+    }
+}
+
+/// The simulator reads no preferences, models, screen or microphone. Its optional
+/// file is the only explicit external input, and is restricted to an ordinary local disk path.
+func train(_ arguments: [String], legacyDryRun: Bool = false) -> Int {
+    do {
+        let options = try TrainingOptions.parse(arguments, legacyDryRun: legacyDryRun)
+        let text = try options.actionsFile.map(readTrainingFile) ?? TrainingPreview.example
+        let preview = try TrainingPreview.inspect(text)
+        print(preview.localText)
+        return preview.malformed == 0 ? 0 : 2
+    } catch TrainingError.invalidOptions {
+        print("Treino: utiliza train [--actions-file CAMINHO_LOCAL_ABSOLUTO]. Outros parâmetros são recusados.")
+    } catch {
+        // Never echo a file path, input line or OS/provider diagnostic in the simulation.
+        print("Treino não iniciado: ficheiro local inválido, ilegível ou acima do limite.")
+    }
+    return 2
+}
+
+func readTrainingFile(_ path: String) throws -> String {
+    let prefixes = try TrainingOptions.localDrivePrefixes(path)
+    guard let root = prefixes.first, let localPath = prefixes.last else { throw TrainingError.invalidFile }
+    let driveType = (Array(root.utf16) + [0]).withUnsafeBufferPointer { GetDriveTypeW($0.baseAddress) }
+    guard driveType == UINT(DRIVE_FIXED) else { throw TrainingError.invalidFile }
+    // Refuse mapped/remote storage, junctions and links. These checks are a conservative
+    // preflight, not a proof against concurrent filesystem replacement.
+    for (index, prefix) in prefixes.enumerated() {
+        let attributes = (Array(prefix.utf16) + [0]).withUnsafeBufferPointer { GetFileAttributesW($0.baseAddress) }
+        guard attributes != DWORD.max, attributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) == 0 else {
+            throw TrainingError.invalidFile
+        }
+        let directory = attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0
+        guard directory == (index < prefixes.count - 1) else { throw TrainingError.invalidFile }
+    }
+    let attributes = try FileManager.default.attributesOfItem(atPath: localPath)
+    guard attributes[.type] as? FileAttributeType == .typeRegular,
+          let size = attributes[.size] as? NSNumber, size.uint64Value <= UInt64(TrainingPreview.maxBytes) else {
+        throw TrainingError.invalidFile
+    }
+    let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: localPath))
+    defer { try? file.close() }
+    // A file growing after preflight cannot make the reader allocate unbounded memory.
+    var bytes = Data()
+    while bytes.count <= TrainingPreview.maxBytes,
+          let chunk = try file.read(upToCount: min(4096, TrainingPreview.maxBytes + 1 - bytes.count)),
+          !chunk.isEmpty {
+        bytes.append(chunk)
+    }
+    guard bytes.count <= TrainingPreview.maxBytes, let text = String(data: bytes, encoding: .utf8) else {
+        throw TrainingError.invalidFile
+    }
+    return text
+}
+
 func runAgent(_ arguments: [String]) async throws -> Int {
+    if requestsTraining(arguments) { return train(arguments, legacyDryRun: true) }
     // First positional argument is the task; flag values (e.g. --model X) are not.
     let valueFlags: Set<String> = [
         "--model", "--base-url", "--api-key-env", "--steps", "--display",
@@ -240,7 +310,6 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     }
     let task = arguments[taskIndex]
     let flags = Array(arguments[..<taskIndex]) + Array(arguments[(taskIndex + 1)...])
-    let dryRun = flags.contains("--dry-run")
     if flags.contains("--runtime") {
         guard try WindowsCaptureScope.positiveOption("--display", in: flags) == nil,
               try scopedAppArgument(flags) == nil else {
@@ -345,7 +414,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     }
 
     // --format defaults to jpeg when a model consumes the frames, png for
-    // scripted/dry runs; --quality only applies to jpeg.
+    // scripted real runs; --quality only applies to jpeg.
     let requestedFormat = flagValue("--format", in: flags)?.lowercased()
     guard requestedFormat == nil || ["png", "jpeg", "jpg"].contains(requestedFormat!) else {
         throw CLIError(description: "--format must be png or jpeg")
@@ -373,6 +442,8 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     }
 
     var history: [String] = []
+    var actionSummary: MinimalActionSummary? = flags.contains("--action-summary") ? MinimalActionSummary() : nil
+    defer { if let actionSummary { print(actionSummary.localText) } }
     var stepLines = responses ?? scriptedActions ?? []
     var generation: UInt64 = 0
     var observationFailures = 0
@@ -502,17 +573,8 @@ func runAgent(_ arguments: [String]) async throws -> Int {
 
         switch decision {
         case .allow:
-            if dryRun {
-                print("step \(step) (dry-run, gate allow): \(cleaned)")
-                history.append("step \(step): \(cleaned) (gate allow, not executed, dry-run)")
-                continue
-            }
+            break
         case let .confirm(request, _, _, _):
-            if dryRun {
-                print("step \(step) (dry-run, gate confirm risk=\(request.risk)): \(request.summary)")
-                history.append("step \(step): \(cleaned) (gate confirm, not executed, dry-run)")
-                continue
-            }
             let approved: Bool
             var skipReason = "declined"
             if let overlay {
@@ -529,6 +591,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
                 skipReason = expired ? "expired" : "declined by user"
             }
             guard approved else {
+                actionSummary?.record(action: action, result: .skippedOrRefused, effectApplied: false)
                 let message = "step \(step): confirmation \(skipReason), skipped: \(cleaned)"
                 print(message)
                 history.append(message)
@@ -538,14 +601,13 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             let message = "step \(step): blocked by safety gate: \(reason)"
             print(message)
             history.append(message)
-            // A block ends the task (contract: refuse and end the turn) so
-            // the model cannot route around it with another action. Dry-run
-            // continues only to show the remaining verdicts.
-            if !dryRun { return 1 }
-            continue
+            // A block ends a real run. Training never reaches this live gate.
+            actionSummary?.record(action: action, result: .skippedOrRefused, effectApplied: false)
+            return 1
         }
 
         if interruptMonitor.triggered {
+            actionSummary?.record(action: action, result: .interrupted, effectApplied: false)
             print("interrupted by user before executing step \(step)")
             return 0
         }
@@ -560,15 +622,18 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp,
                 observedWindow: observation ?? frontAtObservation, interruptMonitor: interruptMonitor,
                 input: input, controller: controller, reader: reader)
+            actionSummary?.record(action: action, result: .dispatchReturned, effectApplied: nil)
             print("step \(step): \(cleaned) -> \(result)")
             history.append("step \(step): \(cleaned) -> \(result)")
         } catch let refusal as WindowsRunRefusal {
+            actionSummary?.record(action: action, result: refusal == .stopped ? .interrupted : .skippedOrRefused, effectApplied: nil)
             print("Action stopped before further input: \(refusal)")
             return refusal == .stopped ? 0 : 1
         } catch InputDispatchRefusal.hostUnavailable {
             print("Action stopped: the native UI did not authorize input.")
             return 1
         } catch {
+            actionSummary?.record(action: action, result: .reportedFailure, effectApplied: nil)
             let message = "step \(step): \(cleaned) failed: \(error)"
             print(message)
             history.append(message)
@@ -990,6 +1055,10 @@ func runRuntime(task: String, flags: [String]) async throws -> Int {
     await box.assembly?.start()
     await box.assembly?.submitText(task)
     await box.assembly?.stop()
+    if flags.contains("--action-summary"), let assembly = box.assembly {
+        let summary = await assembly.journal.minimizedSummary()
+        print(summary.localText)
+    }
     host?.stop()
     return 0
 }

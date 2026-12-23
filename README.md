@@ -159,8 +159,12 @@ OpenAI-compatible server; they are unverified without one.
 
 - `run` drives the classic vision loop: screenshot → model → canonical
   actions, with `--steps`, `--display`, `--app-pid` (scope observation and
-  capture to one process), `--dry-run`, `--actions-file`, `--response-file`,
+  capture to one process), `--actions-file`, `--response-file`,
   `--save-frames`, `--format jpeg|png`, `--quality`, `--start-delay`.
+- `train` reviews canonical actions in synthetic contexts, without any real
+  screen, provider, microphone or input. `run "<task>" --dry-run` is now an alias
+  for this isolated training mode and rejects live-run flags. `--action-summary`
+  adds a local aggregate footer to a real CLI run. See [training](docs/windows-training.md).
 - `--overlay` shows the same native pill/highlight/pointer and asks
   confirmations on it instead of the terminal `y/N` prompt.
 - `--runtime` runs the task through the full session pipeline

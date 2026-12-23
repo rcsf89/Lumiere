@@ -225,6 +225,7 @@ public actor ActionJournal {
     public let maxPreviousValueBytes: Int
 
     private var storage: [JournalEntry] = []
+    private var summary = MinimalActionSummary()
     private var entryBytesByID: [UUID: Int] = [:]
     private var totalRetainedBytes = 0
     /// Non-Codable, dump-safe in-memory store for `setValue` undo payloads.
@@ -254,6 +255,8 @@ public actor ActionJournal {
         inputLevel: InputLevel? = nil,
         openedApplication: AppRef? = nil
     ) -> JournalEntry {
+        // A separate aggregate never reads or retains the journal's argument-bearing fields.
+        summary.record(action: step.action, result: .init(outcome: outcome), effectApplied: effectApplied)
         let didApply = effectApplied ?? (outcome == .success)
         let strategy = Self.determineUndoStrategy(
             for: step.action,
@@ -294,6 +297,10 @@ public actor ActionJournal {
         evictIfNeeded()
         return entry
     }
+
+    /// Counts since the last clear, even if detailed journal entries have been evicted.
+    /// Returned only to local callers; not appended to planner history or persisted.
+    public func minimizedSummary() -> MinimalActionSummary { summary }
 
     /// Returns all retained entries in chronological order.
     public func entries() -> [JournalEntry] {
@@ -360,6 +367,7 @@ public actor ActionJournal {
 
     /// Removes all recorded entries and in-memory undo payloads.
     public func clear() {
+        summary = MinimalActionSummary()
         storage.removeAll()
         entryBytesByID.removeAll()
         undoPayloads.removeAll()
