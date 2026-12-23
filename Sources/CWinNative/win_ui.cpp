@@ -215,6 +215,8 @@ struct UiEngine {
     HWND settingsSpeechLabel = nullptr;
     HWND settingsSpeechLanguage = nullptr;
     HWND settingsTestButton = nullptr;
+    HWND settingsPolicyLabel = nullptr, settingsPolicyCombo = nullptr;
+    bool localOnly = true; // No remote option until explicitly selected.
     HWND settingsProvider = nullptr;   // coss::Select trigger (owner-drawn)
     HWND settingsBaseURL = nullptr;    // EDIT child
     HWND settingsModel = nullptr;      // EDIT child
@@ -1073,7 +1075,7 @@ void paintInputBoxes(UiEngine* e, HWND parent, Graphics& g) {
 
 // Keep wire names stable across interface languages. Index zero is always inert.
 const wchar_t* kProviderItems[] = {
-    L"Sem fornecedor",
+    L"Sem fornecedor", L"Ollama", L"LM Studio",
     L"QuebraGalho",
     L"QuebraGalho (Anthropic)",
     L"OpenCode",
@@ -1086,6 +1088,14 @@ const wchar_t* kProviderItems[] = {
     L"Claude (assinatura)",
 };
 constexpr int kProviderCount = static_cast<int>(sizeof(kProviderItems) / sizeof(kProviderItems[0]));
+
+// These first three entries are the only choices in local-only mode.
+constexpr int kLocalProviderCount = 3;
+bool isLocalPreset(int index) { return index > 0 && index < kLocalProviderCount; }
+constexpr auto kVisionChoice = L"Permitir a an\u00e1lise de imagens com este modelo";
+int visibleProviderCount(const UiEngine* e) {
+    return (!e || e->localOnly) ? kLocalProviderCount : kProviderCount;
+}
 
 struct SpeechChoice { const char* wire; const wchar_t* label; };
 constexpr SpeechChoice kSpeechChoices[] = {
@@ -1102,11 +1112,14 @@ int speechChoiceIndex(const std::string& value) {
 
 std::string providerLabelUtf8(int index) {
     if (index <= 0 || index >= kProviderCount) return "none";
+    if (index == 1) return "ollama";
+    if (index == 2) return "lmstudio";
     return utf8FromWide(kProviderItems[index]);
 }
 
 int providerIndexForLabel(const std::string& utf8) {
     if (utf8 == "none") return 0;
+    if (utf8 == "lmstudio" || utf8 == "lmStudio") return 2;
     std::wstring wanted = wideFromUtf8(utf8);
     for (int i = 0; i < kProviderCount; ++i) {
         if (_wcsicmp(kProviderItems[i], wanted.c_str()) == 0) return i;
@@ -1159,6 +1172,11 @@ void applyProviderPreset(UiEngine* e, const std::string& provider) {
     std::string newURL;
     std::string newModel;
     bool clearURL = false;
+    if (provider == "ollama" || provider == "lmstudio") {
+        setEditTextUtf8(e->settingsBaseURL, provider == "ollama"
+            ? "http://127.0.0.1:11434/v1" : "http://127.0.0.1:1234/v1");
+        return; // Local model is chosen by the user; no external default or key.
+    }
     if (provider == "QuebraGalho") {
         newURL = "https://api.quebragalho.dev/v1";
         newModel = "muse-ember-1.1";
@@ -1198,6 +1216,7 @@ void updateProviderFields(UiEngine* e) {
     std::string label = (e->selectedProvider >= 0 && e->selectedProvider < kProviderCount)
         ? providerLabelUtf8(e->selectedProvider) : "";
     bool none = label.empty() || label == "none";
+    bool localPreset = label == "ollama" || label == "lmstudio";
     bool subscription = label == "Claude (assinatura)";
     if (none) {
         setEditTextUtf8(e->settingsApiKey, "");
@@ -1206,13 +1225,27 @@ void updateProviderFields(UiEngine* e) {
     }
     EnableWindow(e->settingsModel, !none);
     EnableWindow(e->settingsTestButton, !none);
+    // Keep local model endpoints literal loopback, not a configurable remote URL.
+    if (localPreset) {
+        setEditTextUtf8(e->settingsBaseURL, label == "ollama"
+            ? "http://127.0.0.1:11434/v1" : "http://127.0.0.1:1234/v1");
+        setEditTextUtf8(e->settingsApiKey, "");
+    }
+    bool supportsConfiguredStt = !none && !e->localOnly && !localPreset;
+    if (e->settingsSttEnabled) {
+        EnableWindow(e->settingsSttEnabled, supportsConfiguredStt);
+        if (!supportsConfiguredStt) e->controls[e->settingsSttEnabled].on = false;
+        invalidateControl(e, e->settingsSttEnabled);
+    }
+    if (e->settingsSttModel) EnableWindow(e->settingsSttModel, supportsConfiguredStt);
     bool openCode = label == "OpenCode" || label == "OpenCode (Plano Go)";
     bool sharedKey = openCode || label == "QuebraGalho" || label == "QuebraGalho (Anthropic)";
-    EnableWindow(e->settingsBaseURL, (none || subscription || openCode) ? FALSE : TRUE);
-    EnableWindow(e->settingsApiKey, (none || subscription) ? FALSE : TRUE);
+    EnableWindow(e->settingsBaseURL, (none || localPreset || subscription || openCode) ? FALSE : TRUE);
+    EnableWindow(e->settingsApiKey, (none || localPreset || subscription) ? FALSE : TRUE);
     if (e->settingsShareDecision) {
-        EnableWindow(e->settingsShareDecision, sharedKey ? TRUE : FALSE);
-        if (!sharedKey) e->controls[e->settingsShareDecision].on = false;
+        EnableWindow(e->settingsShareDecision, (localPreset || sharedKey) ? TRUE : FALSE);
+        SetWindowTextW(e->settingsShareDecision, localPreset ? kVisionChoice : L"Usar a mesma chave para decidir");
+        if (!localPreset && !sharedKey) e->controls[e->settingsShareDecision].on = false;
         invalidateControl(e, e->settingsShareDecision);
     }
     if (e->settingsBaseURL) InvalidateRect(e->settingsBaseURL, nullptr, FALSE);
@@ -1234,13 +1267,14 @@ void closeSelectPopup(UiEngine* e) {
 }
 
 void applyProviderSelection(UiEngine* e, int index) {
-    if (index < 0 || index >= kProviderCount) return;
+    if (index < 0 || index >= visibleProviderCount(e)) return;
     // Only keep custom values within the same selection. Do not silently pair a
     // newly typed provider key with another provider's previously edited URL.
     if (index != e->selectedProvider) {
         setEditTextUtf8(e->settingsApiKey, "");
         setEditTextUtf8(e->settingsBaseURL, "");
         setEditTextUtf8(e->settingsModel, "");
+        if (e->settingsShareDecision) e->controls[e->settingsShareDecision].on = false;
         e->settingsStatusText.clear();
         e->settingsStatusOk = -1;
     }
@@ -1274,7 +1308,7 @@ void openSelectPopup(UiEngine* e) {
     int w = anchor.right - anchor.left;
     int itemH = S(e->settingsHwnd, 34);
     int pad = S(e->settingsHwnd, 6);
-    int h = pad * 2 + itemH * kProviderCount;
+    int h = pad * 2 + itemH * visibleProviderCount(e);
     int x = anchor.left;
     int y = anchor.bottom + S(e->settingsHwnd, 4);
     // Keep the popup beside its parent, including on monitors left of the primary.
@@ -1304,12 +1338,12 @@ void openSelectPopup(UiEngine* e) {
     SetFocus(e->selectPopup);
 }
 
-int selectPopupItemAt(HWND hwnd, int clientY) {
+int selectPopupItemAt(const UiEngine* e, HWND hwnd, int clientY) {
     int itemH = S(hwnd, 34);
     int pad = S(hwnd, 6);
     int index = (clientY - pad) / itemH;
-    if (index < 0 || index >= kProviderCount) return -1;
-    if (clientY < pad || clientY >= pad + itemH * kProviderCount) return -1;
+    if (index < 0 || index >= visibleProviderCount(e)) return -1;
+    if (clientY < pad || clientY >= pad + itemH * visibleProviderCount(e)) return -1;
     return index;
 }
 
@@ -1348,7 +1382,7 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
         int itemH = S(hwnd, 34);
         int pad = S(hwnd, 6);
-        for (int i = 0; i < kProviderCount; ++i) {
+        for (int i = 0; i < visibleProviderCount(e); ++i) {
             int iy = pad + i * itemH;
             if (e && i == e->selectHover) {
                 RectF hr(static_cast<REAL>(pad + S(hwnd, 3)), static_cast<REAL>(iy + S(hwnd, 2)),
@@ -1380,7 +1414,7 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         return 0;
     }
     case WM_MOUSEMOVE: {
-        int idx = selectPopupItemAt(hwnd, GET_Y_LPARAM(lParam));
+        int idx = selectPopupItemAt(e, hwnd, GET_Y_LPARAM(lParam));
         if (idx != e->selectHover) {
             e->selectHover = idx;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -1396,7 +1430,7 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         return 0;
     case WM_LBUTTONDOWN: {
-        int idx = selectPopupItemAt(hwnd, GET_Y_LPARAM(lParam));
+        int idx = selectPopupItemAt(e, hwnd, GET_Y_LPARAM(lParam));
         if (idx >= 0 && e) {
             applyProviderSelection(e, idx);
             closeSelectPopup(e);
@@ -1409,8 +1443,8 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (wParam == VK_UP || wParam == VK_DOWN) {
             int cur = e->selectHover < 0 ? e->selectedProvider : e->selectHover;
             int next = cur + (wParam == VK_DOWN ? 1 : -1);
-            if (next < 0) next = kProviderCount - 1;
-            if (next >= kProviderCount) next = 0;
+            if (next < 0) next = visibleProviderCount(e) - 1;
+            if (next >= visibleProviderCount(e)) next = 0;
             e->selectHover = next;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -2410,6 +2444,7 @@ constexpr int ID_SET_STT_ENABLED = 3005;
 constexpr int ID_SET_STT_MODEL = 3006;
 constexpr int ID_SET_SILENT = 3007;
 constexpr int ID_SET_STATUS = 3008;
+constexpr int ID_SET_POLICY = 3017;
 constexpr int ID_SET_TEST = 3009;
 constexpr int ID_SET_SAVE = 3010;
 constexpr int ID_SET_CLOSE = 3011;
@@ -2427,12 +2462,15 @@ std::string settingsFormJSON(UiEngine* e) {
     LRESULT language = e->settingsSpeechLanguage ? SendMessageW(e->settingsSpeechLanguage, CB_GETCURSEL, 0, 0) : CB_ERR;
     if (language < 0 || language >= kSpeechChoiceCount) language = 0;
     std::string json = "{";
+    json += "\"sessionProviderPolicy\":\"" + std::string(e->localOnly ? "localOnly" : "configured") + "\",";
     json += "\"speechLanguage\":\"" + std::string(kSpeechChoices[language].wire) + "\",";
     json += "\"providerType\":\"" + jsonEscape(providerLabelUtf8(e->selectedProvider)) + "\",";
     json += "\"baseURL\":\"" + jsonEscape(editTextUtf8(e->settingsBaseURL)) + "\",";
     json += "\"model\":\"" + jsonEscape(editTextUtf8(e->settingsModel)) + "\",";
     json += "\"apiKey\":\"" + jsonEscape(editTextUtf8(e->settingsApiKey)) + "\",";
-    json += "\"shareForDecision\":" + std::string(checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
+    bool localModel = isLocalPreset(e->selectedProvider);
+    json += "\"shareForDecision\":" + std::string(!localModel && checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
+    json += "\"supportsVision\":" + std::string(localModel && checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
     json += "\"sttEnabled\":" + std::string(checkedOf(e->settingsSttEnabled) ? "true" : "false") + ",";
     json += "\"sttModel\":\"" + jsonEscape(editTextUtf8(e->settingsSttModel)) + "\",";
     json += "\"personalWords\":\"" + jsonEscape(editTextUtf8(e->settingsPersonalWords)) + "\",";
@@ -2460,8 +2498,10 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
                      reinterpret_cast<LPARAM>(hasKey ? L"Chave guardada (deixa em branco para a manter)" : L"Chave da API"));
 #endif
     }
+    e->localOnly = jsonGetString(json, "sessionProviderPolicy", "localOnly") != "configured";
+    if (e->settingsPolicyCombo) SendMessageW(e->settingsPolicyCombo, CB_SETCURSEL, e->localOnly ? 0 : 1, 0);
     int idx = providerIndexForLabel(jsonGetString(json, "providerType", "none"));
-    e->selectedProvider = idx >= 0 ? idx : 0;
+    e->selectedProvider = (idx >= 0 && idx < visibleProviderCount(e)) ? idx : 0;
     syncSelectTriggerText(e);
     if (e->settingsSpeechLanguage) {
         int language = speechChoiceIndex(jsonGetString(json, "speechLanguage", "portuguesePortugal"));
@@ -2473,7 +2513,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
             invalidateControl(e, hwnd);
         }
     };
-    setSwitch(e->settingsShareDecision, jsonGetBool(json, "shareForDecision", false));
+    setSwitch(e->settingsShareDecision, jsonGetBool(json, isLocalPreset(e->selectedProvider) ? "supportsVision" : "shareForDecision", false));
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", false));
@@ -2643,7 +2683,7 @@ void relayoutSettings(UiEngine* e) {
     HWND fontChildren[] = {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
-        e->settingsSpeechLabel, e->settingsSpeechLanguage, e->settingsSttEnabled, e->settingsSilent,
+        e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage, e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
@@ -2668,6 +2708,8 @@ void relayoutSettings(UiEngine* e) {
                             SWP_NOZORDER | SWP_NOACTIVATE);
     };
     move(e->settingsProvider, L.selProvider);
+    move(e->settingsPolicyLabel, RECT{L.clientW - S(hwnd, 273), S(hwnd, 21), L.clientW - S(hwnd, 219), S(hwnd, 43)});
+    move(e->settingsPolicyCombo, RECT{L.clientW - S(hwnd, 214), S(hwnd, 17), L.clientW - S(hwnd, 23), S(hwnd, 123)});
     move(e->settingsSpeechLabel, L.speechLanguageLabel);
     move(e->settingsSpeechLanguage, L.speechLanguageList);
     for (auto& box : e->inputBoxes) {
@@ -2721,7 +2763,9 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
 
     // ---- Header ----
     const wchar_t* titleText = e->settingsOnboarding ? L"Bem-vindo ao Lumi\u00e8re" : L"Defini\u00e7\u00f5es";
-    const wchar_t* subText = L"Escolhe um fornecedor de IA e as op\u00e7\u00f5es do assistente.";
+    const wchar_t* subText = e->localOnly
+        ? L"Vis\u00e3o: requer um modelo multimodal. O ditado local ainda n\u00e3o est\u00e1 dispon\u00edvel."
+        : L"Guarda o modo antes do teste. O fornecedor externo pode receber dados.";
     g.DrawString(titleText, -1, fTitle.get(), PointF(px(24), px(20)), &leftFmt, &fgBrush);
     g.DrawString(subText, -1, fBody.get(), PointF(px(24), px(50)), &leftFmt, &mutedBrush);
 
@@ -2875,7 +2919,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     drawFieldLabel(L.lblBaseURL, L"Endere\u00e7o base");
     drawFieldLabel(L.lblModel, L"Modelo");
     drawFieldLabel(L.lblApiKey, L"Chave da API");
-    g.DrawString(L"Usar a mesma chave tamb\u00e9m para decidir (QuebraGalho / OpenCode)", -1, fSmall.get(),
+    g.DrawString(isLocalPreset(e->selectedProvider) ? kVisionChoice : L"Usar a mesma chave tamb\u00e9m para decidir (QuebraGalho / OpenCode)", -1, fSmall.get(),
                  RectF(static_cast<REAL>(L.rowShareDecision.left), static_cast<REAL>(L.rowShareDecision.top),
                        static_cast<REAL>(L.swShareDecision.left - L.rowShareDecision.left - px(10)),
                        static_cast<REAL>(L.rowShareDecision.bottom - L.rowShareDecision.top)),
@@ -2949,12 +2993,32 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_COMMAND && e) {
         int id = LOWORD(wParam);
+        if (id == ID_SET_MODEL && HIWORD(wParam) == EN_CHANGE && isLocalPreset(e->selectedProvider) && e->settingsShareDecision) {
+            // A different local model requires a fresh decision about sending screen images.
+            e->controls[e->settingsShareDecision].on = false;
+            invalidateControl(e, e->settingsShareDecision);
+        }
+        if (id == ID_SET_POLICY && HIWORD(wParam) == CBN_SELCHANGE) {
+            e->localOnly = SendMessageW(e->settingsPolicyCombo, CB_GETCURSEL, 0, 0) != 1;
+            closeSelectPopup(e);
+            if (e->selectedProvider >= visibleProviderCount(e)) applyProviderSelection(e, 0);
+            else updateProviderFields(e);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
         if (id == ID_SET_PROVIDER && HIWORD(wParam) == BN_CLICKED) {
             openSelectPopup(e);
             return 0;
         }
         if (id == ID_SET_TEST) {
-            if (e->selectedProvider <= 0 || e->selectedProvider >= kProviderCount) return 0;
+            if (e->selectedProvider <= 0 || e->selectedProvider >= visibleProviderCount(e)) return 0;
+            if (e->selectedProvider < kLocalProviderCount &&
+                editTextUtf8(e->settingsModel).find_first_not_of(" \t\r\n") == std::string::npos) {
+                e->settingsStatusText = "Indica o nome de um modelo local instalado.";
+                e->settingsStatusOk = 0;
+                InvalidateRect(hwnd, nullptr, TRUE);
+                return 0;
+            }
             std::string json = settingsFormJSON(e);
             fireAction(e, 11, json.c_str());
             return 0;
@@ -3038,6 +3102,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_DESTROY) {
         if (e) {
             e->settingsHwnd = nullptr;
+            e->settingsPolicyLabel = e->settingsPolicyCombo = nullptr;
             e->settingsSpeechLabel = nullptr;
             e->settingsSpeechLanguage = nullptr;
             e->settingsTestButton = nullptr;
@@ -3104,6 +3169,17 @@ void createSettingsWindow(UiEngine* e) {
     HWND hwnd = e->settingsHwnd;
     HINSTANCE inst = wc.hInstance;
 
+    // Native controls expose their text to assistive technology; the local choice comes first.
+    e->settingsPolicyLabel = CreateWindowExW(0, L"STATIC", L"&Modo:",
+        WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
+    e->settingsPolicyCombo = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(ID_SET_POLICY), inst, nullptr);
+    if (e->settingsPolicyCombo) {
+        SendMessageW(e->settingsPolicyCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Apenas modelos locais"));
+        SendMessageW(e->settingsPolicyCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Permitir fornecedores externos"));
+        SendMessageW(e->settingsPolicyCombo, CB_SETCURSEL, 0, 0);
+    }
     // Select trigger (owner-drawn button showing the current provider).
     e->settingsProvider = createCossButton(hwnd, L"", ID_SET_PROVIDER,
                                            L.selProvider.left, L.selProvider.top,
