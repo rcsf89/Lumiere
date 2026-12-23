@@ -68,7 +68,7 @@ func printUsage() {
       versailles-win screenshot --output frame.png [--display N] [--max-dimension N]
                                 [--format png|jpeg] [--quality FLOAT]
       versailles-win run "<task>" [options]
-      versailles-win train [--actions-file ABSOLUTE_LOCAL_PATH]
+      versailles-win train [--scenario text|navigation|sensitive | --actions-file ABSOLUTE_LOCAL_PATH]
       versailles-win hardware
       versailles-win permissions
       versailles-win secrets <set|status|delete> <name> [value]
@@ -86,7 +86,7 @@ func printUsage() {
       --format jpeg|png             screenshot format (default jpeg with a model, png otherwise)
       --quality FLOAT               JPEG quality 0.05...1.0 (default 0.85)
       --dry-run                     offline training alias (no screen, provider or real input);
-                                    accepts only optional --actions-file and a discarded task
+                                    accepts only --scenario OR --actions-file and a discarded task
       --action-summary              local aggregate footer, without action arguments or screen data
       --actions-file FILE           take canonical action lines from FILE instead of a model
       --response-file FILE          take one model reply per line from FILE instead of a model
@@ -224,6 +224,7 @@ func requestsTraining(_ arguments: [String]) -> Bool {
     arguments.contains {
         let item = $0.lowercased()
         return item == "--dry-run" || item.hasPrefix("--dry-run=")
+            || item == "--scenario" || item.hasPrefix("--scenario=")
     }
 }
 
@@ -232,15 +233,19 @@ func requestsTraining(_ arguments: [String]) -> Bool {
 func train(_ arguments: [String], legacyDryRun: Bool = false) -> Int {
     do {
         let options = try TrainingOptions.parse(arguments, legacyDryRun: legacyDryRun)
+        if let scenario = options.scenario {
+            print(try TrainingPlanPreview.make(scenario).localText)
+            return 0
+        }
         let text = try options.actionsFile.map(readTrainingFile) ?? TrainingPreview.example
         let preview = try TrainingPreview.inspect(text)
         print(preview.localText)
         return preview.malformed == 0 ? 0 : 2
     } catch TrainingError.invalidOptions {
-        print("Treino: utiliza train [--actions-file CAMINHO_LOCAL_ABSOLUTO]. Outros parâmetros são recusados.")
+        print("Treino: utiliza train [--scenario text|navigation|sensitive OU --actions-file CAMINHO_LOCAL_ABSOLUTO]. Outros parâmetros são recusados.")
     } catch {
         // Never echo a file path, input line or OS/provider diagnostic in the simulation.
-        print("Treino não iniciado: ficheiro local inválido, ilegível ou acima do limite.")
+        print("Treino não iniciado: cenário inválido ou ficheiro local ilegível/acima do limite.")
     }
     return 2
 }

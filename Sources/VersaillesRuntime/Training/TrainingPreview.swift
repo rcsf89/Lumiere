@@ -5,9 +5,11 @@ import VersaillesCore
 /// Reject anything that could request a live session, provider, credentials, capture, or overlay.
 public struct TrainingOptions: Equatable, Sendable {
     public var actionsFile: String?
+    public var scenario: TrainingScenario?
 
     public static func parse(_ arguments: [String], legacyDryRun: Bool = false) throws -> TrainingOptions {
         var path: String?
+        var scenario: TrainingScenario?
         var sawDryRun = false
         var sawLegacyTask = false
         var i = 0
@@ -17,7 +19,15 @@ public struct TrainingOptions: Equatable, Sendable {
                 guard path == nil, i + 1 < arguments.count else { throw TrainingError.invalidOptions }
                 let value = arguments[i + 1]
                 guard !value.isEmpty, !value.hasPrefix("-") else { throw TrainingError.invalidOptions }
+                guard scenario == nil else { throw TrainingError.invalidOptions }
                 path = value
+                i += 2
+            } else if item == "--scenario" {
+                guard scenario == nil, path == nil, i + 1 < arguments.count,
+                      let selected = TrainingScenario(rawValue: arguments[i + 1]) else {
+                    throw TrainingError.invalidOptions
+                }
+                scenario = selected
                 i += 2
             } else if legacyDryRun, item == "--dry-run", !sawDryRun {
                 sawDryRun = true
@@ -31,7 +41,7 @@ public struct TrainingOptions: Equatable, Sendable {
             }
         }
         guard !legacyDryRun || sawDryRun else { throw TrainingError.invalidOptions }
-        return TrainingOptions(actionsFile: path)
+        return TrainingOptions(actionsFile: path, scenario: scenario)
     }
     /// Legacy dry-run files must be ordinary paths on a drive, never UNC/device paths,
     /// alternate data streams, dot segments, named pipes, or NT device aliases.
@@ -75,6 +85,7 @@ public enum TrainingError: Error, Equatable, Sendable {
     case invalidOptions
     case inputTooLarge
     case invalidFile
+    case invalidFixture
 }
 
 /// Only the canonical parser and the static Core safety taxonomy are used here.

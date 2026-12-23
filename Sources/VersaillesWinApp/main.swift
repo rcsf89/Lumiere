@@ -78,7 +78,7 @@ private final class DesktopShell: Sendable {
         exit(0)
     }
 
-    private func showTraining(requestID: UInt64) {
+    private func showTraining(requestID: UInt64, scenario: TrainingScenario) {
         switch admission.beginTrainingCheck() {
         case .busy:
             host.showTraining(requestID: requestID, text: WindowsTrainingPresentation.busy, isPreview: false)
@@ -92,7 +92,7 @@ private final class DesktopShell: Sendable {
                 } else {
                     sessionIdle = true
                 }
-                let preview = sessionIdle ? WindowsTrainingPresentation.exampleText() : WindowsTrainingPresentation.busy
+                let preview = sessionIdle ? WindowsTrainingPresentation.exampleText(scenario: scenario) : WindowsTrainingPresentation.busy
                 // If a real callback arrived during the state check, the ticket has
                 // been superseded. No stale simulation or error replaces a real pill.
                 gate.finishTrainingCheck(check, sessionIdle: sessionIdle) { presentation in
@@ -156,8 +156,8 @@ private final class DesktopShell: Sendable {
         case .quitRequested:
             admission.close()
             Task { await self.shutdown() }
-        case .trainingRequested(let requestID):
-            showTraining(requestID: requestID)
+        case .trainingRequested(let requestID, let scenario):
+            showTraining(requestID: requestID, scenario: scenario)
         case .invocationCancelled:
             break
         }

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesRuntime
 @testable import VersaillesWindows
 
 @Suite("Desktop training requires no real resources and never interrupts a live request")
@@ -125,6 +126,24 @@ struct WindowsTrainingAdmissionTests {
         #expect(WindowsTrainingPresentation.requestID("18446744073709551615") == UInt64.max)
         for payload in ["", "0", "01", "+1", " 1", "1 ", "18446744073709551616", "run this now"] {
             #expect(WindowsTrainingPresentation.requestID(payload) == nil)
+        }
+    }
+
+    @Test("The native selector carries only a nonce and an allowlisted scenario")
+    func scenarioTransport() {
+        for scenario in TrainingScenario.allCases {
+            let payload = "19:" + scenario.rawValue
+            let request = WindowsTrainingPresentation.request(payload)
+            #expect(request?.id == 19)
+            #expect(request?.scenario == scenario)
+            let preview = WindowsTrainingPresentation.exampleText(scenario: scenario)
+            #expect(preview.contains(scenario.title))
+            #expect(preview.contains("Ações executadas: 0"))
+        }
+        for payload in ["1", "0:text", "01:text", "1:Text", "1:secret prompt", "1:https://example.invalid/",
+                        "1:text:sensitive", "1:", ":text", "18446744073709551616:text",
+                        "1:C:\\path\\plan.txt"] {
+            #expect(WindowsTrainingPresentation.request(payload) == nil)
         }
     }
 

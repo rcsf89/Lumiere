@@ -2,6 +2,7 @@ import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// One action delivered by the native Win32 shell (tray menu, global hotkey,
 /// invocation bar, settings window, pill buttons).
@@ -28,8 +29,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case settingsTestConnection(json: String)
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
-    /// Explicit native training menu action. Only a native request nonce, never user text.
-    case trainingRequested(requestID: UInt64)
+    /// Explicit training menu: native request nonce plus a fixed scenario, never user text.
+    case trainingRequested(requestID: UInt64, scenario: TrainingScenario)
 }
 
 /// A strong borrow spans the entire native call, without holding the admission lock.
@@ -131,8 +132,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 11: action = .settingsTestConnection(json: text)
         case 12: action = .invocationCancelled
         case 13:
-            guard let id = WindowsTrainingPresentation.requestID(text) else { return }
-            action = .trainingRequested(requestID: id)
+            guard let request = WindowsTrainingPresentation.request(text) else { return }
+            action = .trainingRequested(requestID: request.id, scenario: request.scenario)
         default: return
         }
         guard native.isOpen else { return }

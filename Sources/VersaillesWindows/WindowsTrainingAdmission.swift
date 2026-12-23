@@ -93,8 +93,23 @@ public enum WindowsTrainingPresentation {
         return id
     }
 
-    public static func exampleText() -> String {
-        do { return try TrainingPreview.inspect(TrainingPreview.example).localText }
+    public struct Request: Equatable, Sendable {
+        public let id: UInt64
+        public let scenario: TrainingScenario
+    }
+
+    /// The callback carries exactly the correlation id and an allowlisted scenario.
+    /// No arbitrary instructions, action lines, file paths or text can cross it.
+    public static func request(_ payload: String) -> Request? {
+        guard payload.utf8.count <= 32 else { return nil }
+        let parts = payload.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, let id = requestID(String(parts[0])),
+              let scenario = TrainingScenario(rawValue: String(parts[1])) else { return nil }
+        return Request(id: id, scenario: scenario)
+    }
+
+    public static func exampleText(scenario: TrainingScenario = .text) -> String {
+        do { return try TrainingPlanPreview.make(scenario).localText }
         catch { return failed }
     }
 }

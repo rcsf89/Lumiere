@@ -136,7 +136,7 @@ show where it is about to act. All overlay windows are excluded from screen
 capture (`WDA_EXCLUDEFROMCAPTURE`), so they never appear in screenshots sent
 to providers.
 
-The tray also offers a separate, fixed offline training demonstration.
+The tray also offers separate offline plan previews for three fixed training scenarios (text, navigation, sensitive refusals).
 Settings/Onboarding is an explicit choice, so training does not construct
 real session resources on first opening. See [training](docs/windows-training.md).
 
