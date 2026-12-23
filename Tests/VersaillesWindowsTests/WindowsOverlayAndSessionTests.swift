@@ -257,6 +257,14 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(state["hasApiKey"] as? Bool == false)
     }
 
+    @Test("sending a greeting with no configured provider does not terminate the session", .timeLimit(.minutes(2)))
+    func submitGreetingWithoutProvider() async throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(await assembly.hasEnabledProviders() == false)
+        await assembly.submitText("Olá")
+        await assembly.stop()
+    }
     @Test("offline choice ignores stale form fields and disables all configured roles")
     func choosingNoneDeactivatesEveryProvider() async throws {
         let (assembly, store, _, dir) = try makeAssembly()
