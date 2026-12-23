@@ -51,7 +51,7 @@ public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
     public func supportedLocales() async -> [String] { [] }
 
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        throw VersaillesError.unsupported("Nenhum provedor de speech-to-text está configurado")
+        throw VersaillesError.unsupported("Não está configurado nenhum serviço de reconhecimento de voz. Podes continuar por escrito.")
     }
 }
 
@@ -957,7 +957,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 uiHost?.settingsSetTestResult(message: Self.localValidationNotice, ok: false)
                 return
             }
-            // Restricted numeric origin + keyless preset + redirect/proxy/cookie-free transport.
+            // Restricted numeric origin, keyless preset, redirects refused, process proxy guarded, cookies disabled.
             // The test probes the local server's model catalogue, never the microphone or screen.
             let tester = ProviderConnectionTester(secretStore: secrets, transport: URLSessionTransport.forLoopbackModels())
             let report = await tester.test(entry)
