@@ -302,6 +302,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let includeConsoleHostsAsOwn: Bool
     private let secrets: any SecretStore
     private let configurationStore: ConfigurationStore
+    private let offlinePortugalDecoder: (any OfflinePortugalDecoder)?
     private let secureRects = SecureFieldRectCache()
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
@@ -332,11 +333,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         overlay: (any Overlay)? = nil,
         pointerGuide: WindowsPointerGuide? = nil,
         secrets: (any SecretStore)? = nil,
-        configurationStore: ConfigurationStore = ConfigurationStore()
+        configurationStore: ConfigurationStore = ConfigurationStore(),
+        // No production decoder is bundled. Only the trusted composition root can supply one.
+        offlinePortugalDecoder: (any OfflinePortugalDecoder)? = nil
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.configurationStore = configurationStore
+        self.offlinePortugalDecoder = offlinePortugalDecoder
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
         screen = WindowsScreenSource()
@@ -442,7 +446,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func makeSession() async -> SessionCoordinator {
-        let registry = await buildRegistry()
+        // One configuration snapshot for both model and speech selection.
+        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
+        let registry = await buildRegistry(configuration: configuration)
         let router = await makeRouter(registry: registry)
         let executor = ActionExecutor(
             input: input,
@@ -455,8 +461,16 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             style: { ActionStyle.load() },
             logSink: StderrLogSink()
         )
-        let speechToText = await registry.speechToTextProvider() ?? UnavailableSpeechToTextProvider()
-        let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
+        let speechToText: any SpeechToTextProvider
+        let textToSpeech: any TextToSpeechProvider
+        if configuration.sessionProviderPolicy == .localOnly {
+            // Do not even query the provider registry for a speech fallback in local mode.
+            speechToText = OfflinePortugalSpeechProvider(decoder: offlinePortugalDecoder)
+            textToSpeech = WindowsSapiTextToSpeechProvider()
+        } else {
+            speechToText = await registry.speechToTextProvider() ?? UnavailableSpeechToTextProvider()
+            textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
+        }
         let voice = VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
             speechToText: speechToText,
@@ -489,9 +503,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         )
     }
 
-    private func buildRegistry() async -> ProviderRegistry {
+    private func buildRegistry(configuration snapshot: ProvidersConfiguration) async -> ProviderRegistry {
         let factory = ProviderFactory(secretStore: secrets, transport: URLSessionTransport())
-        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
+        var configuration = snapshot
         // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
         let words = PersonalWords.load().words
         if !words.isEmpty {
