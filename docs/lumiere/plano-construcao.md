@@ -10,7 +10,7 @@
 - Preservar histórico, LICENSE e NOTICE (Apache-2.0). A aplicação chama-se Lumière; os nomes técnicos herdados podem permanecer enquanto forem necessários para a compatibilidade.
 - **Proibição nesta fase:** não compilar, executar testes que corram código da aplicação, instalar, criar instaladores, correr scripts do projeto ou ativar GitHub Actions até revisão de segurança e autorização específica de Rui. Nada será publicado como aplicação pronta.
 
-## Fase A — segurança e base estática (em curso)
+## Fase A — segurança e base estática (alterações integradas; sem execução)
 
 1. Desativar histórico por defeito, permitir opt-in explícito, limpar índice ao revogar, separar credenciais e configurações de Versailles.
 2. Reforçar confirmação de instalações/eliminação de ficheiros e proteção contra instruções contidas em páginas ou notas; incorporar correções do Mac seletivamente.

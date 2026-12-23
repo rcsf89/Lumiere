@@ -1,6 +1,6 @@
 # Alterações — Lumière
 
-## 23/12/2026 — Fase A, desenvolvimento estático
+## 23/12/2026 — Fase A, alterações estáticas integradas
 
 Base Windows `8bd9566` e referência Mac `b5c5190` preservadas. A aplicação está em desenvolvimento; **não foi compilada nem executada**.
 
@@ -13,3 +13,7 @@ Base Windows `8bd9566` e referência Mac `b5c5190` preservadas. A aplicação es
 - Documentação: relatório, plano, guia de modelos locais, critérios de distribuição e lista de testes por fazer. GitHub Actions desativado; histórico original mantido.
 
 Verificação realizada: leitura de código, comparação de commits, revisão de contratos de integração e `git diff --check`. Nenhuma destas verificações substitui uma compilação ou ensaio real. O código não está certificado como seguro.
+
+Revisão final desta fase: `git diff --check` sem erros, licença, aviso de atribuição e workflows mantidos. Foram adicionadas 59 declarações de testes Swift e 11 verificações do empacotamento escritas, sem execução. As correções de âmbito recusam a combinação monitor explícito com envio ao modelo enquanto o texto UIA não pode ser igualmente limitado. A porta de loopback guardada é preservada ao reabrir as definições.
+
+**Próximo gate:** apenas após aprovação específica de Rui, preparar uma máquina Windows isolada e sem contas/dados pessoais, rever as ferramentas de compilação e executar os ensaios documentados. A leitura de código não garante comportamento nem segurança em execução.
