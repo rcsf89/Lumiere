@@ -195,6 +195,7 @@ struct UiEngine {
     HWND trainingHwnd = nullptr, trainingLabel = nullptr, trainingText = nullptr, trainingClose = nullptr;
     HFONT trainingFont = nullptr;
     bool trainingRequested = false;
+    ULONGLONG trainingRequestSerial = 0; // Never reused while this engine lives.
     ULONGLONG trainingDeadline = 0;
 
     // Streaming answer panel (same layered surface and placement as the pill).
@@ -1871,7 +1872,7 @@ void hidePill(UiEngine* e);
 void closeConfirmationReview(UiEngine* e);
 void closeTrainingPreview(UiEngine* e);
 void requestTrainingPreview(UiEngine* e);
-void showTrainingPreview(UiEngine* e, const std::string& text);
+void showTrainingPreview(UiEngine* e, const std::string& requestId, const std::string& text, bool isPreview);
 void updateConfirmationReview(UiEngine* e);
 bool showConfirmationReview(UiEngine* e);
 
@@ -3785,6 +3786,7 @@ void showTrayMenu(UiEngine* e) {
     AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Configura\u00e7\u00e3o inicial\u2026");
     const bool realBusy = e->pillState != 0 || e->queuedConfirmations.load() || e->trainingRequested;
     AppendMenuW(menu,realBusy ? MF_STRING | MF_GRAYED : MF_STRING,ID_TRAY_TRAINING,
+        e->trainingRequested ? L"A preparar a demonstra\u00e7\u00e3o\u2026" :
         realBusy ? L"Treino indispon\u00edvel durante um pedido" : L"&Treino - demonstra\u00e7\u00e3o sem efeitos\u2026");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar o assistente");
@@ -4153,13 +4155,16 @@ void requestTrainingPreview(UiEngine* e) {
         SetFocus(e->trainingText);
         return;
     }
+    if (e->trainingRequestSerial == ~static_cast<ULONGLONG>(0)) { trainingNotice(e,false); return; }
+    ++e->trainingRequestSerial;
     e->trainingRequested = true;
     e->trainingDeadline = GetTickCount64() + 10000;
     if (!SetTimer(e->hostHwnd,IDT_TRAINING_WAIT,10000,nullptr)) {
         closeTrainingPreview(e); trainingNotice(e,false); return;
     }
-    // Only the explicit preview request. No text, action commands or approval IDs cross this boundary.
-    fireAction(e,13,"");
+    // Only the explicit preview nonce, never real confirmation IDs, text or commands.
+    const std::string requestId=std::to_string(e->trainingRequestSerial);
+    fireAction(e,13,requestId.c_str());
 }
 
 void relayoutTrainingPreview(UiEngine* e, bool fontChanged) {
@@ -4211,13 +4216,14 @@ LRESULT CALLBACK trainingPreviewProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
 
-void showTrainingPreview(UiEngine* e, const std::string& text) {
-    if (!e || !e->trainingRequested) return;
+void showTrainingPreview(UiEngine* e, const std::string& requestId, const std::string& text, bool isPreview) {
+    if (!e || !e->trainingRequested || requestId!=std::to_string(e->trainingRequestSerial)) return;
     if (!e->trainingDeadline || GetTickCount64() >= e->trainingDeadline) {
         closeTrainingPreview(e); trainingNotice(e,false); return;
     }
-    // Consume this one explicitly requested delivery. A new task or queued confirmation wins.
-    if (!trainingCanOpen(e)) { closeTrainingPreview(e); trainingNotice(e,true); return; }
+    // Consume this one explicitly requested delivery. A refused or busy request
+    // must not steal focus while a real target/scope is being established.
+    if (!isPreview || !trainingCanOpen(e)) { closeTrainingPreview(e); trainingNotice(e,true); return; }
     closeTrainingPreview(e);
     if (text.empty() || text.size() > 32768) return;
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -4991,10 +4997,12 @@ int versailles_win_ui_is_own_point(void* handle, double x, double y) {
             y >= e->pillScreenRect.top && y < e->pillScreenRect.bottom) ? 1 : 0;
 }
 
-void versailles_win_ui_show_training(void* handle, const char* text_utf8) {
+void versailles_win_ui_show_training(void* handle, const char* request_id_utf8, const char* text_utf8, int is_preview) {
     auto* e = static_cast<UiEngine*>(handle);
-    if (!e || !text_utf8) return;
-    postCommand(e,[e,text=std::string(text_utf8)] { showTrainingPreview(e,text); });
+    if (!e || !request_id_utf8 || !*request_id_utf8 || !text_utf8 || (is_preview!=0 && is_preview!=1)) return;
+    const std::string id(request_id_utf8), text(text_utf8);
+    if (id.size()>20 || text.size()>32768) return;
+    postCommand(e,[e,id,text,is_preview] { showTrainingPreview(e,id,text,is_preview!=0); });
 }
 
 void versailles_win_ui_show_invocation(void* handle, int focus_voice) {
