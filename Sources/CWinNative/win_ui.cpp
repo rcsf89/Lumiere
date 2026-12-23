@@ -180,6 +180,16 @@ struct UiEngine {
     ULONGLONG readUntil = 0; // Protect a new card from stale WM_TIMER messages.
     bool pillHolding = false; // a failure or a notice still being read
 
+    // Optional native review of the SAME pending confirmation (keyboard/Narrator).
+    HWND reviewHwnd = nullptr, reviewLabel = nullptr, reviewText = nullptr;
+    HWND reviewReject = nullptr, reviewStop = nullptr, reviewApprove = nullptr;
+    HFONT reviewFont = nullptr;
+    std::string reviewId, reviewPressId;
+    std::wstring reviewContent;
+    std::atomic<bool> reviewShown{false};
+    std::mutex reviewRectMutex;
+    RECT reviewScreenRect{};
+
     // Streaming answer panel (same layered surface and placement as the pill).
     HWND answerHwnd = nullptr;
     std::string answerText;
@@ -1726,6 +1736,9 @@ void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast) {
 }
 
 void hidePill(UiEngine* e);
+void closeConfirmationReview(UiEngine* e);
+void updateConfirmationReview(UiEngine* e);
+bool showConfirmationReview(UiEngine* e);
 
 // A stale bitmap must never resolve a different request. Fail closed if its
 // controls cannot be presented, including when a display has been disconnected.
@@ -1921,6 +1934,18 @@ bool renderPill(UiEngine* e) {
         Pen divPen(colorFromRgb(highContrast ? hcText : coss::kSeparator), 1.0f);
         g.DrawLine(&divPen, card.X + px(12), divY, card.X + card.Width - px(12), divY);
 
+        // The native tray/hotkey can open the same question as real Windows controls.
+        if (e->enableShell) {
+            const bool standardShortcut = e->registeredHotkeyVk == VK_SPACE &&
+                e->registeredHotkeyMods == (MOD_CONTROL | MOD_ALT);
+            StringFormat cue; cue.SetLineAlignment(StringAlignmentCenter);
+            cue.SetTrimming(StringTrimmingEllipsisCharacter);
+            const REAL cueX = card.X + px(18);
+            const RectF cueRect(cueX, card.Y+layout.denyButton.top,
+                max(px(12),card.X+layout.denyButton.left-cueX-px(12)),px(32));
+            g.DrawString(standardShortcut ? L"Ctrl+Alt+Espa\u00e7o: teclado" : L"Teclado: menu da bandeja",
+                         -1,&smallFont,cueRect,&cue,&mutedBrush);
+        }
         // Buttons: Recusar (destructive outline), Aprovar (primary).
         auto drawActionButton = [&](const RECT& rcCard, const wchar_t* label, bool primary, int hoverId) {
             RectF br(static_cast<REAL>(rcCard.left) + cardX, static_cast<REAL>(rcCard.top) + cardY,
@@ -2056,6 +2081,7 @@ void clearMarks(UiEngine* e) {
 }
 
 void hidePill(UiEngine* e) {
+    closeConfirmationReview(e);
     clearMarks(e);
     if (e->pillHwnd) {
         KillTimer(e->pillHwnd, IDT_PILL_ANIM);
@@ -3482,6 +3508,7 @@ constexpr UINT ID_TRAY_ONBOARDING = 1004;
 constexpr UINT ID_TRAY_PARAR = 1005;
 constexpr UINT ID_TRAY_SAIR = 1006;
 constexpr UINT ID_TRAY_RECUSAR = 1007;
+constexpr UINT ID_TRAY_REVIEW = 1008;
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
@@ -3497,6 +3524,9 @@ void addTrayIcon(UiEngine* e) {
     wcscpy_s(nid.szTip, e->registeredHotkeyVk ? L"Lumi\u00e8re" : L"Lumi\u00e8re: atalho indispon\u00edvel. Abre aqui.");
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         e->trayAdded = true;
+        // Version 4 also reports keyboard selection and the context-menu gesture.
+        nid.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &nid);
     }
 }
 
@@ -3513,8 +3543,10 @@ void removeTrayIcon(UiEngine* e) {
 void showTrayMenu(UiEngine* e) {
     HMENU menu = CreatePopupMenu();
     const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
-    if (!pending.empty())
+    if (!pending.empty()) {
+        AppendMenuW(menu, MF_STRING, ID_TRAY_REVIEW, L"&Ler e decidir com o teclado\u2026");
         AppendMenuW(menu, MF_STRING, ID_TRAY_RECUSAR, L"&Recusar a a\u00e7\u00e3o pendente");
+    }
     if (e->registeredHotkeyVk == 0)
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Atalho global indispon\u00edvel");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir o Lumi\u00e8re");
@@ -3533,6 +3565,9 @@ void showTrayMenu(UiEngine* e) {
     DestroyMenu(menu);
 
     switch (cmd) {
+    case ID_TRAY_REVIEW:
+        if (!pending.empty() && e->pillState == 4 && e->confirmId == pending) showConfirmationReview(e);
+        break;
     case ID_TRAY_RECUSAR:
         // The native menu has its own message loop. Never resolve a newer request.
         if (!pending.empty() && e->pillVisible.load() && e->pillState == 4 && e->confirmId == pending) {
@@ -3554,20 +3589,292 @@ void showTrayMenu(UiEngine* e) {
 // Window procedures
 // ---------------------------------------------------------------------------
 
-// Only approve from an identifiable pointer message classified by Windows as
-// hardware. IMO_HARDWARE can also include trusted UIAccess software; this is
+// Only approve from an identifiable pointer or keyboard message classified by
+// Windows as hardware. IMO_HARDWARE can also include trusted UIAccess software; this is
 // defence in depth against our SendInput path, not proof of a human identity.
 // Unknown, system and ordinary injected messages cannot approve. Do not gate
 // refusal or Stop behind the source check.
-bool approvalPointerSourceAllowed() {
+bool approvalMessageSourceAllowed(bool pointer) {
     INPUT_MESSAGE_SOURCE source{};
     if (!GetCurrentInputMessageSource(&source) || source.originId != IMO_HARDWARE) return false;
     // Match the WindowsInputDriver default marker even if the source is
     // misclassified (the driver uses UInt(truncatingIfNeeded: ...) on 32 bit).
     constexpr ULONG_PTR agentInputMarker = static_cast<ULONG_PTR>(0x5645525341494C4CULL);
     if (static_cast<ULONG_PTR>(GetMessageExtraInfo()) == agentInputMarker) return false;
+    if (!pointer) return source.deviceType == IMDT_KEYBOARD;
     return source.deviceType == IMDT_MOUSE || source.deviceType == IMDT_TOUCH ||
            source.deviceType == IMDT_PEN || source.deviceType == IMDT_TOUCHPAD;
+}
+
+constexpr int ID_REVIEW_READ = 6001, ID_REVIEW_REJECT = 6002, ID_REVIEW_STOP = 6003, ID_REVIEW_APPROVE = 6004;
+
+bool reviewMatches(UiEngine* e) {
+    return e && e->reviewHwnd && e->pillVisible.load() && e->pillState == 4 &&
+           !e->reviewId.empty() && e->confirmId == e->reviewId;
+}
+
+void publishReviewRect(UiEngine* e) {
+    RECT rect{};
+    const bool shown = e && e->reviewHwnd && IsWindowVisible(e->reviewHwnd) && GetWindowRect(e->reviewHwnd, &rect);
+    if (!e) return;
+    std::lock_guard<std::mutex> lock(e->reviewRectMutex);
+    e->reviewScreenRect = shown ? rect : RECT{};
+    e->reviewShown.store(shown);
+}
+
+void closeConfirmationReview(UiEngine* e) {
+    if (!e) return;
+    e->reviewShown.store(false);
+    { std::lock_guard<std::mutex> lock(e->reviewRectMutex); e->reviewScreenRect = {}; }
+    HWND hwnd = e->reviewHwnd;
+    HFONT font = e->reviewFont;
+    e->reviewHwnd = e->reviewLabel = e->reviewText = nullptr;
+    e->reviewReject = e->reviewStop = e->reviewApprove = nullptr;
+    e->reviewFont = nullptr;
+    e->reviewId.clear(); e->reviewPressId.clear(); e->reviewContent.clear();
+    if (hwnd) DestroyWindow(hwnd);
+    // Children have released the font before its last reference is discarded.
+    if (font) DeleteObject(font);
+}
+
+void updateConfirmationReview(UiEngine* e) {
+    if (!reviewMatches(e) || !e->reviewText) return;
+    const std::string& risk = e->confirmRisk;
+    const wchar_t* riskText = risk == "blocked" ? L"Bloqueado" : risk == "high" ? L"Alto" :
+        risk == "medium" ? L"M\u00e9dio" : risk == "low" ? L"Baixo" :
+        risk == "none" ? L"Nenhum" : L"N\u00e3o indicado";
+    std::wstring content = L"Pedido de confirma\u00e7\u00e3o\r\n\r\n" + wideFromUtf8(e->confirmSummary) +
+        L"\r\n\r\nRisco: " + riskText;
+    const auto hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
+    if (!hint.empty()) content += L"\r\n\r\n" + hint;
+    content += L"\r\n\r\nO pedido tem um prazo. Usa Tab para escolher um controlo. "
+               L"Recusar ou Esc cancela este pedido. Parar interrompe o assistente. "
+               L"Para aprovar, coloca o foco em Aprovar e usa Enter ou Espa\u00e7o, ou clica diretamente.";
+    // Normalise line endings for the standard multiline EDIT control.
+    std::wstring normalized;
+    normalized.reserve(content.size());
+    for (size_t i=0;i<content.size();++i) {
+        if (content[i] == L'\r' || content[i] == L'\n') {
+            if (content[i] == L'\r' && i+1<content.size() && content[i+1] == L'\n') ++i;
+            normalized += L"\r\n";
+        } else normalized += content[i];
+    }
+    if (normalized == e->reviewContent) return;
+    e->reviewPressId.clear(); // The user must see the current wording before a new gesture.
+    // A blank or truncated private review must not be a second approval route.
+    if (normalized.size() > 100000 || !SetWindowTextW(e->reviewText, normalized.c_str())) {
+        closeConfirmationReview(e); return;
+    }
+    std::wstring displayed(normalized.size()+1,L'\0');
+    const int copied = GetWindowTextW(e->reviewText,displayed.data(),static_cast<int>(displayed.size()));
+    if (copied < 0 || static_cast<size_t>(copied) != normalized.size() ||
+        displayed.compare(0,static_cast<size_t>(copied),normalized) != 0) {
+        closeConfirmationReview(e); return;
+    }
+    // Do not reset the screen reader's reading position on every countdown tick.
+    e->reviewContent = std::move(normalized);
+    SendMessageW(e->reviewText, EM_SETSEL, 0, 0);
+    SendMessageW(e->reviewText, EM_SCROLLCARET, 0, 0);
+    NotifyWinEvent(EVENT_OBJECT_VALUECHANGE,e->reviewText,OBJID_CLIENT,CHILDID_SELF);
+}
+
+void relayoutConfirmationReview(UiEngine* e, bool fontChanged) {
+    HWND hwnd = e->reviewHwnd;
+    if (!hwnd) return;
+    e->reviewPressId.clear(); // A press on a different geometry cannot approve the resized view.
+    RECT rc{}; GetClientRect(hwnd,&rc);
+    const int pad = S(hwnd,16), gap = S(hwnd,8), bh = S(hwnd,34), labelH = S(hwnd,26);
+    const int w = max(1,rc.right-rc.left), h = max(1,rc.bottom-rc.top);
+    const int buttonY = max(pad+labelH+gap,h-pad-bh), buttonW = max(1,(w-2*pad-2*gap)/3);
+    if (fontChanged) {
+        HFONT next = makeFont(hwnd,15,FW_NORMAL);
+        if (next) {
+            for (HWND child : {e->reviewLabel,e->reviewText,e->reviewReject,e->reviewStop,e->reviewApprove})
+                if (child) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(next),TRUE);
+            if (e->reviewFont) DeleteObject(e->reviewFont);
+            e->reviewFont = next;
+        }
+    }
+    if (e->reviewLabel) MoveWindow(e->reviewLabel,pad,pad,max(1,w-2*pad),labelH,TRUE);
+    const bool textPlaced = e->reviewText && MoveWindow(e->reviewText,pad,pad+labelH,max(1,w-2*pad),
+        max(1,buttonY-pad-labelH-gap),TRUE);
+    if (e->reviewReject) MoveWindow(e->reviewReject,pad,buttonY,buttonW,bh,TRUE);
+    if (e->reviewStop) MoveWindow(e->reviewStop,pad+buttonW+gap,buttonY,buttonW,bh,TRUE);
+    if (e->reviewApprove) {
+        const bool buttonPlaced = MoveWindow(e->reviewApprove,pad+2*(buttonW+gap),buttonY,buttonW,bh,TRUE);
+        // Preserve the ability to decline on a very small display, never approve blind.
+        EnableWindow(e->reviewApprove, textPlaced && buttonPlaced && e->confirmRisk != "blocked" &&
+            buttonY-pad-labelH-gap >= S(hwnd,48) && buttonW >= S(hwnd,72));
+    }
+    publishReviewRect(e);
+}
+
+bool reviewContentIntact(UiEngine* e) {
+    if (!reviewMatches(e) || !e->reviewText || !IsWindowVisible(e->reviewText) ||
+        e->reviewContent.empty() || e->reviewContent.size() > 100000 || e->confirmRisk == "blocked") return false;
+    std::wstring displayed(e->reviewContent.size()+2,L'\0');
+    const int count = GetWindowTextW(e->reviewText,displayed.data(),static_cast<int>(displayed.size()));
+    return count >= 0 && static_cast<size_t>(count) == e->reviewContent.size() &&
+        displayed.compare(0,static_cast<size_t>(count),e->reviewContent) == 0;
+}
+
+// The native button exposes its name, role and focus through standard MSAA/UIA.
+// A programmatic invoke/BM_CLICK or a parent WM_COMMAND is NEVER approval.
+// Only the checked physical key or pointer gesture directly on this button is.
+LRESULT CALLBACK reviewApproveProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR subclass,DWORD_PTR ref) {
+    UiEngine* e = reinterpret_cast<UiEngine*>(ref);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd,reviewApproveProc,subclass);
+        return DefSubclassProc(hwnd,msg,wp,lp);
+    }
+    if (!reviewMatches(e) || hwnd != e->reviewApprove) return DefSubclassProc(hwnd,msg,wp,lp);
+    if (!IsWindowEnabled(hwnd) || !IsWindowVisible(e->reviewHwnd) || e->reviewContent.empty()) {
+        if (msg == BM_CLICK || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+            msg == WM_LBUTTONDBLCLK || msg == WM_KEYDOWN || msg == WM_KEYUP) return 0;
+    }
+    switch (msg) {
+    case BM_CLICK: return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_RETURN || wp == VK_SPACE) {
+            if (!(static_cast<ULONG_PTR>(lp) & (1ULL<<30)) && GetFocus() == hwnd &&
+                GetForegroundWindow() == e->reviewHwnd && approvalMessageSourceAllowed(false) &&
+                !(GetKeyState(VK_CONTROL)&0x8000) && !(GetKeyState(VK_MENU)&0x8000) && reviewContentIntact(e)) {
+                finishPillDecision(e,2);
+            }
+            return 0;
+        }
+        break;
+    case WM_KEYUP:
+    case WM_CHAR:
+        if (wp == VK_RETURN || wp == VK_SPACE) return 0;
+        break;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        e->reviewPressId.clear();
+        if (!approvalMessageSourceAllowed(true)) return 0;
+        e->reviewPressId = e->reviewId;
+        break;
+    case WM_LBUTTONUP: {
+        RECT client{}; GetClientRect(hwnd,&client);
+        POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        const bool same = e->reviewPressId == e->reviewId;
+        e->reviewPressId.clear();
+        if (same && GetForegroundWindow() == e->reviewHwnd && PtInRect(&client,pt) &&
+            GetCapture() == hwnd && approvalMessageSourceAllowed(true) && reviewContentIntact(e)) {
+            finishPillDecision(e,2);
+            return 0;
+        }
+        break;
+    }
+    case WM_CANCELMODE:
+    case WM_CAPTURECHANGED:
+    case WM_KILLFOCUS:
+        e->reviewPressId.clear(); break;
+    }
+    return DefSubclassProc(hwnd,msg,wp,lp);
+}
+
+LRESULT CALLBACK confirmationReviewProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    UiEngine* e = g_engine;
+    if (!e || hwnd != e->reviewHwnd) return DefWindowProcW(hwnd,msg,wp,lp);
+    switch (msg) {
+    case WM_COMMAND:
+        if (!reviewMatches(e)) return 0;
+        // The only approving route is the validated button subclass above.
+        if (LOWORD(wp) == ID_REVIEW_APPROVE) return 0;
+        if (LOWORD(wp) == IDCANCEL || (LOWORD(wp) == ID_REVIEW_REJECT && reinterpret_cast<HWND>(lp) == e->reviewReject))
+            finishPillDecision(e,3);
+        else if (LOWORD(wp) == ID_REVIEW_STOP && reinterpret_cast<HWND>(lp) == e->reviewStop) {
+            finishPillDecision(e,3);
+            fireAction(e,1,"");
+        }
+        return 0;
+    case WM_CLOSE:
+        if (reviewMatches(e)) finishPillDecision(e,3);
+        else closeConfirmationReview(e);
+        return 0;
+    case WM_MOVE:
+    case WM_SHOWWINDOW:
+        publishReviewRect(e); break;
+    case WM_SIZE:
+        relayoutConfirmationReview(e,false); return 0;
+    case WM_GETMINMAXINFO: {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lp);
+        const RECT work = monitorWorkArea(activeMonitor(hwnd));
+        if (info) {
+            info->ptMinTrackSize.x = min(S(hwnd,440),work.right-work.left);
+            info->ptMinTrackSize.y = min(S(hwnd,300),work.bottom-work.top);
+        }
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        const RECT* suggested = reinterpret_cast<const RECT*>(lp);
+        if (suggested) SetWindowPos(hwnd,nullptr,suggested->left,suggested->top,
+            suggested->right-suggested->left,suggested->bottom-suggested->top,SWP_NOACTIVATE | SWP_NOZORDER);
+        relayoutConfirmationReview(e,true); return 0;
+    }
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+
+bool showConfirmationReview(UiEngine* e) {
+    if (!e || e->stopRequested.load() || !e->pillVisible.load() || e->pillState != 4 ||
+        e->confirmId.empty() || !e->confirmDeadline || GetTickCount64() >= e->confirmDeadline) return false;
+    if (reviewMatches(e)) {
+        updateConfirmationReview(e);
+        if (!reviewMatches(e)) return false;
+        ShowWindow(e->reviewHwnd,SW_RESTORE);
+        SetForegroundWindow(e->reviewHwnd);
+        SetFocus(e->reviewText);
+        return true;
+    }
+    closeConfirmationReview(e);
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.hInstance = inst;
+    wc.lpfnWndProc = confirmationReviewProc; wc.lpszClassName = L"LumiereConfirmationReview";
+    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW); wc.hCursor = LoadCursorW(nullptr,reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    RegisterClassExW(&wc);
+    const RECT work = monitorWorkArea(e->confirmMonitor);
+    e->reviewHwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
+        wc.lpszClassName,L"Lumi\u00e8re | Confirma\u00e7\u00e3o necess\u00e1ria",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+        work.left+16,work.top+16,440,340,nullptr,nullptr,inst,nullptr);
+    HWND hwnd = e->reviewHwnd;
+    if (!hwnd) return false;
+    // Do not mirror private text in a window that cannot be excluded from capture.
+    if (!SetWindowDisplayAffinity(hwnd,WDA_EXCLUDEFROMCAPTURE)) { closeConfirmationReview(e); return false; }
+    e->reviewId = e->confirmId;
+    if (e->trayIconHandle) {
+        SendMessageW(hwnd,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(e->trayIconHandle));
+        SendMessageW(hwnd,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(e->trayIconHandle));
+    }
+    auto child = [&](const wchar_t* cls,const wchar_t* name,DWORD style,DWORD ex,int id) {
+        return CreateWindowExW(ex,cls,name,WS_CHILD | WS_VISIBLE | style,0,0,1,1,
+            hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),inst,nullptr);
+    };
+    e->reviewLabel = child(L"STATIC",L"Pedido, risco e instru\u00e7\u00f5es",SS_LEFT,0,-1);
+    e->reviewText = child(L"EDIT",L"",WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+        WS_EX_CLIENTEDGE,ID_REVIEW_READ);
+    e->reviewReject = child(L"BUTTON",L"&Recusar",WS_TABSTOP | BS_PUSHBUTTON,0,ID_REVIEW_REJECT);
+    e->reviewStop = child(L"BUTTON",L"&Parar",WS_TABSTOP | BS_PUSHBUTTON,0,ID_REVIEW_STOP);
+    e->reviewApprove = child(L"BUTTON",L"Aprovar",WS_TABSTOP | BS_PUSHBUTTON,0,ID_REVIEW_APPROVE);
+    if (!e->reviewLabel || !e->reviewText || !e->reviewReject || !e->reviewStop || !e->reviewApprove ||
+        !SetWindowSubclass(e->reviewApprove,reviewApproveProc,4,reinterpret_cast<DWORD_PTR>(e))) {
+        closeConfirmationReview(e); return false;
+    }
+    SendMessageW(e->reviewText,EM_SETLIMITTEXT,100000,0);
+    // Size and position in the actual monitor DPI before revealing the private text.
+    const int w = min(S(hwnd,560),work.right-work.left), h = min(S(hwnd,390),work.bottom-work.top);
+    SetWindowPos(hwnd,HWND_TOPMOST,work.left+(work.right-work.left-w)/2,work.top+(work.bottom-work.top-h)/2,
+        w,h,SWP_NOACTIVATE);
+    relayoutConfirmationReview(e,true);
+    updateConfirmationReview(e);
+    if (!reviewMatches(e) || e->reviewHwnd != hwnd) return false;
+    ShowWindow(hwnd,SW_SHOW);
+    SetForegroundWindow(hwnd);
+    SetFocus(e->reviewText); // Never make Approve the default/focused action upon opening.
+    publishReviewRect(e);
+    return true;
 }
 
 LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -3623,7 +3930,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         // Remove the current controls before routing a decision; queued double
         // clicks cannot repeat that decision. The absolute deadline is rechecked.
-        if (action == 2 && !approvalPointerSourceAllowed()) return 0;
+        if (action == 2 && !approvalMessageSourceAllowed(true)) return 0;
         if (action == 2 || action == 3) finishPillDecision(e, action);
         else if (action == 1) fireAction(e, 1, "");
         else if (e->pillHolding) hidePill(e);
@@ -3798,14 +4105,21 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_APP_TRAY:
         if (e) {
             switch (LOWORD(lParam)) {
-            case WM_LBUTTONUP: showInvocationBar(e, 0); break;
+            case NIN_SELECT:
+            case NIN_KEYSELECT:
+            case WM_LBUTTONUP:
+                if (e->pillState == 4) showConfirmationReview(e);
+                else showInvocationBar(e, 0);
+                break;
+            case WM_CONTEXTMENU:
             case WM_RBUTTONUP: showTrayMenu(e); break;
             }
         }
         return 0;
     case WM_HOTKEY:
         if (e && wParam == HOTKEY_ID) {
-            fireAction(e, 4, "");
+            if (e->pillState == 4) showConfirmationReview(e);
+            else fireAction(e, 4, "");
         }
         return 0;
     case WM_DESTROY:
@@ -3952,6 +4266,17 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     MSG msg{};
     while (!e->stopRequested.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (e->reviewHwnd && (msg.hwnd == e->reviewHwnd || IsChild(e->reviewHwnd,msg.hwnd))) {
+            // Dispatch the approving key to its subclass BEFORE IsDialogMessage
+            // turns Enter/Space into a synthetic BM_CLICK/WM_COMMAND; no default approval.
+            if (msg.hwnd == e->reviewApprove && (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) &&
+                (msg.wParam == VK_RETURN || msg.wParam == VK_SPACE)) { DispatchMessageW(&msg); continue; }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                if (reviewMatches(e)) finishPillDecision(e,3);
+                continue;
+            }
+            if (IsDialogMessageW(e->reviewHwnd,&msg)) continue;
+        }
         if (e->settingsHwnd && (msg.hwnd == e->settingsHwnd || IsChild(e->settingsHwnd, msg.hwnd))
             && IsDialogMessageW(e->settingsHwnd, &msg)) continue;
         TranslateMessage(&msg);
@@ -3969,6 +4294,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
     }
     removeTrayIcon(e);
+    closeConfirmationReview(e);
     closeSelectPopup(e);
     if (e->invocationEdit) {
         RemoveWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1);
@@ -4078,7 +4404,7 @@ void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8)
     postCommand(e, [e, hint = std::string(hint_utf8 ? hint_utf8 : "")] {
         if (e->pillState != 4 || !e->pillVisible.load()) return;
         e->confirmHint = hint;
-        renderPill(e);
+        if (renderPill(e)) updateConfirmationReview(e);
     });
 }
 
@@ -4088,7 +4414,7 @@ void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invi
     postCommand(e, [e, invitation = std::string(invitation_utf8 ? invitation_utf8 : "")] {
         if (e->pillState != 4 || !e->pillVisible.load()) return;
         e->confirmInvitation = invitation;
-        renderPill(e);
+        if (renderPill(e)) updateConfirmationReview(e);
     });
 }
 
@@ -4176,6 +4502,7 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         } pending{e->queuedConfirmations};
         // The API is keyed: a new non-empty ID is required for every real prompt.
         if (id.empty()) return;
+        closeConfirmationReview(e);
         e->readUntil = 0;
         e->pillAnimPhase = 0;
         e->confirmMonitor = activeMonitor();
@@ -4243,6 +4570,11 @@ int versailles_win_ui_let_input_through(int pointer, int expect_host) {
 int versailles_win_ui_is_own_point(void* handle, double x, double y) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return 0;
+    if (e->reviewShown.load()) {
+        std::lock_guard<std::mutex> lock(e->reviewRectMutex);
+        if (x >= e->reviewScreenRect.left && x < e->reviewScreenRect.right &&
+            y >= e->reviewScreenRect.top && y < e->reviewScreenRect.bottom) return 1;
+    }
     if (e->answerShown.load()) {
         std::lock_guard<std::mutex> lock(e->answerRectMutex);
         if (x >= e->answerScreenRect.left && x < e->answerScreenRect.right &&

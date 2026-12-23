@@ -27,8 +27,31 @@ Implementação revista apenas no código. Numa sessão Windows que o Rui autori
 
 ## Aprovação pelo cartão (defesa em profundidade)
 
-O botão «Aprovar» só aceita uma mensagem de ponteiro que o Windows classifique como `IMO_HARDWARE`, com um dispositivo de apontar identificado e sem a marca de entrada do próprio Lumière. Se a origem não for identificável, a aprovação não ocorre e o cartão permanece disponível até ao prazo. «Recusar», «Parar» e a opção de recusa do menu nativo continuam disponíveis; a navegação por teclado físico nesse menu deve ser verificada. Não existe ainda um percurso independente de aprovação pelo teclado no cartão.
+O botão «Aprovar» só aceita uma mensagem de ponteiro que o Windows classifique como `IMO_HARDWARE`, com um dispositivo de apontar identificado e sem a marca de entrada do próprio Lumière. Se a origem não for identificável, a aprovação não ocorre e o cartão permanece disponível até ao prazo. «Recusar», «Parar» e a opção de recusa do menu nativo continuam disponíveis. O cartão oferece também a abertura de uma vista nativa e opcional para leitura e decisão pelo teclado (descrita abaixo). A sua interação com tecnologia assistiva ainda não foi ensaiada no Windows.
 
 Esta verificação é deliberadamente limitada: aplicações autorizadas com UIAccess podem também ser classificadas como `IMO_HARDWARE`; não constitui uma garantia universal de origem humana. Mantém-se a validação do identificador e do prazo no motor. O suporte de dispositivos assistivos, toque, caneta, touchpad e acesso remoto deve ser verificado num Windows isolado autorizado; quando a origem for ambígua, é preferível recusar a decisão ou deixar o prazo expirar a contornar a verificação. Não se anuncia compatibilidade integral com o Narrador.
 
 Referência oficial: [GetCurrentInputMessageSource](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcurrentinputmessagesource) e [INPUT_MESSAGE_ORIGIN_ID](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ne-winuser-input_message_origin_id). Validação exclusivamente estática até autorização para executar a aplicação em ambiente de teste: clique real, clique via SendInput com e sem marca, mensagem direta sem origem de dispositivo, expiração e recusa após tentativa injetada. Nenhum destes ensaios foi executado.
+
+## Vista nativa acessível (opcional)
+
+Durante uma confirmação pendente, o atalho global já configurado (predefinido: **Ctrl+Alt+Espaço**) e a opção «Ler e decidir com o teclado» da bandeja abrem uma segunda apresentação do **mesmo** pedido, sem mudar o identificador, iniciar uma sessão ou prolongar o prazo. O cartão original continua translúcido e com a estrela 07; a vista opcional usa controlos normais do Windows e as cores do sistema, por legibilidade. Se não se conseguir excluir essa janela da captura, ela não é aberta.
+
+- O foco inicial fica no texto só de leitura, com o pedido e o risco completos; Tab percorre o texto, «Recusar», «Parar» e «Aprovar». Não há aprovação predefinida. A janela não repete o texto ao Narrador a cada mudança do contador.
+- Enter/Espaço, com foco em «Aprovar», exigem uma mensagem de teclado com origem admitida pelo Windows e sem a marca de entrada do agente. No botão de aprovação, também se valida o gesto de premir e soltar o ponteiro no mesmo pedido. O prazo é revisto antes de despachar a decisão.
+- Um `BM_CLICK`, `WM_COMMAND` de aprovação ou uma invocação programática por UIA não substituem o gesto de entrada. A recusa e a paragem não têm essa restrição de origem, para permanecerem disponíveis. Esc e fechar a janela recusam o pedido, e a janela fecha quando o pedido é resolvido, expira ou é substituído. Num espaço visual insuficiente a aprovação da vista nativa fica desativada.
+- A classificação `IMO_HARDWARE` não prova origem humana (pode incluir software UIAccess autorizado); não se promete compatibilidade universal com leitores de ecrã, ditado, acesso remoto ou todos os dispositivos de assistência. Não se habilita um modo de treino na interface: o modo de treino desta etapa existe apenas como percurso CLI separado, sem execução real.
+
+### Verificações futuras, não executadas
+
+| Ensaio numa VM Windows autorizada | Resultado esperado |
+| --- | --- |
+| Atalho/seleção da bandeja por teclado, com Narrador ativo; Tab e Shift+Tab | Texto integral legível, nomes dos botões e foco anunciados, sem aprovar automaticamente. Foco inicial no texto. |
+| Enter com foco no texto ou noutro controlo; foco no botão Aprovar e Enter/Espaço físicos | Só o gesto físico no botão pode aprovar, uma única vez e para o ID atual. |
+| SendInput normal/marcado, `BM_CLICK`, `WM_COMMAND`, mensagens de tecla diretas e InvokePattern | Não aprovam. Confirmar que Recusar/Parar continuam acessíveis. |
+| Abrir/fechar, Esc, recusa por Narrador, parar, alterar prazo, novo pedido/ID | Pedido existente termina apenas uma vez; nenhuma janela antiga ou comando atrasado aprova pedido diferente. |
+| Redimensionar/reorientar e mudar DPI/alto contraste/movimento reduzido, foco no texto | Texto e controlos continuam legíveis; aprovação fica desativada se a área de leitura for insuficiente. |
+| Captura indisponível/exclusão não suportada, janela criada mas não apresentada | Não publicar texto privado noutro HWND; cartão mantém a proteção e pode expirar/ser recusado. |
+| Alternar foco entre aplicação alvo e vista de revisão, tentar entrada do agente com um pedido na fila | Não executar a entrada externa enquanto o pedido está pendente. Testar também com leitor de ecrã e acesso remoto. |
+
+Nenhuma destas verificações foi corrida; são critérios de aceitação da implementação estática.
