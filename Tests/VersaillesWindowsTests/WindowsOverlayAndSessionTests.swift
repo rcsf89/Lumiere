@@ -79,6 +79,44 @@ struct WindowsOverlayConfirmationTests {
         #expect(await task.value == false)
     }
 
+    @Test("A request already cancelled or expired never registers")
+    func neverRegistersAfterCancellationOrExpiry() async {
+        let overlay = WindowsOverlay(headless: true)
+        let request = makeRequest()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await overlay.requestConfirmation(request)
+        }
+        #expect(await task.value == false)
+        #expect(await overlay.requestConfirmation(makeRequest(expiresIn: -1)) == false)
+        #expect(overlay.pendingConfirmationCount == 0)
+    }
+
+    @Test("Only the current question can be dismissed, and unrelated presentation cannot approve it")
+    func questionsDoNotReplaceEachOther() async {
+        let overlay = WindowsOverlay(headless: true)
+        let first = makeRequest(), next = makeRequest()
+        let a = Task { await overlay.requestConfirmation(first) }
+        await waitForPending(overlay)
+        #expect(await overlay.requestConfirmation(first) == false)
+        #expect(await overlay.requestConfirmation(next) == false)
+        overlay.resolveConfirmation(id: next.id.uuidString, approved: true)
+        await overlay.dismissConfirmation(id: next.id)
+        await overlay.showCompletedTurn()
+        await overlay.hide()
+        #expect(overlay.pendingConfirmationCount == 1)
+        overlay.resolveConfirmation(id: first.id.uuidString, approved: true)
+        #expect(await a.value == true)
+
+        let b = Task { await overlay.requestConfirmation(next) }
+        await waitForPending(overlay)
+        await overlay.dismissConfirmation(id: first.id)
+        #expect(overlay.pendingConfirmationCount == 1)
+        await overlay.dismissConfirmation(id: next.id)
+        #expect(await b.value == false)
+        #expect(overlay.pendingConfirmationCount == 0)
+    }
+
     @Test("inviteSpokenAnswer buffers before confirmation, yields to hint, and clears")
     func spokenAnswerInvitation() async {
         let overlay = WindowsOverlay(headless: true)

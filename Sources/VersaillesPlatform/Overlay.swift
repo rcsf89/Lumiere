@@ -12,6 +12,11 @@ public enum HighlightStyle: String, CaseIterable, Hashable, Codable, Sendable {
 public protocol Overlay: Sendable {
     /// Shows the agent state and optional detail text.
     func show(state: AgentState, detail: String?) async
+    /// The turn has terminated successfully after an action actually took effect. This is
+    /// presentation only, not a new engine state or evidence that a remote side effect occurred.
+    func showCompletedTurn() async
+    /// Dismiss only this confirmation after expiry; an old timer must never close a newer card.
+    func dismissConfirmation(id: UUID) async
     /// Highlights a rectangle in global screen coordinates.
     func highlight(_ rect: Rect, style: HighlightStyle) async
     /// Shows where the agent intends to move or click.
@@ -31,6 +36,8 @@ public protocol Overlay: Sendable {
 }
 
 extension Overlay {
+    public func showCompletedTurn() async { await show(state: .idle, detail: nil) }
+    public func dismissConfirmation(id: UUID) async { await hide() }
     public func showConfirmationHint(_ text: String) async {}
     public func inviteSpokenAnswer(_ text: String?, to question: UUID) async {}
 

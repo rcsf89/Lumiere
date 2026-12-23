@@ -568,6 +568,11 @@ actor LoopFakeOverlay: Overlay {
     private(set) var confirmationRequests: [ConfirmationRequest] = []
     private(set) var hints: [String] = []
     private(set) var hideCount = 0
+    private(set) var completionCount = 0
+    func showCompletedTurn() async {
+        completionCount += 1
+        states.append((.idle, nil))
+    }
     private(set) var answers: [(text: String, isComplete: Bool)] = []
 
     private var confirmationBehavior: ConfirmationBehavior

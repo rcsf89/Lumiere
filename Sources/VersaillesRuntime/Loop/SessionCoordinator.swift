@@ -263,6 +263,11 @@ public actor SessionCoordinator {
         let turnID: UUID
         let startedAt: ContinuousClock.Instant
         var speechEndedAt: ContinuousClock.Instant?
+        // An idle transition alone says nothing about whether the request succeeded.
+        var appliedAction = false
+        var hadUnconfirmedAction = false
+        var keepNoticeOrAnswer = false
+        var acknowledgeAppliedAction = false
         var sawFirstPartial = false
         var sawSpeculation = false
         var sawFirstPlannerLine = false
@@ -2263,7 +2268,7 @@ public actor SessionCoordinator {
                 case .finished:
                     guard canContinueGeneration(generation) else { return }
                     launchDetachedTeardownIfActive(generation: generation)
-                    await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done")
+                    await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done", acknowledgeEffect: true)
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
@@ -2706,7 +2711,7 @@ public actor SessionCoordinator {
         // or superseded turn must not launch teardown nor drop the next turn's state.
         guard canContinueGeneration(generation) else { return nil }
         launchDetachedTeardownIfActive(generation: generation)
-        await emitTiming(stage: .turnFinished, detail: "done")
+        await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
         return nil
     }
@@ -2814,7 +2819,7 @@ public actor SessionCoordinator {
             guard canContinueGeneration(generation) else { return }
         }
         launchDetachedTeardownIfActive(generation: generation)
-        await emitTiming(stage: .turnFinished, detail: "done")
+        await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
@@ -2872,7 +2877,7 @@ public actor SessionCoordinator {
                 guard await goesOn(after: pressed, generation: generation) else { return }
                 guard let after = pick?.after else {
                     launchDetachedTeardownIfActive(generation: generation)
-                    await emitTiming(stage: .turnFinished, detail: "done")
+                    await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
@@ -3374,7 +3379,7 @@ public actor SessionCoordinator {
                                turnSkip.isDone(on: currentObservation?.snapshot, at: timeSource.now()) {
                                 diagnose("planner round=\(iteration) the media went as far as asked; turn finished")
                                 launchDetachedTeardownIfActive(generation: generation)
-                                await emitTiming(stage: .turnFinished, detail: "done")
+                                await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                                 return
                             }
@@ -3540,7 +3545,7 @@ public actor SessionCoordinator {
                 case .finished:
                     guard canContinueGeneration(generation) else { return }
                     launchDetachedTeardownIfActive(generation: generation)
-                    await emitTiming(stage: .turnFinished, detail: "done")
+                    await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
@@ -3708,7 +3713,7 @@ public actor SessionCoordinator {
                     guard canContinueGeneration(generation) else { return }
                 }
                 let finished = untoldRefusal != nil ? "failed" : executedSteps == 0 && !foundDoneWhileSpeaking ? "nothing-done" : "done"
-                await emitTiming(stage: .turnFinished, detail: finished)
+                await emitTiming(stage: .turnFinished, detail: finished, acknowledgeEffect: finished == "done")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return
             }
@@ -3856,7 +3861,7 @@ public actor SessionCoordinator {
             return await endWithUntoldFailure(generation: generation)
         }
         launchDetachedTeardownIfActive(generation: generation)
-        await emitTiming(stage: .turnFinished, detail: "done")
+        await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
@@ -4450,6 +4455,17 @@ public actor SessionCoordinator {
 
         if executionResult.outcome == .cancelled {
             return .stopTurnInterrupted
+        }
+
+        switch step.action {
+        case .wait, .moveMouse: break // positioning or waiting is not evidence that the requested job finished
+        default:
+            if executionResult.outcome == .success && executionResult.effectApplied {
+                activeTurnClock?.appliedAction = true
+            } else {
+                // Even if a planner later says "done", an incomplete batch is not evidence of full success.
+                activeTurnClock?.hadUnconfirmedAction = true
+            }
         }
 
         // 5. Re-observe screen after action. Pieces of one direct write skip it: the focused field is the
@@ -5447,7 +5463,7 @@ public actor SessionCoordinator {
             // Dismissal is best-effort and deliberately not awaited: even an overlay that ignores
             // cancellation cannot keep the turn alive past its own confirmation deadline.
             Task.detached(priority: .userInitiated) {
-                await overlay.hide()
+                await overlay.dismissConfirmation(id: request.id)
             }
         }
 
@@ -6106,6 +6122,9 @@ public actor SessionCoordinator {
         guard state != newState else {
             return
         }
+        let completionTurnID = newState == .idle && (state == .acting || state == .thinking)
+            && pendingConfirmation == nil && activeTurnClock?.acknowledgeAppliedAction == true
+            ? activeTurnClock?.turnID : nil
         state = newState
         // The person's words of a finished turn are not the request of whatever runs next.
         if newState == .idle { currentRequestText = nil }
@@ -6120,6 +6139,10 @@ public actor SessionCoordinator {
             let overlay = dependencies.overlay
             if drawsBehind {
                 drawBehind { await overlay.show(state: newState, detail: detail) }
+            } else if let id = completionTurnID, activeTurnID == id, let generation = expectedGeneration,
+                      canContinueGeneration(generation), !hasStopped,
+                      activeTurnClock?.keepNoticeOrAnswer == false {
+                await overlay.showCompletedTurn()
             } else {
                 await overlay.show(state: newState, detail: detail)
             }
@@ -6218,6 +6241,7 @@ public actor SessionCoordinator {
         let text = AnswerText.visible(answer.text, isComplete: isComplete)
         await drawing?.value
         guard !text.isEmpty, canContinueGeneration(generation) else { return nil }
+        activeTurnClock?.keepNoticeOrAnswer = true
         await dependencies.overlay.showAnswer(text, isComplete: isComplete)
         return text
     }
@@ -6225,6 +6249,7 @@ public actor SessionCoordinator {
     private func presentFailure(_ message: String, generation: UInt64) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
+        activeTurnClock?.keepNoticeOrAnswer = true
         await dependencies.overlay.show(state: .error, detail: message)
         await speakReply(message, generation: generation)
     }
@@ -6236,6 +6261,7 @@ public actor SessionCoordinator {
     ) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
+        if shown == .error || shown == .interrupted { activeTurnClock?.keepNoticeOrAnswer = true }
         await dependencies.overlay.show(state: shown, detail: message)
         if speak { await speakReply(message, generation: generation) }
     }
@@ -6412,13 +6438,16 @@ public actor SessionCoordinator {
         await transition(to: .error, detail: message, expectedGeneration: expectedGeneration)
     }
 
-    private func emitTiming(stage: LoopTimingStage, turnID: UUID? = nil, detail: String? = nil) async {
+    private func emitTiming(stage: LoopTimingStage, turnID: UUID? = nil, detail: String? = nil,
+                            acknowledgeEffect: Bool = false) async {
         // Timing markers are emitted only while their real turn clock exists. Dropping late or
         // orphaned markers is better than fabricating a zero elapsed measurement.
         guard let clock = activeTurnClock, turnID == nil || turnID == clock.turnID else { return }
         if stage == .turnFinished {
             guard !finishedTurnIDs.contains(clock.turnID) else { return }
             finishedTurnIDs.insert(clock.turnID)
+            activeTurnClock?.acknowledgeAppliedAction = acknowledgeEffect && clock.appliedAction
+                && !clock.hadUnconfirmedAction && !clock.keepNoticeOrAnswer
         }
         await timingBus.publish(clock.makeEvent(stage: stage, detail: detail))
     }

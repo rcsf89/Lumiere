@@ -1,0 +1,68 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+@testable import VersaillesRuntime
+import VersaillesTestSupport
+
+@Suite("Completion is a turn-scoped presentation, not an idle state")
+struct TurnCompletionPresentationTests {
+    @Test("An applied action receives one completion and the next empty turn cannot reuse it")
+    func completionBelongsToTheTurn() async {
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let router = FakeTurnRouter { transcript, _ in
+            transcript.text == "abre o Notas"
+                ? .planner(stream: makePlannedStream([.action(open), .control(.done)]))
+                : .planner(stream: makePlannedStream([.control(.done)]))
+        }
+        let harness = LoopTestHarness(router: router)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
+        #expect(await harness.coordinator.state == .idle)
+        #expect(await harness.overlay.completionCount == 1)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("outra tarefa"))
+        #expect(await harness.overlay.completionCount == 1)
+        await harness.coordinator.stop()
+        #expect(await harness.overlay.completionCount == 1)
+    }
+
+    @Test("A success result without an applied effect does not earn completion")
+    func noEffect() async {
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.action(open), .control(.done)])) }
+        let executor = FakeStepExecutor(customHandler: { step in
+            ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: false)
+        })
+        let harness = LoopTestHarness(router: router, executor: executor)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
+        #expect(await executor.executedSteps.map(\.id) == [open.id])
+        #expect(await harness.overlay.completionCount == 0)
+        await harness.coordinator.stop()
+    }
+
+    @Test("An applied first step cannot hide a failure in the same direct turn")
+    func failedAfterAppliedStep() async {
+        let first = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let second = LoopTestFixtures.step(.openApplication(name: "Mail"), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in .local(steps: [first, second]) }
+        let executor = FakeStepExecutor(customHandler: { step in
+            let applied = step.id == first.id
+            return ActionExecutionResult(step: step, outcome: applied ? .success : .failed(reason: "indisponível"),
+                                         duration: .zero, effectApplied: applied)
+        })
+        let harness = LoopTestHarness(router: router, executor: executor)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre as aplicações"))
+        #expect(await executor.executedSteps.map(\.id) == [first.id, second.id])
+        #expect(await harness.overlay.completionCount == 0)
+        await harness.coordinator.stop()
+    }
+
+    @Test("Waiting alone is not evidence that the requested job was done")
+    func waitIsNotAnEffect() async {
+        let step = LoopTestFixtures.step(.wait(milliseconds: 1), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let harness = LoopTestHarness(router: router)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("aguarda"))
+        #expect(await harness.overlay.completionCount == 0)
+        await harness.coordinator.stop()
+    }
+}
