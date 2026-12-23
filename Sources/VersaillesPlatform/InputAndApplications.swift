@@ -4,7 +4,7 @@ import VersaillesCore
 /// The native host refused dispatch (e.g. active confirmation or unknown UI state). A new action
 /// must not be attempted by retry/fallback in the same turn.
 public enum InputDispatchRefusal: Error, Equatable, Sendable {
-    case hostUnavailable, windowChanged
+    case hostUnavailable, windowChanged, unverifiedUndo
 }
 
 /// In-memory evidence of the exact native window whose snapshot a step was judged against.

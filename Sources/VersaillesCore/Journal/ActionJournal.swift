@@ -223,6 +223,7 @@ public actor ActionJournal {
     public let maxEntries: Int
     public let maxBytes: Int
     public let maxPreviousValueBytes: Int
+    public let retainsUndo: Bool
 
     private var storage: [JournalEntry] = []
     private var summary = MinimalActionSummary()
@@ -235,8 +236,10 @@ public actor ActionJournal {
     public init(
         maxEntries: Int = ActionJournal.defaultMaxEntries,
         maxBytes: Int = ActionJournal.defaultMaxBytes,
-        maxPreviousValueBytes: Int = ActionJournal.defaultMaxPreviousValueBytes
+        maxPreviousValueBytes: Int = ActionJournal.defaultMaxPreviousValueBytes,
+        retainsUndo: Bool = true
     ) {
+        self.retainsUndo = retainsUndo
         self.maxEntries = max(1, maxEntries)
         self.maxBytes = max(1, maxBytes)
         self.maxPreviousValueBytes = max(0, maxPreviousValueBytes)
@@ -258,13 +261,13 @@ public actor ActionJournal {
         // A separate aggregate never reads or retains the journal's argument-bearing fields.
         summary.record(action: step.action, result: .init(outcome: outcome), effectApplied: effectApplied)
         let didApply = effectApplied ?? (outcome == .success)
-        let strategy = Self.determineUndoStrategy(
+        let strategy = retainsUndo ? Self.determineUndoStrategy(
             for: step.action,
             outcome: outcome,
             effectApplied: didApply,
             previousValue: previousValue,
             maxPreviousValueBytes: maxPreviousValueBytes
-        )
+        ) : .none(reason: "Verified undo is unavailable on this platform")
         let entryID = UUID()
         let entry = JournalEntry(
             id: entryID,
@@ -329,7 +332,7 @@ public actor ActionJournal {
 
     /// Returns the undo action for a specific entry without modifying its state.
     public func undoAction(for entryID: UUID) -> Action? {
-        guard let entry = storage.first(where: { $0.id == entryID }), !entry.undone else {
+        guard retainsUndo, let entry = storage.first(where: { $0.id == entryID }), !entry.undone else {
             return nil
         }
         return resolveUndoAction(for: entry)
@@ -337,6 +340,7 @@ public actor ActionJournal {
 
     /// Marks the most recent undoable entry as undone and returns it alongside its undo `Action`.
     public func popUndo() -> (entry: JournalEntry, action: Action)? {
+        guard retainsUndo else { return nil }
         while let index = storage.lastIndex(where: { $0.isUndoable }) {
             let entry = storage[index]
             storage[index].undone = true
@@ -354,7 +358,7 @@ public actor ActionJournal {
     /// Marks a specific entry as undone and releases any in-memory undo payload.
     @discardableResult
     public func markUndone(_ entryID: UUID) -> Bool {
-        guard let index = storage.firstIndex(where: { $0.id == entryID }),
+        guard retainsUndo, let index = storage.firstIndex(where: { $0.id == entryID }),
               !storage[index].undone else {
             return false
         }

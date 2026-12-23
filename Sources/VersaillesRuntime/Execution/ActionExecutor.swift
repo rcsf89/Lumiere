@@ -658,9 +658,13 @@ public struct ActionExecutor: Sendable {
             outcome = .cancelled
         } catch let refusal as InputDispatchRefusal {
             lostApprovedScope = true
-            outcome = .failed(reason: refusal == .hostUnavailable
-                ? "Native UI refused input; no retry is permitted"
-                : "Approved native window changed; no retry is permitted")
+            let reason: String
+            switch refusal {
+            case .hostUnavailable: reason = "Native UI refused input; no retry is permitted"
+            case .windowChanged: reason = "Approved native window changed; no retry is permitted"
+            case .unverifiedUndo: reason = UnverifiedUndoPolicy.refusalMessage
+            }
+            outcome = .failed(reason: reason)
         } catch let error as TargetResolutionError {
             // Moving onto a different approved field/application is not a stale tree snapshot:
             // a new action requires a new request. No assumption about who moved the focus.

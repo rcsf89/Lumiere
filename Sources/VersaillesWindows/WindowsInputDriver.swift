@@ -280,6 +280,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
             if !inputs.isEmpty { try authorize(pointer: true, at: point); try send(inputs) }
         case let .press(combo):
+            guard !UnverifiedUndoPolicy.isShortcut(combo) else { throw InputDispatchRefusal.unverifiedUndo }
             let keys = try pressInputs(combo, agentTag: agentTag)
             try authorize(pointer: false)
             try send(keys)

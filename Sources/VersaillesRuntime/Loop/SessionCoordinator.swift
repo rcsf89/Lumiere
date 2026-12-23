@@ -51,6 +51,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// Require locally verified app-window ownership at every visual action; never adopt a new
     /// foreground application merely because it appeared. Windows enables this on its GUI/runtime.
     public var requireVerifiedActionWindow: Bool
+    /// Without a verified platform rollback provider, native history commands must not be sent.
+    public var requiresVerifiedUndo: Bool
 
     public init(
         maxStepsPerTurn: Int = 12,
@@ -75,8 +77,10 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         openedApplicationFrontTimeout: Duration = .seconds(3),
         explanationDisplayDuration: Duration = .seconds(3),
         answerShortcut: String? = nil,
-        requireVerifiedActionWindow: Bool = false
+        requireVerifiedActionWindow: Bool = false,
+        requiresVerifiedUndo: Bool = false
     ) {
+        self.requiresVerifiedUndo = requiresVerifiedUndo
         self.answerShortcut = answerShortcut
         self.requireVerifiedActionWindow = requireVerifiedActionWindow
         self.maxStepsPerTurn = max(1, maxStepsPerTurn)
@@ -2266,6 +2270,18 @@ public actor SessionCoordinator {
             return
         }
 
+        if configuration.requiresVerifiedUndo, UnverifiedUndoPolicy.isExplicitRequest(requestText) {
+            // No model, snapshot or native action is needed to refuse an unprovable restore.
+            await dependencies.router.cancelSpeculation()
+            guard canContinueGeneration(generation) else { return }
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentNotice(Self.unverifiedUndoNotice, generation: generation)
+            guard canContinueGeneration(generation) else { return }
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "undo-unavailable")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return
+        }
+
         if pausesPlayer {
             await pausePlayer(turnID: turnID, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                               generation: generation)
@@ -4114,6 +4130,11 @@ public actor SessionCoordinator {
 
     // MARK: - Single Step Pipeline
 
+    private static var unverifiedUndoNotice: String {
+        appText(UnverifiedUndoPolicy.refusalMessage,
+            "I can't verify which change this application would undo or redo. I did not send the command. Use the application's own Undo or Redo if it applies to the change you want.")
+    }
+
     private func runSingleStep(
         _ step: ActionStep,
         turnDeadline: ContinuousClock.Instant,
@@ -4137,6 +4158,13 @@ public actor SessionCoordinator {
         if executedSteps >= configuration.maxStepsPerTurn {
             await presentFailure(appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
             return .stopTurnLimitReached
+        }
+
+        if configuration.requiresVerifiedUndo,
+           UnverifiedUndoPolicy.attemptsHistoryAction(step.action, target: nil, snapshot: nil) {
+            // A confirmed step, repeated shortcut or model-suggested undo has no stronger evidence of
+            // the app's undo stack. Refuse before even preparing input.
+            return await refuseForSafety(step, reason: Self.unverifiedUndoNotice, generation: generation)
         }
 
         // The drawn cursor of the request before is a window of ours: the check below must not find it over the target.
@@ -4292,6 +4320,10 @@ public actor SessionCoordinator {
         // What the executor must still find under each point when it acts.
         let approvedTarget = deletingKeyLanding?.holder ?? resolvedElement ?? pointHitElement(endpointHits.first ?? nil)
         let approvedDropTarget = endpointHits.count > 1 ? pointHitElement(endpointHits[1]) : nil
+        if configuration.requiresVerifiedUndo,
+           UnverifiedUndoPolicy.attemptsHistoryAction(step.action, target: approvedTarget, snapshot: currentObservation?.snapshot) {
+            return await refuseForSafety(step, reason: Self.unverifiedUndoNotice, generation: generation)
+        }
         let gateContext = await makeGateContext(
             for: step,
             resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)))

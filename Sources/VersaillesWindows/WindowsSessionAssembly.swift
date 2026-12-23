@@ -285,7 +285,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let pointerGuide: WindowsPointerGuide
     public let uiHost: WindowsUIHost?
     /// Follow-ups and undo data belong to the same provider/locale lifetime, never a later one.
-    public var journal: ActionJournal { sessionLock.withLock { sessionResources?.journal ?? ActionJournal() } }
+    public var journal: ActionJournal { sessionLock.withLock { sessionResources?.journal ?? ActionJournal(retainsUndo: false) } }
     public var recentRequest: RecentRequest { sessionLock.withLock { sessionResources?.recentRequest ?? RecentRequest() } }
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog
@@ -504,7 +504,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         observation.notificationsEndWait = false
         observation.includeImageInUpdates = vision
         let observer = ScreenObserver(accessibilityReader: reader, screenSource: screen, configuration: observation)
-        let journal = ActionJournal()
+        let journal = ActionJournal(retainsUndo: false)
         let recentRequest = RecentRequest()
         let resources = SessionResources(boundary: boundary, screen: screen, observer: observer,
                                          journal: journal, recentRequest: recentRequest, locale: locale, vision: vision)
@@ -653,7 +653,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func sessionConfiguration(locale: String) -> SessionCoordinatorConfiguration {
-        SessionCoordinatorConfiguration(defaultLocale: locale, silentMode: silentMode, requireVerifiedActionWindow: true)
+        SessionCoordinatorConfiguration(defaultLocale: locale, silentMode: silentMode, requireVerifiedActionWindow: true, requiresVerifiedUndo: true)
     }
 
     private func agentIdentity() -> AgentProcessIdentity {

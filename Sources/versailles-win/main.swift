@@ -315,6 +315,10 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     }
     let task = arguments[taskIndex]
     let flags = Array(arguments[..<taskIndex]) + Array(arguments[(taskIndex + 1)...])
+    if UnverifiedUndoPolicy.isExplicitRequest(task) {
+        print(UnverifiedUndoPolicy.refusalMessage)
+        return 1
+    }
     if flags.contains("--runtime") {
         guard try WindowsCaptureScope.positiveOption("--display", in: flags) == nil,
               try scopedAppArgument(flags) == nil else {
@@ -632,8 +636,8 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             actionSummary?.record(action: action, result: refusal == .stopped ? .interrupted : .skippedOrRefused, effectApplied: nil)
             print("Action stopped before further input: \(refusal)")
             return refusal == .stopped ? 0 : 1
-        } catch InputDispatchRefusal.hostUnavailable {
-            print("Action stopped: the native UI did not authorize input.")
+        } catch let refusal as InputDispatchRefusal {
+            print(refusal == .unverifiedUndo ? UnverifiedUndoPolicy.refusalMessage : "Action stopped: the native UI or window did not authorize input.")
             return 1
         } catch {
             actionSummary?.record(action: action, result: .reportedFailure, effectApplied: nil)
@@ -831,6 +835,11 @@ func execute(
     controller: WindowsApplicationController,
     reader: WindowsAccessibilityReader
 ) async throws -> String {
+    // A native undo stack has no proof of ownership by the assistant, even after confirmation.
+    if UnverifiedUndoPolicy.attemptsHistoryAction(action, target: approvedTarget, snapshot: snapshot) {
+        throw InputDispatchRefusal.unverifiedUndo
+    }
+
     func snapshotElement(_ id: ElementID) throws -> ScreenElement {
         guard let element = snapshot.elements.first(where: { $0.id == id }) else {
             throw CLIError(description: "element \(id) is not in the latest snapshot")

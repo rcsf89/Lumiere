@@ -313,17 +313,23 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     private func authorizeMutation(on element: ElementID) throws {
         try inputHostPolicy.authorize(pointer: false)
+        guard let decoded = Self.decode(versailles_uia_element_by_runtime_id(element.rawValue)) else {
+            throw VersaillesError.elementNotFound(element)
+        }
+        let live = buildElement(decoded, id: element, parent: nil, appForPid: { pid in processAppRef(pid: Int32(pid)) })
+        guard !UnverifiedUndoPolicy.isHistoryControl(live) else { throw InputDispatchRefusal.unverifiedUndo }
         if let evidence = ActionWindowContext.current {
             guard let root = evidence.rootElement,
                   versailles_uia_same_window(root.rawValue, element.rawValue) != 0 else {
                 throw InputDispatchRefusal.windowChanged
             }
-            // UIA can stall while resolving runtime IDs. Recheck exact foreground/host immediately before mutation.
-            try inputHostPolicy.authorize(pointer: false)
         }
+        // UIA can stall while resolving runtime IDs. Recheck exact foreground/host immediately before mutation.
+        try inputHostPolicy.authorize(pointer: false)
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
+        guard !UnverifiedUndoPolicy.isHistoryCommandName(actionName) else { throw InputDispatchRefusal.unverifiedUndo }
         try authorizeMutation(on: element)
         switch versailles_uia_perform(element.rawValue, actionName) {
         case 0:
