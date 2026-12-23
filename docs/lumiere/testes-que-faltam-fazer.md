@@ -46,3 +46,11 @@
 - [ ] Com modelo de voz ainda ausente, confirmar modo de texto e nenhuma abertura do microfone; só depois de aprovar/obter/verificar os artefactos, ensaiar Whisper com corpus PT-PT fictício, cancelamento e latência. Não existe modelo Whisper por omissão.
 - [ ] Modo treino: confirmar 0 ações reais, sem screen, modelo, voz e rede; ficheiro sintético local opcional com tamanho limitado e rejeição de caminhos proibidos. Resumo contém apenas métricas agregadas; verificar que não apresenta o comando como concluído só por o despacho ter retornado.
 - [ ] Verificar duas builds de origem limpa no SHA especificado, dependências oficiais pinadas e manifesto/instalador/stage com hashes independentes. Assinatura Authenticode e identidade do editor só após validação e aprovação. Consultar [proveniência](qa-build-proveniencia.md).
+
+## Treino gráfico, voz instalada e recuperação
+
+- [ ] Abrir demonstração gráfica imediatamente após iniciar sem configuração real; testar que não lê cofre, abre microfone, controla ecrã nem contacta modelo. Durante tarefa real, Esc/Parar e confirmação continuam independentes; treino recusado sem roubar foco. Testar nonce tardio e expiração.
+- [ ] Enumerar vozes PT-PT instaladas sem reproduzir áudio. Escolher ID exacto, mudar idioma, guardar/reabrir, simular remoção daquela voz. Verificar seleção explícita local/remota, falha fechada e ausência de fallback PT-BR; a qualidade PT-PT exige amostras e avaliação real. Whisper candidato continua desligado.
+- [ ] Confirmar que cada pedido e primitiva usa a janela aprovada; em navegação explícita testar mudança para outra app e resultado desconhecido. Mudar foco durante uma ação, mudar tamanho, esconder/fechar janela e confirmar recusa segura sem replaneamento inesperado.
+- [ ] Revogar visão e trocar fornecedor/idioma durante observação ou resposta, descartar cache, chaves e resultados antigos; testar concorrência e modelo só de texto. Observar o tráfego e não presumir capacidade de recuperar dados já enviados.
+- [ ] Instalar somente no destino QA próprio vazio, recusar reparse/destino existente, simular desinstalação e testar limpeza sem tocar entradas de arranque ou dados alheios. Não usar em dados reais. [Recuperação](qa-recuperacao-atualizacao.md).
