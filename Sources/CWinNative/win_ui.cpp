@@ -48,6 +48,7 @@ constexpr UINT_PTR IDT_POINTER_PULSE = 3;
 constexpr UINT_PTR IDT_ANSWER_READ = 4;
 constexpr UINT_PTR IDT_PILL_READ = 5;
 constexpr UINT_PTR IDT_INPUT_BACK = 6;
+constexpr UINT_PTR IDT_TRAINING_WAIT = 7;
 constexpr int HOTKEY_ID = 0x565349; // "VSI"
 
 // ---------------------------------------------------------------------------
@@ -189,6 +190,12 @@ struct UiEngine {
     std::atomic<bool> reviewShown{false};
     std::mutex reviewRectMutex;
     RECT reviewScreenRect{};
+
+    // Fictitious training preview: independent HWNDs, no live confirmation state or callbacks.
+    HWND trainingHwnd = nullptr, trainingLabel = nullptr, trainingText = nullptr, trainingClose = nullptr;
+    HFONT trainingFont = nullptr;
+    bool trainingRequested = false;
+    ULONGLONG trainingDeadline = 0;
 
     // Streaming answer panel (same layered surface and placement as the pill).
     HWND answerHwnd = nullptr;
@@ -1737,6 +1744,9 @@ void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast) {
 
 void hidePill(UiEngine* e);
 void closeConfirmationReview(UiEngine* e);
+void closeTrainingPreview(UiEngine* e);
+void requestTrainingPreview(UiEngine* e);
+void showTrainingPreview(UiEngine* e, const std::string& text);
 void updateConfirmationReview(UiEngine* e);
 bool showConfirmationReview(UiEngine* e);
 
@@ -2375,6 +2385,7 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (msg == WM_KEYDOWN && e) {
         if (wParam == VK_RETURN) {
+            closeTrainingPreview(e);
             wchar_t buffer[2048]{};
             GetWindowTextW(hwnd, buffer, 2047);
             std::string text = utf8FromWide(buffer);
@@ -2418,6 +2429,7 @@ void positionInvocationBar(HWND hwnd) {
 }
 
 void showInvocationBar(UiEngine* e, int focusVoice) {
+    closeTrainingPreview(e);
     if (!e->invocationHwnd) return;
     SetWindowTextW(e->invocationEdit, L"");
     positionInvocationBar(e->invocationHwnd);
@@ -2549,6 +2561,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_COMMAND && eng) {
         int id = LOWORD(wParam);
         if (id == ID_INV_SEND) {
+            closeTrainingPreview(eng);
             wchar_t buffer[2048]{};
             GetWindowTextW(eng->invocationEdit, buffer, 2047);
             std::string text = utf8FromWide(buffer);
@@ -2557,6 +2570,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (id == ID_INV_VOICE) {
+            closeTrainingPreview(eng);
             fireAction(eng, 6, "toggle");
             return 0;
         }
@@ -3509,6 +3523,7 @@ constexpr UINT ID_TRAY_PARAR = 1005;
 constexpr UINT ID_TRAY_SAIR = 1006;
 constexpr UINT ID_TRAY_RECUSAR = 1007;
 constexpr UINT ID_TRAY_REVIEW = 1008;
+constexpr UINT ID_TRAY_TRAINING = 1009;
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
@@ -3554,6 +3569,9 @@ void showTrayMenu(UiEngine* e) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Defini\u00e7\u00f5es\u2026");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Configura\u00e7\u00e3o inicial\u2026");
+    const bool realBusy = e->pillState != 0 || e->queuedConfirmations.load() || e->trainingRequested;
+    AppendMenuW(menu,realBusy ? MF_STRING | MF_GRAYED : MF_STRING,ID_TRAY_TRAINING,
+        realBusy ? L"Treino indispon\u00edvel durante um pedido" : L"&Treino - demonstra\u00e7\u00e3o sem efeitos\u2026");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar o assistente");
     AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, L"Sair");
@@ -3579,7 +3597,8 @@ void showTrayMenu(UiEngine* e) {
     case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
     case ID_TRAY_CONFIG: fireAction(e, 7, ""); break;
     case ID_TRAY_ONBOARDING: fireAction(e, 8, ""); break;
-    case ID_TRAY_PARAR: fireAction(e, 1, ""); break;
+    case ID_TRAY_TRAINING: requestTrainingPreview(e); break;
+    case ID_TRAY_PARAR: closeTrainingPreview(e); fireAction(e, 1, ""); break;
     case ID_TRAY_SAIR: fireAction(e, 9, ""); break;
     default: break;
     }
@@ -3877,6 +3896,161 @@ bool showConfirmationReview(UiEngine* e) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Isolated native training preview, explicitly launched by the tray menu.
+// Do not dispatch any real action from these controls. They only read/close.
+// ---------------------------------------------------------------------------
+constexpr int ID_TRAINING_READ = 6101, ID_TRAINING_CLOSE = 6102;
+
+bool trainingCanOpen(UiEngine* e) {
+    return e && e->enableShell && !e->stopRequested.load() &&
+        e->pillState == 0 && !e->queuedConfirmations.load() && !e->reviewHwnd;
+}
+
+void trainingNotice(UiEngine* e, bool busy) {
+    if (!e || !e->trayAdded || !e->hostHwnd) return;
+    NOTIFYICONDATAW nid{}; nid.cbSize = sizeof(nid); nid.hWnd = e->hostHwnd; nid.uID = 1;
+    nid.uFlags = NIF_INFO; nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    wcscpy_s(nid.szInfoTitle,L"Treino indispon\u00edvel");
+    wcscpy_s(nid.szInfo,busy ? L"Termina o pedido atual antes de abrir o treino. N\u00e3o foi executada nenhuma a\u00e7\u00e3o de treino."
+                                 : L"A demonstra\u00e7\u00e3o n\u00e3o ficou dispon\u00edvel. Podes tentar novamente.");
+    Shell_NotifyIconW(NIM_MODIFY,&nid);
+}
+
+void closeTrainingPreview(UiEngine* e) {
+    if (!e) return;
+    e->trainingRequested = false; // Invalidate a preview still in flight; never revive on a late reply.
+    e->trainingDeadline = 0;
+    if (e->hostHwnd) KillTimer(e->hostHwnd,IDT_TRAINING_WAIT);
+    HWND hwnd = e->trainingHwnd;
+    HFONT font = e->trainingFont;
+    e->trainingHwnd = e->trainingLabel = e->trainingText = e->trainingClose = nullptr;
+    e->trainingFont = nullptr;
+    if (hwnd) DestroyWindow(hwnd);
+    if (font) DeleteObject(font);
+}
+
+void requestTrainingPreview(UiEngine* e) {
+    if (!trainingCanOpen(e)) { trainingNotice(e,true); return; }
+    if (e->trainingRequested) return;
+    if (e->trainingHwnd) {
+        ShowWindow(e->trainingHwnd,SW_RESTORE);
+        SetForegroundWindow(e->trainingHwnd);
+        SetFocus(e->trainingText);
+        return;
+    }
+    e->trainingRequested = true;
+    e->trainingDeadline = GetTickCount64() + 10000;
+    if (!SetTimer(e->hostHwnd,IDT_TRAINING_WAIT,10000,nullptr)) {
+        closeTrainingPreview(e); trainingNotice(e,false); return;
+    }
+    // Only the explicit preview request. No text, action commands or approval IDs cross this boundary.
+    fireAction(e,13,"");
+}
+
+void relayoutTrainingPreview(UiEngine* e, bool fontChanged) {
+    HWND hwnd = e->trainingHwnd; if (!hwnd) return;
+    RECT rc{}; GetClientRect(hwnd,&rc);
+    const int pad = S(hwnd,16), labelH = S(hwnd,26), gap = S(hwnd,8), buttonH = S(hwnd,34);
+    const int w = max(1,rc.right-rc.left), h = max(1,rc.bottom-rc.top);
+    const int y = max(pad+labelH+gap,h-pad-buttonH);
+    if (fontChanged) {
+        HFONT next = makeFont(hwnd,15,FW_NORMAL);
+        if (next) {
+            for (HWND child : {e->trainingLabel,e->trainingText,e->trainingClose})
+                if (child) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(next),TRUE);
+            if (e->trainingFont) DeleteObject(e->trainingFont);
+            e->trainingFont = next;
+        }
+    }
+    if (e->trainingLabel) MoveWindow(e->trainingLabel,pad,pad,max(1,w-2*pad),labelH,TRUE);
+    if (e->trainingText) MoveWindow(e->trainingText,pad,pad+labelH,max(1,w-2*pad),max(1,y-pad-labelH-gap),TRUE);
+    if (e->trainingClose) MoveWindow(e->trainingClose,max(pad,w-pad-S(hwnd,110)),y,S(hwnd,110),buttonH,TRUE);
+}
+
+LRESULT CALLBACK trainingPreviewProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    UiEngine* e = g_engine;
+    if (!e || e->trainingHwnd != hwnd) return DefWindowProcW(hwnd,msg,wp,lp);
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDCANCEL || (LOWORD(wp) == ID_TRAINING_CLOSE && reinterpret_cast<HWND>(lp) == e->trainingClose))
+            closeTrainingPreview(e);
+        return 0;
+    case WM_CLOSE: closeTrainingPreview(e); return 0;
+    case WM_SIZE: relayoutTrainingPreview(e,false); return 0;
+    case WM_DPICHANGED: {
+        const RECT* suggested = reinterpret_cast<const RECT*>(lp);
+        if (suggested) SetWindowPos(hwnd,nullptr,suggested->left,suggested->top,
+            suggested->right-suggested->left,suggested->bottom-suggested->top,SWP_NOACTIVATE | SWP_NOZORDER);
+        relayoutTrainingPreview(e,true); return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lp);
+        const RECT work = monitorWorkArea(activeMonitor(hwnd));
+        if (info) {
+            info->ptMinTrackSize.x = min(S(hwnd,400),work.right-work.left);
+            info->ptMinTrackSize.y = min(S(hwnd,230),work.bottom-work.top);
+        }
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+
+void showTrainingPreview(UiEngine* e, const std::string& text) {
+    if (!e || !e->trainingRequested) return;
+    if (!e->trainingDeadline || GetTickCount64() >= e->trainingDeadline) {
+        closeTrainingPreview(e); trainingNotice(e,false); return;
+    }
+    // Consume this one explicitly requested delivery. A new task or queued confirmation wins.
+    if (!trainingCanOpen(e)) { closeTrainingPreview(e); trainingNotice(e,true); return; }
+    closeTrainingPreview(e);
+    if (text.empty() || text.size() > 32768) return;
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.hInstance = inst;
+    wc.lpfnWndProc = trainingPreviewProc; wc.lpszClassName = L"LumiereTrainingPreview";
+    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW); wc.hCursor = LoadCursorW(nullptr,reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    RegisterClassExW(&wc);
+    const RECT work = monitorWorkArea(activeMonitor());
+    e->trainingHwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT,
+        wc.lpszClassName,L"Lumi\u00e8re | Treino - demonstra\u00e7\u00e3o sem efeitos",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+        work.left+16,work.top+16,480,350,nullptr,nullptr,inst,nullptr);
+    HWND hwnd = e->trainingHwnd;
+    if (!hwnd) return;
+    if (e->trayIconHandle) {
+        SendMessageW(hwnd,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(e->trayIconHandle));
+        SendMessageW(hwnd,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(e->trayIconHandle));
+    }
+    auto child = [&](const wchar_t* cls,const wchar_t* name,DWORD style,DWORD ex,int id) {
+        return CreateWindowExW(ex,cls,name,WS_CHILD | WS_VISIBLE | style,0,0,1,1,
+            hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),inst,nullptr);
+    };
+    e->trainingLabel = child(L"STATIC",L"Exemplo fict\u00edcio. Nada foi executado.",SS_LEFT,0,-1);
+    e->trainingText = child(L"EDIT",L"",WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+        WS_EX_CLIENTEDGE,ID_TRAINING_READ);
+    e->trainingClose = child(L"BUTTON",L"&Fechar",WS_TABSTOP | BS_PUSHBUTTON,0,ID_TRAINING_CLOSE);
+    if (!e->trainingLabel || !e->trainingText || !e->trainingClose) { closeTrainingPreview(e); return; }
+    const auto decoded = wideFromUtf8(text);
+    std::wstring content;
+    for (size_t i=0;i<decoded.size();++i) {
+        if (decoded[i] == L'\r' || decoded[i] == L'\n') {
+            if (decoded[i] == L'\r' && i+1<decoded.size() && decoded[i+1] == L'\n') ++i;
+            content += L"\r\n";
+        } else content += decoded[i];
+    }
+    if (content.empty() || !SetWindowTextW(e->trainingText,content.c_str())) { closeTrainingPreview(e); return; }
+    const int w = min(S(hwnd,570),work.right-work.left), h = min(S(hwnd,420),work.bottom-work.top);
+    SetWindowPos(hwnd,nullptr,work.left+(work.right-work.left-w)/2,work.top+(work.bottom-work.top-h)/2,
+        w,h,SWP_NOACTIVATE | SWP_NOZORDER);
+    relayoutTrainingPreview(e,true);
+    if (!trainingCanOpen(e)) { closeTrainingPreview(e); return; }
+    ShowWindow(hwnd,SW_SHOW);
+    SetForegroundWindow(hwnd);
+    SetFocus(e->trainingText);
+    SendMessageW(e->trainingText,EM_SETSEL,0,0);
+}
+
 LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     switch (msg) {
@@ -4071,6 +4245,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!e || e->dispatchCookie != static_cast<UINT_PTR>(wParam) || e->stopRequested.load() || !e->pillHwnd)
             return 3;
         if (e->queuedConfirmations.load() || e->pillState == 4) return 2;
+        closeTrainingPreview(e); // Real input cannot be directed through a training view.
         if (lParam != 0) {
             setInputThrough(e, true);
             // Verify that the style transition and the restore timer worked; never claim permission
@@ -4092,6 +4267,14 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 2;
         }
         return 1;
+    case WM_TIMER:
+        if (e && wParam == IDT_TRAINING_WAIT) {
+            if (e->trainingRequested && e->trainingDeadline && GetTickCount64() >= e->trainingDeadline) {
+                closeTrainingPreview(e); trainingNotice(e,false);
+            }
+            return 0;
+        }
+        break;
     case WM_APP_DRAIN: {
         if (!e) break;
         std::vector<std::function<void()>> commands;
@@ -4266,6 +4449,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     MSG msg{};
     while (!e->stopRequested.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (e->trainingHwnd && (msg.hwnd == e->trainingHwnd || IsChild(e->trainingHwnd,msg.hwnd))) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { closeTrainingPreview(e); continue; }
+            if (IsDialogMessageW(e->trainingHwnd,&msg)) continue;
+        }
         if (e->reviewHwnd && (msg.hwnd == e->reviewHwnd || IsChild(e->reviewHwnd,msg.hwnd))) {
             // Dispatch the approving key to its subclass BEFORE IsDialogMessage
             // turns Enter/Space into a synthetic BM_CLICK/WM_COMMAND; no default approval.
@@ -4294,6 +4481,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
     }
     removeTrayIcon(e);
+    closeTrainingPreview(e);
     closeConfirmationReview(e);
     closeSelectPopup(e);
     if (e->invocationEdit) {
@@ -4369,6 +4557,7 @@ void versailles_win_ui_overlay_show(void* handle, int state_code, const char* ti
         // A generic status (even success) cannot dismiss a person's pending decision.
         if (state_code < 0 || state_code > 8 || state_code == 4 ||
             (e->pillState == 4 && e->pillVisible.load()) || (state_code == 0 && e->pillHolding)) return;
+        if (state_code != 0) closeTrainingPreview(e);
         // A completion or idle notice must not cover an answer the person is reading.
         if ((state_code == 0 || state_code == 8) && e->answerComplete && e->answerVisible) return;
         if (state_code == 8 && ((e->pillState == 8 && e->pillVisible.load()) ||
@@ -4424,6 +4613,7 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
     postCommand(e, [e, text = std::string(text_utf8 ? text_utf8 : ""), is_complete] {
         // A question on the screen is never covered.
         if (!e->answerHwnd || text.empty() || (e->pillState == 4 && e->pillVisible.load())) return;
+        closeTrainingPreview(e);
         e->answerText = text;
         e->answerComplete = is_complete != 0;
         e->answerVisible = true;
@@ -4502,6 +4692,7 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         } pending{e->queuedConfirmations};
         // The API is keyed: a new non-empty ID is required for every real prompt.
         if (id.empty()) return;
+        closeTrainingPreview(e);
         closeConfirmationReview(e);
         e->readUntil = 0;
         e->pillAnimPhase = 0;
@@ -4584,6 +4775,12 @@ int versailles_win_ui_is_own_point(void* handle, double x, double y) {
     std::lock_guard<std::mutex> lock(e->pillRectMutex);
     return (x >= e->pillScreenRect.left && x < e->pillScreenRect.right &&
             y >= e->pillScreenRect.top && y < e->pillScreenRect.bottom) ? 1 : 0;
+}
+
+void versailles_win_ui_show_training(void* handle, const char* text_utf8) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !text_utf8) return;
+    postCommand(e,[e,text=std::string(text_utf8)] { showTrainingPreview(e,text); });
 }
 
 void versailles_win_ui_show_invocation(void* handle, int focus_voice) {

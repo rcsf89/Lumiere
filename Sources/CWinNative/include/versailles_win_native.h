@@ -159,6 +159,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  10 = settings saved (payload = JSON object)
 //  11 = settings test connection (payload = JSON object)
 //  12 = invocation cancelled
+//  13 = explicit request for the isolated, fictitious training preview (empty payload)
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -197,6 +198,9 @@ void versailles_win_ui_overlay_hide(void* handle);
 int versailles_win_ui_let_input_through(int pointer, int expect_host);
 int versailles_win_ui_is_own_point(void* handle, double x, double y);
 
+// Only displays the runtime's fixed fictitious preview or safe refusal text.
+// This native window owns no live session, confirmation or execution controls.
+void versailles_win_ui_show_training(void* handle, const char* text_utf8);
 void versailles_win_ui_show_invocation(void* handle, int focus_voice);
 void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);

@@ -40,7 +40,7 @@ Durante uma confirmação pendente, o atalho global já configurado (predefinido
 - O foco inicial fica no texto só de leitura, com o pedido e o risco completos; Tab percorre o texto, «Recusar», «Parar» e «Aprovar». Não há aprovação predefinida. A janela não repete o texto ao Narrador a cada mudança do contador.
 - Enter/Espaço, com foco em «Aprovar», exigem uma mensagem de teclado com origem admitida pelo Windows e sem a marca de entrada do agente. No botão de aprovação, também se valida o gesto de premir e soltar o ponteiro no mesmo pedido. O prazo é revisto antes de despachar a decisão.
 - Um `BM_CLICK`, `WM_COMMAND` de aprovação ou uma invocação programática por UIA não substituem o gesto de entrada. A recusa e a paragem não têm essa restrição de origem, para permanecerem disponíveis. Esc e fechar a janela recusam o pedido, e a janela fecha quando o pedido é resolvido, expira ou é substituído. Num espaço visual insuficiente a aprovação da vista nativa fica desativada.
-- A classificação `IMO_HARDWARE` não prova origem humana (pode incluir software UIAccess autorizado); não se promete compatibilidade universal com leitores de ecrã, ditado, acesso remoto ou todos os dispositivos de assistência. Não se habilita um modo de treino na interface: o modo de treino desta etapa existe apenas como percurso CLI separado, sem execução real.
+- A classificação `IMO_HARDWARE` não prova origem humana (pode incluir software UIAccess autorizado); não se promete compatibilidade universal com leitores de ecrã, ditado, acesso remoto ou todos os dispositivos de assistência. O treino gráfico, introduzido posteriormente, é uma janela separada de demonstração (descrita abaixo), nunca um pedido real de aprovação.
 
 ### Verificações futuras, não executadas
 
@@ -55,3 +55,11 @@ Durante uma confirmação pendente, o atalho global já configurado (predefinido
 | Alternar foco entre aplicação alvo e vista de revisão, tentar entrada do agente com um pedido na fila | Não executar a entrada externa enquanto o pedido está pendente. Testar também com leitor de ecrã e acesso remoto. |
 
 Nenhuma destas verificações foi corrida; são critérios de aceitação da implementação estática.
+
+## Treino na interface (demonstração sem efeitos)
+
+Na bandeja, «Treino - demonstração sem efeitos» pede explicitamente a pré-visualização fictícia integrada no runtime. É uma janela nativa isolada, com título e cabeçalho próprios, área de texto só de leitura e botão «Fechar»; Tab, leitura por tecnologia assistiva e Esc ficam disponíveis. Nunca reutiliza a cápsula, a apresentação de respostas, o identificador de uma confirmação ou os controlos de aprovação reais. O único evento novo é o pedido de pré-visualização sem conteúdo; a janela não tem controlos que executem, autorizem, enviem texto a um fornecedor, abram microfone ou capturem ecrã.
+
+A opção fica indisponível durante um estado real ocupado ou uma confirmação enfileirada. A resposta tardia é descartada se o pedido de treino tiver sido invalidado ou ultrapassar o prazo local de dez segundos. A janela não é apresentada por cima de uma confirmação e fecha antes de uma nova ação real, ativação da barra de comandos, resposta ao vivo ou confirmação. Quando a operação está indisponível, o menu indica o motivo e pode surgir um pequeno aviso da bandeja; as notificações dependem das preferências do Windows. A estrela 07 é o ícone da janela, sem animações ou alteração do vidro da Ilha Dinâmica.
+
+Validação futura (não executada): abrir a demonstração com a rede desligada e sem fornecedor; leitura por Narrador, Tab, Esc e Fechar; pedidos repetidos e resposta tardia; tentativa de abrir durante preparação de voz, execução e confirmação na fila; abrir tarefa real sem reativar a demonstração; verificar que nunca existe callback de aprovação, entrada física/injetada, leitura do ecrã, microfone, ligação a modelo ou persistência de autorização a partir da janela.
