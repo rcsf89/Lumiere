@@ -175,6 +175,53 @@ public enum RiskClassifier {
         "com.apple.installer",
     ]
 
+    // A positive match only adds a confirmation. Use the actual executable's
+    // last component; a folder or a document named "setup" is not an installer.
+    private static let windowsInstallerStems: Set<String> = ["msiexec", "appinstaller", "setup", "uninstall", "uninstaller"]
+    private static func isWindowsInstallerExecutable(_ id: String) -> Bool {
+        guard id.hasSuffix(".exe") else { return false }
+        let stem = KnownApplications.executableStem(ofPathLike: id)
+        if windowsInstallerStems.contains(stem) { return true }
+        return stem.hasPrefix("unins") && stem.utf8.count == 8
+            && stem.suffix(3).utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    /// Whether `app` installs software: the installer of the Mac, where a package opens, one that says "installer" in its name
+    /// or identifier, or one whose name is the order itself ("Install Spotify"). "Audio MIDI Setup" and "Install Disk Creator" are
+    /// none.
+    static func isInstaller(_ app: AppRef?) -> Bool {
+        guard let app else { return false }
+        if let bundle = normalizedBundleIdentifier(app.bundleID),
+           isWindowsInstallerExecutable(bundle) || installerBundleIdentifiers.contains(bundle) || bundle.hasPrefix("com.apple.installassistant") || bundle.split(separator: ".").contains(where: {
+               $0.hasPrefix("installer") || $0.hasSuffix("installer") && !$0.hasSuffix("uninstaller")
+           }) { return true }
+        let name = RequestIntent.words(SafetyTextAnalysis.normalized(app.name))
+        if name.contains(where: { ["instalador", "installer"].contains($0) }) { return true }
+        return name.count > 1 && ["install", "instalar"].contains(name[0]) && name != ["install", "disk", "creator"]
+    }
+
+    /// Whether pressing what is in `target` may take an installation further. The application decides, not the word on the
+    /// button: "Continuar" and "Concordo" lead to the same place as "Instalar". Going back, giving up or printing the license
+    /// installs nothing, choosing something in a list waits for a button, and the package goes to the Trash by the rule of it.
+    static func advancesAnInstaller(_ target: TargetContext) -> Bool {
+        guard isInstaller(target.app) else { return false }
+        guard let element = target.element else { return true }
+        guard !choosing.contains(element.role), element.subrole != "AXCloseButton",
+              !DeletionByOtherWords.isCommand(element) else { return false }
+        let labels = [element.title, element.label].compactMap { $0 }.map { RequestIntent.words(SafetyTextAnalysis.normalized($0)) }
+            .filter { !$0.isEmpty }
+        return labels.isEmpty || !labels.allSatisfy { installingNothing.contains($0.joined(separator: " ")) }
+    }
+
+    private static let choosing: Set<ElementRole> = [
+        .textField, .textArea, .comboBox, .row, .cell, .list, .staticText, .checkbox, .radio, .popUpButton, .menuItem, .menu, .menuBar, .slider,
+        .scrollArea, .tab,
+    ]
+    private static let installingNothing: Set<String> = [
+        "voltar", "cancelar", "fechar", "discordo", "discordar", "nao concordo", "manter", "imprimir", "salvar", "ler licenca", "ler a licenca",
+        "go back", "back", "cancel", "close", "disagree", "decline", "keep", "print", "save", "read license",
+    ]
+
     private static func classifyOpenApplication(
         name: String,
         bundleIdentifier: String?
@@ -186,7 +233,7 @@ public enum RiskClassifier {
             if KnownApplications.isPasswordManager(candidateBundleID) {
                 return (.high, [.passwordManager])
             }
-            if installerBundleIdentifiers.contains(candidateBundleID) {
+            if installerBundleIdentifiers.contains(candidateBundleID) || isWindowsInstallerExecutable(candidateBundleID) {
                 return (.high, [.install])
             }
         }
@@ -216,7 +263,7 @@ public enum RiskClassifier {
 
     /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
     static func changesTheSystem(_ application: String?) -> Bool {
-        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
+        normalizedBundleIdentifier(application).map { isWindowsInstallerExecutable($0) || installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
     }
 
     /// Why an open-application step needs a confirmation even at low risk, or nil.
@@ -403,7 +450,7 @@ public enum RiskClassifier {
             }
             return plain
         case "space" where combo.modifiers.isEmpty && !isTextInput(context.target.element):
-            return DialogPurpose.ofClick(context.target)?.risk ?? (.low, [])
+            return DialogPurpose.ofClick(context.target)?.risk ?? (advancesAnInstaller(context.target) ? (.high, [.install]) : (.low, []))
         case "d" where combo.modifiers == [.command, .shift] && context.target.app?.bundleID?.lowercased() == "com.apple.mail":
             return (.medium, [.send])
         case "d" where combo.modifiers == [.command]:
@@ -491,6 +538,8 @@ public enum RiskClassifier {
             return classifyShellInput(step: step, context: context, policy: policy)
         }
         if case .press = step.action, let purpose = DialogPurpose.ofReturn(context.target) { return purpose.risk }
+        // Return presses the default button of the window, whatever has the focus.
+        if isInstaller(context.target.app) { return (.high, [.install]) }
         let flows = context.target.sensitiveFlows
         if flows.contains(.messaging) {
             return (.high, [.send])
@@ -566,6 +615,8 @@ public enum RiskClassifier {
 
         // "OK" and "Sim" do what the dialog says.
         if let purpose = DialogPurpose.ofClick(context.target) { return purpose.risk }
+
+        if advancesAnInstaller(context.target) { return (.high, [.install]) }
 
         // Money that is "sent" is a payment, not a message ("Enviar Pix", "Send money").
         if containsAny(text, [
@@ -686,7 +737,8 @@ public enum RiskClassifier {
         }
 
         if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete)
-            || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element) {
+            || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element)
+            || DeletionByOtherWords.isCommand(context.target.element) {
             return (.medium, [.possibleDataLoss])
         }
 
