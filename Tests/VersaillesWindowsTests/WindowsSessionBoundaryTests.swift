@@ -70,6 +70,75 @@ struct WindowsSessionBoundaryTests {
         #expect(base.recordedRequests().count == 1)
     }
 
+    @Test func saveRevokesPendingConnectionTestAndRejectsLateKeyBeforeHTTP() async throws {
+        var settings = WindowsSettingsTestState()
+        let test = try #require(settings.beginTest(generation: 1))
+        let store = DelayedFixtureSecretStore()
+        let guardedVault = WindowsSessionSecrets(boundary: test, store: store)
+        let endpoint = try #require(URL(string: "https://fixture.invalid/models"))
+        let transport = MockHTTPTransport()
+        let guardedTransport = WindowsSessionTransport(boundary: test, base: transport)
+        let lookup = Task {
+            guard let secret = try await guardedVault.secret(for: SecretRef(name: "synthetic")) else {
+                throw VersaillesError.invalidInput("Fixture has no key")
+            }
+            return try await guardedTransport.send(HTTPRequest(url: endpoint,
+                headers: ["Authorization": "Bearer \(secret.reveal())"]))
+        }
+        await store.waitForRead()
+        // The user saves local mode while the external test is waiting on its key.
+        #expect(settings.beginSave())
+        #expect(!settings.accepts(test))
+        #expect(settings.beginTest(generation: 2) == nil)
+        await store.finishRead()
+        do {
+            _ = try await lookup.value
+            Issue.record("A revoked external connection test reached HTTP")
+        } catch { }
+        #expect(transport.recordedRequests().isEmpty)
+        settings.endSave()
+        #expect(!settings.accepts(test))
+        #expect(!WindowsSessionAssembly.permitsExternalTest(draft: .configured, saved: .localOnly))
+        let successor = try #require(settings.beginTest(generation: 2))
+        #expect(settings.accepts(successor))
+        settings.finishTest(test)
+        #expect(settings.accepts(successor))
+    }
+
+    @Test func supersededConnectionTestCannotPublishALateHTTPResponse() async throws {
+        var settings = WindowsSettingsTestState()
+        let old = try #require(settings.beginTest(generation: 1))
+        let endpoint = try #require(URL(string: "https://fixture.invalid/models"))
+        let base = DelayedFixtureTransport()
+        let transport = WindowsSessionTransport(boundary: old, base: base)
+        let waiting = Task { try await transport.send(HTTPRequest(url: endpoint)) }
+        await base.waitForRequest()
+        // Another explicit test supersedes the first, even before a settings save.
+        let replacement = try #require(settings.beginTest(generation: 1))
+        #expect(!settings.accepts(old))
+        #expect(settings.accepts(replacement))
+        await base.finishRequest()
+        do {
+            _ = try await waiting.value
+            Issue.record("Late response escaped a revoked test")
+        } catch { }
+        #expect(await base.requestCount == 1) // Already delivered; not pretend-recalled.
+        settings.finishTest(old)
+        #expect(settings.accepts(replacement))
+    }
+
+    @Test func savedModeAlsoRevokesTheSpecialAuthStatusCommandBeforeLaunch() async throws {
+        var settings = WindowsSettingsTestState()
+        let old = try #require(settings.beginTest(generation: 1))
+        let runner = WindowsSettingsCommandRunner(boundary: old, base: NeverFixtureCommandRunner())
+        #expect(settings.beginSave())
+        let result = await runner.run(executable: URL(fileURLWithPath: "fixture.exe"), arguments: ["auth", "status", "--json"],
+                                      environment: [:], timeout: .seconds(1))
+        #expect(result == nil)
+        #expect(!settings.accepts(old))
+        settings.endSave()
+    }
+
     @Test func aKeyLookupFinishingAfterRevocationIsDiscarded() async {
         let boundary = WindowsSessionBoundary(generation: 3)
         let store = DelayedFixtureSecretStore()
@@ -118,4 +187,41 @@ private actor DelayedFixtureSecretStore: SecretStore {
 
     func setSecret(_ secret: Secret, for ref: SecretRef) async throws {}
     func removeSecret(for ref: SecretRef) async throws {}
+}
+
+private actor DelayedFixtureTransport: HTTPTransport {
+    private(set) var requestCount = 0
+    private var completion: CheckedContinuation<HTTPResponse, Never>?
+    private var started: CheckedContinuation<Void, Never>?
+
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        requestCount += 1
+        return await withCheckedContinuation { continuation in
+            completion = continuation
+            started?.resume()
+            started = nil
+        }
+    }
+
+    func waitForRequest() async {
+        if requestCount > 0 { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func finishRequest() {
+        completion?.resume(returning: HTTPResponse(statusCode: 200))
+        completion = nil
+    }
+
+    nonisolated func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+}
+
+private struct NeverFixtureCommandRunner: ClaudeCodeCommandRunner {
+    func run(executable: URL, arguments: [String], environment: [String: String], timeout: Duration) async
+        -> (status: Int32, output: Data)? {
+        Issue.record("Revoked settings test launched an auth command")
+        return nil
+    }
 }

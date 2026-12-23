@@ -112,3 +112,61 @@ struct WindowsSessionSecrets: SecretStore {
         try boundary.checkActive()
     }
 }
+
+/// State used only under the assembly's session lock. Starting a save is the
+/// same synchronous decision that revokes the outstanding connection test.
+/// A later credential lookup or report cannot adopt a new test's permission.
+struct WindowsSettingsTestState {
+    private(set) var isSaving = false
+    private var current: WindowsSessionBoundary?
+
+    var hasTest: Bool { current != nil }
+
+    mutating func beginSave() -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        revokeTest()
+        return true
+    }
+
+    mutating func endSave() { isSaving = false }
+
+    mutating func beginTest(generation: UInt64) -> WindowsSessionBoundary? {
+        guard !isSaving else { return nil }
+        revokeTest()
+        let boundary = WindowsSessionBoundary(generation: generation)
+        guard boundary.activate(vision: false) else { return nil }
+        current = boundary
+        return boundary
+    }
+
+    func accepts(_ boundary: WindowsSessionBoundary) -> Bool {
+        !isSaving && current === boundary && boundary.isActive
+    }
+
+    mutating func finishTest(_ boundary: WindowsSessionBoundary) {
+        boundary.revoke()
+        if current === boundary { current = nil }
+    }
+
+    mutating func revokeTest() {
+        current?.revoke()
+        current = nil
+    }
+}
+
+/// Claude's auth-status test does not use HTTPTransport. Apply the same
+/// lifetime guard to its separate command launch, as well as result delivery.
+struct WindowsSettingsCommandRunner: ClaudeCodeCommandRunner {
+    let boundary: WindowsSessionBoundary
+    let base: any ClaudeCodeCommandRunner
+
+    func run(executable: URL, arguments: [String], environment: [String: String], timeout: Duration) async
+        -> (status: Int32, output: Data)? {
+        guard boundary.isActive, !Task.isCancelled else { return nil }
+        let result = await base.run(executable: executable, arguments: arguments,
+                                    environment: environment, timeout: timeout)
+        guard boundary.isActive, !Task.isCancelled else { return nil }
+        return result
+    }
+}

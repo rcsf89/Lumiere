@@ -317,9 +317,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let stateLock = NSLock()
     private var session: SessionCoordinator?
     private var sessionResources: SessionResources?
-    private var building: [UUID: WindowsSessionBoundary] = [:]
+    private var building: [Foundation.UUID: WindowsSessionBoundary] = [:]
     private var retiringSessions = 0
-    private var settingsChanging = false
+    private var settingsTests = WindowsSettingsTestState()
+    /// Access only with sessionLock held, alongside the session claim.
+    private var settingsChanging: Bool { settingsTests.isSaving }
     private var sessionGeneration: UInt64 = 0
     private var silentMode: Bool
 
@@ -393,6 +395,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private func retireSession() async -> (hadSession: Bool, generation: UInt64) {
         let retired = sessionLock.withLock { () -> (SessionCoordinator?, SessionResources?, UInt64) in
             sessionGeneration &+= 1
+            settingsTests.revokeTest()
             sessionResources?.boundary.revoke()
             for boundary in building.values { boundary.revoke() }
             building.removeAll()
@@ -423,10 +426,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func ensureSession(expectedGeneration: UInt64? = nil) async {
-        let candidate = sessionLock.withLock { () -> (UUID, WindowsSessionBoundary)? in
+        let candidate = sessionLock.withLock { () -> (Foundation.UUID, WindowsSessionBoundary)? in
             guard session == nil, retiringSessions == 0, !settingsChanging,
                   expectedGeneration == nil || expectedGeneration == sessionGeneration else { return nil }
-            let id = UUID(), boundary = WindowsSessionBoundary(generation: sessionGeneration)
+            let id = Foundation.UUID(), boundary = WindowsSessionBoundary(generation: sessionGeneration)
             building[id] = boundary
             return (id, boundary)
         }
@@ -696,7 +699,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }) else { return }
         let now = Date()
         let transcript = Transcript(
-            id: UUID(),
+            id: Foundation.UUID(),
             text: trimmed,
             isFinal: true,
             locale: resources.locale,
@@ -888,11 +891,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         guard sessionLock.withLock({
-            if settingsChanging { return false }
-            settingsChanging = true
+            let cancelledTest = settingsTests.hasTest
+            guard settingsTests.beginSave() else { return false }
+            if cancelledTest {
+                uiHost?.settingsSetTestResult(message: "Teste cancelado devido à alteração das definições.", ok: false)
+            }
             return true
         }) else { return }
-        defer { sessionLock.withLock { settingsChanging = false } }
+        defer { sessionLock.withLock { settingsTests.endSave() } }
         // Old snapshots/providers/locale are no longer eligible while this save is in progress,
         // even if validation fails. A new invocation later reads one committed configuration.
         await stop()
@@ -1090,65 +1096,95 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public func testConnection(json: String) async {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let boundary = sessionLock.withLock({ () -> WindowsSessionBoundary? in
+            guard let test = settingsTests.beginTest(generation: sessionGeneration) else {
+                uiHost?.settingsSetTestResult(message: "A guardar definições. Volte a testar quando terminar.", ok: false)
+                return nil
+            }
+            return test
+        }) else { return }
+        defer { sessionLock.withLock { settingsTests.finishTest(boundary) } }
+        // Post only a result still belonging to this precise test; a new test/save may
+        // have superseded it while a key lookup, HTTP request or auth status was pending.
+        func report(_ message: String, ok: Bool = false) {
+            sessionLock.withLock {
+                guard settingsTests.accepts(boundary), !Task.isCancelled else { return }
+                uiHost?.settingsSetTestResult(message: message, ok: ok)
+            }
+        }
+
         let label = Self.stringValue(object, "providerType")
         guard let policy = Self.draftPolicy(object) else {
-            uiHost?.settingsSetTestResult(message: "Modo de fornecedor desconhecido. Nada foi enviado.", ok: false)
+            report("Modo de fornecedor desconhecido. Nada foi enviado.")
             return
         }
         if Self.isLocalPreset(label) {
-            guard let entry = Self.localEntry(from: object) else {
-                uiHost?.settingsSetTestResult(message: Self.localValidationNotice, ok: false)
+            guard let entry = Self.localEntry(from: object),
+                  let origin = entry.baseURL,
+                  let direct = try? SessionProviderPolicy.strictLoopbackTransport(for: origin) else {
+                report(Self.localValidationNotice)
                 return
             }
-            // Restricted numeric origin, keyless preset, redirects refused, process proxy guarded, cookies disabled.
-            // The test probes the local server's model catalogue, never the microphone or screen.
-            let tester = ProviderConnectionTester(secretStore: secrets, transport: URLSessionTransport.forLoopbackModels())
-            let report = await tester.test(entry)
-            uiHost?.settingsSetTestResult(message: report.isSuccess
-                ? "O servidor local respondeu. O modelo ainda não foi executado." : "O teste ao servidor local falhou.", ok: report.isSuccess)
+            // No vault access, network outside the numeric origin, microphone, or screen.
+            let tester = ProviderConnectionTester(
+                secretStore: WindowsSessionSecrets(boundary: boundary, store: DraftSecretStore(draft: nil)),
+                transport: WindowsSessionTransport(boundary: boundary, base: direct))
+            let result = await tester.test(entry)
+            report(result.isSuccess
+                ? "O servidor local respondeu. O modelo ainda não foi executado." : "O teste ao servidor local falhou.", ok: result.isSuccess)
             return
         }
+
         guard Self.permitsExternalTest(draft: policy, saved: try? configurationStore.load().sessionProviderPolicy) else {
-            uiHost?.settingsSetTestResult(message: "Para testar um fornecedor externo, escolha e guarde primeiro o modo configurado.", ok: false)
+            report("Para testar um fornecedor externo, escolha e guarde primeiro o modo configurado.")
             return
         }
         guard Self.isSelectableProvider(label) else {
-            uiHost?.settingsSetTestResult(message: "Não foi escolhido um fornecedor.", ok: false)
+            report("Não foi escolhido um fornecedor.")
             return
         }
         if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
-            uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
+            report(ClaudeCodeError.riskNotAccepted.message())
             return
         }
-        guard let saved = try? configurationStore.load(), saved.sessionProviderPolicy == .configured,
+        guard boundary.isActive, !Task.isCancelled,
+              let saved = try? configurationStore.load(), saved.sessionProviderPolicy == .configured,
               var entry = buildConfiguredProvider(from: object),
               ConfigurationValidator.validate(entry) == nil else { return }
         let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
         var draft: (ref: SecretRef, secret: Secret)?
         if !apiKey.isEmpty {
             guard entry.type != .claudeCodeSubscription, entry.baseURL?.scheme?.lowercased() == "https" else {
-                uiHost?.settingsSetTestResult(message: "Um teste com chave exige um destino HTTPS explícito.", ok: false)
+                report("Um teste com chave exige um destino HTTPS explícito.")
                 return
             }
             let ref = SecretRef(name: "windows-draft")
             entry.secretRef = ref
             draft = (ref, Secret(apiKey))
         } else if let ref = Self.savedReference(for: entry, in: saved) {
-            guard let key = try? await secrets.secret(for: ref) else {
-                uiHost?.settingsSetTestResult(message: "A chave guardada não está disponível.", ok: false)
+            let guardedVault = WindowsSessionSecrets(boundary: boundary, store: secrets)
+            guard let key = try? await guardedVault.secret(for: ref) else {
+                report("A chave guardada não está disponível.")
                 return
             }
             entry.secretRef = ref
             draft = (ref, key)
         } else if Self.hasSavedBinding(for: entry, in: saved) {
-            uiHost?.settingsSetTestResult(message: Self.changedOriginNotice, ok: false)
+            report(Self.changedOriginNotice)
             return
         }
+        guard boundary.isActive, !Task.isCancelled,
+              Self.permitsExternalTest(draft: policy, saved: try? configurationStore.load().sessionProviderPolicy) else { return }
         // A test cannot read unrelated vault entries or write/remove credentials.
-        let store = DraftSecretStore(draft: draft)
-        let tester = ProviderConnectionTester(secretStore: store, transport: URLSessionTransport())
-        let report = await tester.test(entry)
-        uiHost?.settingsSetTestResult(message: report.messagePtBR, ok: report.isSuccess)
+        // The lifetime guard is repeated in the transport/command runner, after tester awaits.
+        let store = WindowsSessionSecrets(boundary: boundary, store: DraftSecretStore(draft: draft))
+        let tester = ProviderConnectionTester(
+            secretStore: store,
+            transport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil)),
+            claudeCodeDiscovery: ClaudeCodeDiscovery(runner: WindowsSettingsCommandRunner(
+                boundary: boundary, base: FoundationClaudeCodeLauncher())))
+        let result = await tester.test(entry)
+        report(result.messagePtBR, ok: result.isSuccess)
     }
 
     /// The person's yes to using their Claude plan here, asked once, with the notice the Mac app shows. "No" is the default.
