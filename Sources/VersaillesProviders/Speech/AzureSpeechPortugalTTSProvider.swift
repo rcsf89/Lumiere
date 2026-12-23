@@ -1,10 +1,191 @@
 import Foundation
 import VersaillesCore
 
-/// Official European Portuguese (`pt-PT`) neural voices available on Azure AI Speech
-/// (including the permanent Free F0 tier: 500,000 neural characters/month).
+/// Explicitly supported languages for Azure AI Speech Neural TTS in Lumière.
 ///
-/// Strictly limited to European Portuguese voices; never falls back to `pt-BR`.
+/// Portuguese is strictly locked to European Portuguese (`pt-PT`); `pt-BR` is never accepted
+/// or substituted as a fallback.
+public enum AzureNeuralLanguage: String, CaseIterable, Hashable, Codable, Sendable {
+    /// European Portuguese (Portugal).
+    case portuguesePortugal = "pt-PT"
+    /// British English.
+    case englishUK = "en-GB"
+    /// American English.
+    case englishUS = "en-US"
+    /// European Spanish (Spain).
+    case spanishSpain = "es-ES"
+    /// French (France).
+    case frenchFrance = "fr-FR"
+
+    /// Human-readable label in Portuguese.
+    public var displayName: String {
+        switch self {
+        case .portuguesePortugal: return "Português (Portugal)"
+        case .englishUK: return "Inglês (Reino Unido)"
+        case .englishUS: return "Inglês (EUA)"
+        case .spanishSpain: return "Espanhol (Espanha)"
+        case .frenchFrance: return "Francês (França)"
+        }
+    }
+
+    /// Resolves a BCP-47 locale strictly within the supported catalog.
+    /// Rejects `pt-BR` and unknown locales by returning `nil`.
+    public static func resolve(_ raw: String) -> AzureNeuralLanguage? {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        switch normalized {
+        case "pt-pt":
+            return .portuguesePortugal
+        case "en-gb":
+            return .englishUK
+        case "en-us", "en":
+            return .englishUS
+        case "es-es", "es":
+            return .spanishSpain
+        case "fr-fr", "fr":
+            return .frenchFrance
+        default:
+            return nil
+        }
+    }
+}
+
+/// Curated Azure AI Speech Neural voices available on the permanent Free F0 tier
+/// (500,000 neural characters/month) across PT-PT, English, Spanish, and French.
+///
+/// Never includes `pt-BR` voices and never silently substitutes another variant.
+public enum AzureNeuralVoice: String, CaseIterable, Hashable, Codable, Sendable {
+    // MARK: European Portuguese (pt-PT)
+    case ptPTRaquel = "pt-PT-RaquelNeural"
+    case ptPTDuarte = "pt-PT-DuarteNeural"
+    case ptPTFernanda = "pt-PT-FernandaNeural"
+
+    // MARK: English (en-GB / en-US)
+    case enGBSonia = "en-GB-SoniaNeural"
+    case enGBRyan = "en-GB-RyanNeural"
+    case enUSAvaMultilingual = "en-US-AvaMultilingualNeural"
+    case enUSAndrewMultilingual = "en-US-AndrewMultilingualNeural"
+    case enUSAria = "en-US-AriaNeural"
+    case enUSGuy = "en-US-GuyNeural"
+
+    // MARK: Spanish (es-ES)
+    case esESElvira = "es-ES-ElviraNeural"
+    case esESAlvaro = "es-ES-AlvaroNeural"
+    case esESAbril = "es-ES-AbrilNeural"
+
+    // MARK: French (fr-FR)
+    case frFRDenise = "fr-FR-DeniseNeural"
+    case frFRHenri = "fr-FR-HenriNeural"
+    case frFRVivienneMultilingual = "fr-FR-VivienneMultilingualNeural"
+    case frFRRemyMultilingual = "fr-FR-RemyMultilingualNeural"
+
+    /// Primary BCP-47 language of this voice.
+    public var language: AzureNeuralLanguage {
+        switch self {
+        case .ptPTRaquel, .ptPTDuarte, .ptPTFernanda:
+            return .portuguesePortugal
+        case .enGBSonia, .enGBRyan:
+            return .englishUK
+        case .enUSAvaMultilingual, .enUSAndrewMultilingual, .enUSAria, .enUSGuy:
+            return .englishUS
+        case .esESElvira, .esESAlvaro, .esESAbril:
+            return .spanishSpain
+        case .frFRDenise, .frFRHenri, .frFRVivienneMultilingual, .frFRRemyMultilingual:
+            return .frenchFrance
+        }
+    }
+
+    /// Whether this voice is an Azure Multilingual Neural voice.
+    public var isMultilingual: Bool {
+        switch self {
+        case .enUSAvaMultilingual, .enUSAndrewMultilingual,
+             .frFRVivienneMultilingual, .frFRRemyMultilingual:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Human-readable label shown in the Lumière voice selector.
+    public var displayName: String {
+        switch self {
+        case .ptPTRaquel: return "Raquel (PT-PT Neural)"
+        case .ptPTDuarte: return "Duarte (PT-PT Neural)"
+        case .ptPTFernanda: return "Fernanda (PT-PT Neural)"
+        case .enGBSonia: return "Sonia (EN-GB Neural)"
+        case .enGBRyan: return "Ryan (EN-GB Neural)"
+        case .enUSAvaMultilingual: return "Ava (EN-US Multilingual Neural)"
+        case .enUSAndrewMultilingual: return "Andrew (EN-US Multilingual Neural)"
+        case .enUSAria: return "Aria (EN-US Neural)"
+        case .enUSGuy: return "Guy (EN-US Neural)"
+        case .esESElvira: return "Elvira (ES-ES Neural)"
+        case .esESAlvaro: return "Álvaro (ES-ES Neural)"
+        case .esESAbril: return "Abril (ES-ES Neural)"
+        case .frFRDenise: return "Denise (FR-FR Neural)"
+        case .frFRHenri: return "Henri (FR-FR Neural)"
+        case .frFRVivienneMultilingual: return "Vivienne (FR-FR Multilingual Neural)"
+        case .frFRRemyMultilingual: return "Rémy (FR-FR Multilingual Neural)"
+        }
+    }
+
+    /// All curated Azure neural voices belonging to `language`.
+    public static func voices(for language: AzureNeuralLanguage) -> [AzureNeuralVoice] {
+        allCases.filter { $0.language == language }
+    }
+
+    /// Recommended default voice for `language`.
+    public static func defaultVoice(for language: AzureNeuralLanguage) -> AzureNeuralVoice {
+        switch language {
+        case .portuguesePortugal: return .ptPTRaquel
+        case .englishUK: return .enGBSonia
+        case .englishUS: return .enUSAvaMultilingual
+        case .spanishSpain: return .esESElvira
+        case .frenchFrance: return .frFRDenise
+        }
+    }
+
+    /// Resolves a voice identifier strictly within the curated Azure neural catalog.
+    /// Accepts either the full Azure short name (`pt-PT-RaquelNeural`, `en-GB-SoniaNeural`, etc.)
+    /// or the unique short name (`raquel`, `duarte`, `sonia`, `ava`, `elvira`, `denise`, `vivienne`, etc.).
+    /// Rejects any `pt-BR-*` or unapproved voice by returning `nil`.
+    public static func resolve(_ raw: String?) -> AzureNeuralVoice? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let exact = AzureNeuralVoice(rawValue: trimmed) {
+            return exact
+        }
+        let lower = trimmed.lowercased()
+        if let caseInsensitive = allCases.first(where: { $0.rawValue.lowercased() == lower }) {
+            return caseInsensitive
+        }
+        switch lower {
+        case "raquel": return .ptPTRaquel
+        case "duarte": return .ptPTDuarte
+        case "fernanda": return .ptPTFernanda
+        case "sonia": return .enGBSonia
+        case "ryan": return .enGBRyan
+        case "ava": return .enUSAvaMultilingual
+        case "andrew": return .enUSAndrewMultilingual
+        case "aria": return .enUSAria
+        case "guy": return .enUSGuy
+        case "elvira": return .esESElvira
+        case "alvaro", "álvaro": return .esESAlvaro
+        case "abril": return .esESAbril
+        case "denise": return .frFRDenise
+        case "henri": return .frFRHenri
+        case "vivienne": return .frFRVivienneMultilingual
+        case "remy", "rémy": return .frFRRemyMultilingual
+        default:
+            return nil
+        }
+    }
+}
+
+/// Official European Portuguese (`pt-PT`) neural voices available on Azure AI Speech
+/// (kept as a focused PT-PT subset for backwards compatibility).
 public enum AzurePortugalVoice: String, CaseIterable, Hashable, Codable, Sendable {
     /// Natural female European Portuguese neural voice (default recommendation).
     case raquel = "pt-PT-RaquelNeural"
@@ -13,20 +194,22 @@ public enum AzurePortugalVoice: String, CaseIterable, Hashable, Codable, Sendabl
     /// Expressive female European Portuguese neural voice.
     case fernanda = "pt-PT-FernandaNeural"
 
-    /// Human-readable label shown in the Lumière voice selector.
-    public var displayName: String {
+    /// Corresponding entry in the expanded multilingual ``AzureNeuralVoice`` catalog.
+    public var neuralVoice: AzureNeuralVoice {
         switch self {
-        case .raquel: return "Raquel (PT-PT Neural)"
-        case .duarte: return "Duarte (PT-PT Neural)"
-        case .fernanda: return "Fernanda (PT-PT Neural)"
+        case .raquel: return .ptPTRaquel
+        case .duarte: return .ptPTDuarte
+        case .fernanda: return .ptPTFernanda
         }
     }
 
+    /// Human-readable label shown in the Lumière voice selector.
+    public var displayName: String { neuralVoice.displayName }
+
     /// Strict BCP-47 locale enforced in SSML `<speak xml:lang="...">`.
-    public static let locale = "pt-PT"
+    public static let locale = AzureNeuralLanguage.portuguesePortugal.rawValue
 
     /// Resolves a voice identifier strictly within the European Portuguese neural catalog.
-    /// Accepts either the full Azure short name (`pt-PT-RaquelNeural`) or the short key (`raquel`).
     /// Rejects any non-`pt-PT` voice (such as `pt-BR-*` or `en-US-*`) by returning `nil`.
     public static func resolve(_ raw: String?) -> AzurePortugalVoice? {
         guard let raw else { return nil }
@@ -48,7 +231,7 @@ public enum AzurePortugalVoice: String, CaseIterable, Hashable, Codable, Sendabl
     }
 }
 
-/// Configuration for the opt-in Azure AI Speech Neural PT-PT TTS provider.
+/// Configuration for the opt-in Azure AI Speech Neural TTS provider (PT-PT, EN, ES, FR).
 public struct AzureSpeechPortugalConfiguration: Sendable {
     /// Maximum characters accepted per single synthesis request.
     public static let maxInputCharacters = 4_000
@@ -63,8 +246,13 @@ public struct AzureSpeechPortugalConfiguration: Sendable {
     public var region: String
     /// Azure Speech subscription key (`Ocp-Apim-Subscription-Key`), kept in ``Secret``.
     public var apiKey: Secret?
-    /// Selected European Portuguese neural voice.
-    public var defaultVoice: AzurePortugalVoice
+    /// Selected Azure neural voice across supported languages (default: `pt-PT-RaquelNeural`).
+    public var defaultNeuralVoice: AzureNeuralVoice
+    /// Convenience PT-PT voice property (returns `.raquel` when `defaultNeuralVoice` is non-PT-PT).
+    public var defaultVoice: AzurePortugalVoice {
+        get { AzurePortugalVoice(rawValue: defaultNeuralVoice.rawValue) ?? .raquel }
+        set { defaultNeuralVoice = newValue.neuralVoice }
+    }
     /// Speaking rate multiplier clamped to `[0.65, 1.45]` (`1.0` = natural speed).
     public var speakingRate: Double
     /// Pitch adjustment in percent clamped to `[-15, 15]` (`0` = neutral).
@@ -80,9 +268,27 @@ public struct AzureSpeechPortugalConfiguration: Sendable {
         pitchPercent: Int = 0,
         userAgent: String = "Lumiere-Windows/1.0"
     ) {
+        self.init(
+            region: region,
+            apiKey: apiKey,
+            defaultNeuralVoice: defaultVoice.neuralVoice,
+            speakingRate: speakingRate,
+            pitchPercent: pitchPercent,
+            userAgent: userAgent
+        )
+    }
+
+    public init(
+        region: String = AzureSpeechPortugalConfiguration.defaultRegion,
+        apiKey: Secret?,
+        defaultNeuralVoice: AzureNeuralVoice,
+        speakingRate: Double = 1.0,
+        pitchPercent: Int = 0,
+        userAgent: String = "Lumiere-Windows/1.0"
+    ) {
         self.region = region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.apiKey = apiKey
-        self.defaultVoice = defaultVoice
+        self.defaultNeuralVoice = defaultNeuralVoice
         self.speakingRate = Self.clampedRate(speakingRate)
         self.pitchPercent = Self.clampedPitch(pitchPercent)
         self.userAgent = userAgent
@@ -92,13 +298,13 @@ public struct AzureSpeechPortugalConfiguration: Sendable {
     /// `options["rate"]`, `options["pitch"]`).
     public init(config: ProviderConfig, apiKey: Secret?) {
         let region = config.options["region"] ?? Self.defaultRegion
-        let voice = AzurePortugalVoice.resolve(config.options["voice"] ?? config.model) ?? .raquel
+        let voice = AzureNeuralVoice.resolve(config.options["voice"] ?? config.model) ?? .ptPTRaquel
         let rate = config.options["rate"].flatMap(Double.init) ?? 1.0
         let pitch = config.options["pitch"].flatMap(Int.init) ?? 0
         self.init(
             region: region,
             apiKey: apiKey,
-            defaultVoice: voice,
+            defaultNeuralVoice: voice,
             speakingRate: rate,
             pitchPercent: pitch
         )
@@ -138,7 +344,7 @@ public struct AzureSpeechPortugalConfiguration: Sendable {
     }
 }
 
-/// XML-safe SSML builder for Azure AI Speech European Portuguese synthesis.
+/// XML-safe SSML builder for Azure AI Speech neural synthesis.
 ///
 /// Escapes all XML metacharacters and strips control characters so arbitrary text
 /// can never inject raw SSML tags or directives.
@@ -177,10 +383,10 @@ public enum AzureSpeechPortugalSSML {
         return clamped > 0 ? "+\(clamped)%" : "\(clamped)%"
     }
 
-    /// Builds a strict `pt-PT` SSML document for Azure Speech.
+    /// Builds a strict SSML document for any curated ``AzureNeuralVoice``.
     public static func build(
         text: String,
-        voice: AzurePortugalVoice,
+        voice: AzureNeuralVoice,
         speakingRate: Double = 1.0,
         pitchPercent: Int = 0
     ) -> String {
@@ -188,21 +394,32 @@ public enum AzureSpeechPortugalSSML {
         let rateAttr = formatRate(speakingRate)
         let pitchAttr = formatPitch(pitchPercent)
         return """
-        <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="\(AzurePortugalVoice.locale)">\
+        <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="\(voice.language.rawValue)">\
         <voice name="\(voice.rawValue)">\
         <prosody rate="\(rateAttr)" pitch="\(pitchAttr)">\(escaped)</prosody>\
         </voice>\
         </speak>
         """
     }
+
+    /// Backwards-compatible overload for ``AzurePortugalVoice``.
+    public static func build(
+        text: String,
+        voice: AzurePortugalVoice,
+        speakingRate: Double = 1.0,
+        pitchPercent: Int = 0
+    ) -> String {
+        build(text: text, voice: voice.neuralVoice, speakingRate: speakingRate, pitchPercent: pitchPercent)
+    }
 }
 
-/// Opt-in streaming European Portuguese (`pt-PT`) neural text-to-speech provider backed
-/// by Microsoft Azure AI Speech (compatible with the permanent Free F0 tier).
+/// Opt-in streaming neural text-to-speech provider backed by Microsoft Azure AI Speech
+/// (compatible with the permanent Free F0 tier: 500,000 neural characters/month).
 ///
-/// - Requests raw `raw-24khz-16bit-mono-pcm` so streamed bytes map directly to ``AudioChunk``
-///   values with odd-byte carryover alignment.
-/// - Strictly enforces European Portuguese (`pt-PT`) voices with zero fallback to `pt-BR`.
+/// - Supports European Portuguese (`pt-PT`), English (`en-GB`, `en-US`), Spanish (`es-ES`),
+///   and French (`fr-FR`) curated neural voices.
+/// - Strictly refuses `pt-BR` and mismatched voice/locale pairs with zero silent fallback.
+/// - Streams raw `raw-24khz-16bit-mono-pcm` directly to ``AudioChunk`` with odd-byte alignment.
 /// - Never logs or leaks the subscription key in errors.
 public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchecked Sendable {
     public let id: ProviderID
@@ -214,8 +431,8 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
     private let transport: any HTTPTransport
 
     public init(
-        id: ProviderID = ProviderID(rawValue: "azure-speech-pt-pt"),
-        displayName: String = "Azure AI Speech Neural (PT-PT)",
+        id: ProviderID = ProviderID(rawValue: "azure-speech-neural"),
+        displayName: String = "Azure AI Speech Neural (PT-PT / EN / ES / FR)",
         configuration: AzureSpeechPortugalConfiguration,
         transport: any HTTPTransport
     ) {
@@ -228,21 +445,18 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
     public convenience init(config: ProviderConfig, apiKey: Secret?, transport: any HTTPTransport) {
         self.init(
             id: config.id,
-            displayName: "Azure AI Speech Neural (PT-PT)",
+            displayName: "Azure AI Speech Neural (PT-PT / EN / ES / FR)",
             configuration: AzureSpeechPortugalConfiguration(config: config, apiKey: apiKey),
             transport: transport
         )
     }
 
-    /// Validates that a caller-supplied locale does not request another Portuguese variant or language.
-    /// Empty strings or `pt-PT` / `pt_PT` are accepted; `pt-BR` or other locales are explicitly refused.
+    /// Validates that a caller-supplied locale belongs to the supported catalog (`pt-PT`, `en-GB`,
+    /// `en-US`, `es-ES`, `fr-FR`) or is empty. `pt-BR` and unsupported locales are explicitly refused.
     public static func isAcceptableLocale(_ locale: String) -> Bool {
-        let normalized = locale
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "_", with: "-")
-            .lowercased()
-        if normalized.isEmpty { return true }
-        return normalized == "pt-pt"
+        let trimmed = locale.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        return AzureNeuralLanguage.resolve(trimmed) != nil
     }
 
     /// Maps Azure Speech HTTP status codes into safe, actionable PT-PT errors without leaking secrets.
@@ -258,7 +472,7 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
             )
         case 400:
             return .invalidInput(
-                "Pedido SSML rejeitado pelo Azure Speech (HTTP 400). Verifica a voz PT-PT seleccionada."
+                "Pedido SSML rejeitado pelo Azure Speech (HTTP 400). Verifica a voz neural seleccionada."
             )
         default:
             return .providerUnavailable(
@@ -283,24 +497,44 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                 ))
                 return
             }
-            guard Self.isAcceptableLocale(locale) else {
-                continuation.finish(throwing: VersaillesError.invalidInput(
-                    "Azure AI Speech no Lumière suporta exclusivamente português de Portugal (pt-PT). Pedido '\(locale)' recusado sem fallback."
-                ))
-                return
+
+            let trimmedLocale = locale.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestedLanguage: AzureNeuralLanguage?
+            if trimmedLocale.isEmpty {
+                requestedLanguage = nil
+            } else {
+                guard let resolvedLang = AzureNeuralLanguage.resolve(trimmedLocale) else {
+                    continuation.finish(throwing: VersaillesError.invalidInput(
+                        "Idioma '\(locale)' não suportado no Azure AI Speech do Lumière (suportados: pt-PT, en-GB, en-US, es-ES, fr-FR; nunca recorre a pt-BR)."
+                    ))
+                    return
+                }
+                requestedLanguage = resolvedLang
             }
 
-            let resolvedVoice: AzurePortugalVoice
+            let resolvedVoice: AzureNeuralVoice
             if let requestedVoice = voice?.trimmingCharacters(in: .whitespacesAndNewlines), !requestedVoice.isEmpty {
-                guard let matched = AzurePortugalVoice.resolve(requestedVoice) else {
+                guard let matched = AzureNeuralVoice.resolve(requestedVoice) else {
                     continuation.finish(throwing: VersaillesError.invalidInput(
-                        "Voz '\(requestedVoice)' não pertence ao catálogo neural PT-PT suportado (Raquel, Duarte ou Fernanda). Nenhum fallback foi usado."
+                        "Voz '\(requestedVoice)' não pertence ao catálogo neural Azure suportado (PT-PT, EN-GB, EN-US, ES-ES, FR-FR). Nenhum fallback foi usado."
+                    ))
+                    return
+                }
+                if let requestedLanguage, matched.language != requestedLanguage {
+                    continuation.finish(throwing: VersaillesError.invalidInput(
+                        "A voz '\(matched.rawValue)' (\(matched.language.rawValue)) não corresponde ao idioma pedido '\(requestedLanguage.rawValue)'. Nenhum fallback foi usado."
                     ))
                     return
                 }
                 resolvedVoice = matched
+            } else if let requestedLanguage {
+                if configuration.defaultNeuralVoice.language == requestedLanguage {
+                    resolvedVoice = configuration.defaultNeuralVoice
+                } else {
+                    resolvedVoice = AzureNeuralVoice.defaultVoice(for: requestedLanguage)
+                }
             } else {
-                resolvedVoice = configuration.defaultVoice
+                resolvedVoice = configuration.defaultNeuralVoice
             }
 
             guard let endpoint = configuration.endpointURL else {

@@ -168,7 +168,56 @@ struct AzureSpeechPortugalTTSProviderTests {
         }
     }
 
-    @Test("capability policy enforces opt-in, validated endpoint/voice, and strict pt-PT for Azure Speech")
+    @Test("multilingual catalog supports PT-PT, EN-GB, EN-US, ES-ES, and FR-FR while rejecting PT-BR")
+    func multilingualCatalogResolution() {
+        #expect(AzureNeuralVoice.resolve("pt-PT-RaquelNeural") == .ptPTRaquel)
+        #expect(AzureNeuralVoice.resolve("sonia") == .enGBSonia)
+        #expect(AzureNeuralVoice.resolve("ava") == .enUSAvaMultilingual)
+        #expect(AzureNeuralVoice.resolve("en-US-AriaNeural") == .enUSAria)
+        #expect(AzureNeuralVoice.resolve("elvira") == .esESElvira)
+        #expect(AzureNeuralVoice.resolve("álvaro") == .esESAlvaro)
+        #expect(AzureNeuralVoice.resolve("denise") == .frFRDenise)
+        #expect(AzureNeuralVoice.resolve("vivienne") == .frFRVivienneMultilingual)
+        #expect(AzureNeuralVoice.resolve("rémy") == .frFRRemyMultilingual)
+        #expect(AzureNeuralVoice.resolve("pt-BR-FranciscaNeural") == nil)
+        #expect(AzureNeuralVoice.resolve("alloy") == nil)
+
+        #expect(AzureNeuralVoice.voices(for: .portuguesePortugal).count == 3)
+        #expect(AzureNeuralVoice.voices(for: .englishUK).count == 2)
+        #expect(AzureNeuralVoice.voices(for: .englishUS).count == 4)
+        #expect(AzureNeuralVoice.voices(for: .spanishSpain).count == 3)
+        #expect(AzureNeuralVoice.voices(for: .frenchFrance).count == 4)
+    }
+
+    @Test("synthesize selects language-matched voices for EN, ES, FR and rejects voice/locale mismatch")
+    func synthesizeSupportsEnglishSpanishFrenchAndRejectsMismatch() async throws {
+        let transport = RecordingStreamTransport(chunks: [Data([0x10, 0x20])])
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: AzureSpeechPortugalConfiguration(region: "westeurope", apiKey: Secret("azure-secret-test")),
+            transport: transport
+        )
+
+        // English (UK) explicit voice
+        for try await _ in provider.synthesize("Good evening!", voice: "sonia", locale: "en-GB") {}
+        // Spanish (Spain) default voice for es-ES
+        for try await _ in provider.synthesize("¡Hola!", voice: nil, locale: "es-ES") {}
+        // French (France) explicit multilingual voice
+        for try await _ in provider.synthesize("Bonjour!", voice: "vivienne", locale: "fr-FR") {}
+
+        #expect(transport.requests.count == 3)
+        let bodies = transport.requests.map { String(decoding: $0.body ?? Data(), as: UTF8.self) }
+        #expect(bodies[0].contains("xml:lang=\"en-GB\"") && bodies[0].contains("en-GB-SoniaNeural"))
+        #expect(bodies[1].contains("xml:lang=\"es-ES\"") && bodies[1].contains("es-ES-ElviraNeural"))
+        #expect(bodies[2].contains("xml:lang=\"fr-FR\"") && bodies[2].contains("fr-FR-VivienneMultilingualNeural"))
+
+        // Mismatched voice and locale must fail closed without sending HTTP
+        await #expect(throws: VersaillesError.self) {
+            for try await _ in provider.synthesize("Bonjour!", voice: "raquel", locale: "fr-FR") {}
+        }
+        #expect(transport.requests.count == 3)
+    }
+
+    @Test("capability policy enforces opt-in, validated endpoint/voice, and allowed locales (PT-PT/EN/ES/FR, never PT-BR)")
     func capabilityPolicyEnforcesAzureSpeechRules() {
         let withoutOptIn = VoiceAndVisionCapabilityPolicy.evaluate(
             .textToSpeech,
@@ -194,16 +243,18 @@ struct AzureSpeechPortugalTTSProviderTests {
         )
         #expect(!ptBRDenied.isAllowed)
 
-        let allowed = VoiceAndVisionCapabilityPolicy.evaluate(
-            .textToSpeech,
-            context: ModalityEvaluationContext(
-                provider: .azureSpeechPortugalTTS,
-                userOptedIn: true,
-                endpointValidated: true,
-                modelValidated: true,
-                locale: "pt-PT"
+        for locale in ["pt-PT", "en-GB", "en-US", "es-ES", "fr-FR"] {
+            let allowed = VoiceAndVisionCapabilityPolicy.evaluate(
+                .textToSpeech,
+                context: ModalityEvaluationContext(
+                    provider: .azureSpeechPortugalTTS,
+                    userOptedIn: true,
+                    endpointValidated: true,
+                    modelValidated: true,
+                    locale: locale
+                )
             )
-        )
-        #expect(allowed.isAllowed)
+            #expect(allowed.isAllowed)
+        }
     }
 }

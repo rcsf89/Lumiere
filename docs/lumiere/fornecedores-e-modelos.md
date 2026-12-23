@@ -19,4 +19,19 @@ Os modelos locais não vêm incluídos na aplicação. Escolhe um servidor que j
 
 A opção de imagens continua separada. A presença de um modelo no catálogo não demonstra que aceite imagens. Se houver um proxy no ambiente do processo, o pedido ao servidor local é recusado; o endereço do proxy não é mostrado. Uma ligação de loopback restringe o destino da aplicação, mas não garante que o próprio servidor nunca encaminhe dados para fora.
 
+### Azure AI Speech Neural (TTS opcional — Plano F0 gratuito)
+
+Para quem procura uma voz neural menos genérica do que a síntese clássica local SAPI/WinRT, o Lumière integra o fornecedor opcional (*opt-in*) **Azure AI Speech Neural** (`AzureSpeechPortugalTTSProvider.swift`), compatível com o plano gratuito permanente **Free F0** da Microsoft (500.000 caracteres neurais por mês).
+
+- **Catálogo explícito (16 vozes neurais):**
+  - **Português de Portugal (`pt-PT`):** `pt-PT-RaquelNeural` (por omissão), `pt-PT-DuarteNeural`, `pt-PT-FernandaNeural`
+  - **Inglês — Reino Unido (`en-GB`):** `en-GB-SoniaNeural`, `en-GB-RyanNeural`
+  - **Inglês — EUA (`en-US`):** `en-US-AvaMultilingualNeural`, `en-US-AndrewMultilingualNeural`, `en-US-AriaNeural`, `en-US-GuyNeural`
+  - **Espanhol — Espanha (`es-ES`):** `es-ES-ElviraNeural`, `es-ES-AlvaroNeural`, `es-ES-AbrilNeural`
+  - **Francês — França (`fr-FR`):** `fr-FR-DeniseNeural`, `fr-FR-HenriNeural`, `fr-FR-VivienneMultilingualNeural`, `fr-FR-RemyMultilingualNeural`
+- **Regras de segurança e fidelidade:**
+  - Exige *opt-in* explícito, região Azure oficial validada (ex. `westeurope`, sem SSRF) e chave de subscrição própria (`Ocp-Apim-Subscription-Key`, nunca exposta em logs ou erros).
+  - Em Português, aceita exclusivamente `pt-PT`; pedidos `pt-BR` ou pares voz/idioma incoerentes são recusados sem *fallback* silencioso.
+  - Todo o texto é escapado em XML/SSML antes do envio, com *streaming* directo em PCM 24 kHz mono e preservação da resposta escrita em caso de erro ou limite de quota (HTTP 429).
+
 Esta revisão é de código. Não constitui um ensaio da interface, da voz, da visão nem de uma instalação nova.

@@ -40,7 +40,7 @@ public enum ProviderProfileKind: String, CaseIterable, Hashable, Codable, Sendab
     case localOfflinePortugalSTT
     /// Windows local WinRT/SAPI European Portuguese (pt-PT) text-to-speech engine.
     case windowsLocalPortugalTTS
-    /// Opt-in Azure AI Speech Neural European Portuguese (pt-PT) text-to-speech (Free F0 / BYOK).
+    /// Opt-in Azure AI Speech Neural TTS (PT-PT, EN-GB, EN-US, ES-ES, FR-FR; Free F0 / BYOK).
     case azureSpeechPortugalTTS
     /// Apple platform speech services.
     case appleSpeech
@@ -84,10 +84,23 @@ public enum ProviderProfileKind: String, CaseIterable, Hashable, Codable, Sendab
     /// Whether this provider strictly requires European Portuguese (`pt-PT`) without variant fallback.
     public var requiresStrictPortugalLocale: Bool {
         switch self {
-        case .localOfflinePortugalSTT, .windowsLocalPortugalTTS, .azureSpeechPortugalTTS:
+        case .localOfflinePortugalSTT, .windowsLocalPortugalTTS:
             return true
         default:
             return false
+        }
+    }
+
+    /// Explicit allowlist of speech locales when a provider restricts supported languages/variants.
+    /// `nil` means the provider does not enforce a fixed locale allowlist at the policy layer.
+    public var allowedSpeechLocales: Set<String>? {
+        switch self {
+        case .localOfflinePortugalSTT, .windowsLocalPortugalTTS:
+            return ["pt-pt"]
+        case .azureSpeechPortugalTTS:
+            return ["pt-pt", "en-gb", "en-us", "es-es", "fr-fr"]
+        default:
+            return nil
         }
     }
 }
@@ -345,9 +358,9 @@ public enum VoiceAndVisionCapabilityPolicy: Sendable {
                 return denied(provider: provider, modality: modality, reason: .missingValidatedModel, isRemote: isRemote)
             }
             if (modality == .speechToText || modality == .textToSpeech),
-               provider.requiresStrictPortugalLocale,
+               let allowedLocales = provider.allowedSpeechLocales,
                let locale = context.locale,
-               !isPortugalPortugueseLocale(locale) {
+               !allowedLocales.contains(normalizeLocale(locale)) {
                 return denied(provider: provider, modality: modality, reason: .unsupportedLocaleVariant, isRemote: isRemote)
             }
             return ModalityPolicyDecision(isAllowed: true, provider: provider, modality: modality)
@@ -366,11 +379,11 @@ public enum VoiceAndVisionCapabilityPolicy: Sendable {
         }
     }
 
-    private static func isPortugalPortugueseLocale(_ locale: String) -> Bool {
+    private static func normalizeLocale(_ locale: String) -> String {
         locale
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "_", with: "-")
-            .lowercased() == "pt-pt"
+            .lowercased()
     }
 
     private static func denied(
