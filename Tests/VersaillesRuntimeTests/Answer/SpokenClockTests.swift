@@ -136,6 +136,14 @@ struct SpokenClockTests {
         #expect(await testClock(language: "en-US").answer(said, locale: "en-US") == expected)
     }
 
+    @Test func europeanPortugueseOutputFollowsTheSpeechChoice() async {
+        #expect(SpokenClock.outputLocale(heard: "pt-PT", preferredLanguages: ["en-US", "pt-BR"]) == "pt_PT")
+        #expect(SpokenClock.outputLocale(heard: "PT_pt", preferredLanguages: ["pt-BR"]) == "pt_PT")
+        #expect(SpokenClock.outputLocale(heard: "", preferredLanguages: ["pt-PT"]) == "pt_PT")
+        let clock = testClock(language: "en-US", zone: "Europe/Lisbon")
+        #expect(await clock.answer("que dia é hoje", locale: "pt-PT") == "Terça-feira, 22 de dezembro de 2026")
+    }
+
     @Test func theHourIsWrittenAsTheMacHasIt() async {
         #expect(await testClock(uses24Hour: false).answer("que horas são", locale: "pt-BR") == "8:12 PM")
         #expect(await testClock(language: "en-US", uses24Hour: false).answer("what time is it in Tokyo", locale: "en-US")

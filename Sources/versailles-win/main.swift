@@ -67,7 +67,7 @@ func printUsage() {
       versailles-win hardware
       versailles-win permissions
       versailles-win secrets <set|status|delete> <name> [value]
-      versailles-win speak "<text>" [--locale pt-BR]
+      versailles-win speak "<text>" [--locale pt-PT|pt-BR|en-US]
 
     Run options:
       --model MODEL                 explicit vision model (no environment fallback)
@@ -1111,7 +1111,7 @@ func secretsCommand(_ arguments: [String]) async throws -> Int {
 
 func speak(_ arguments: [String]) async throws -> Int {
     var parts = arguments
-    var locale = "pt-BR"
+    var locale = SpeechLanguage.currentLocale()
     if let index = parts.firstIndex(of: "--locale"), index + 1 < parts.count {
         locale = parts[index + 1]
         parts.removeSubrange(index...(index + 1))

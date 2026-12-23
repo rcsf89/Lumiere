@@ -58,6 +58,16 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    /// The Windows voice uses the user's explicit preference, including for
+    /// short, locally generated status messages. Keep Mac's prior system-language rule.
+    public static func preferredReplyLanguages() -> [String] {
+        #if os(Windows)
+        [currentLocale()]
+        #else
+        Locale.preferredLanguages
+        #endif
+    }
+
     /// The selector in Settings › Voice.
     public static func settingTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         appText("Idioma da fala", "Speech language", preferredLanguages: preferredLanguages)

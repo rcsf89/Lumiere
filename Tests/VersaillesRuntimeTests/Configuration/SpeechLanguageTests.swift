@@ -67,6 +67,17 @@ struct SpeechLanguageTests {
         #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["en-US"]) } == ["Automatic", "Português (Portugal)", "Português (Brasil)", "English"])
     }
 
+    @Test func europeanPortugueseMessagesPreserveTheOtherVariants() {
+        #expect(SpokenMessages.writing(preferredLanguages: ["pt-PT"]) == "A escrever")
+        #expect(SpokenMessages.writing(preferredLanguages: ["pt-BR"]) == "Escrevendo")
+        #expect(SpokenMessages.writing(preferredLanguages: ["en-US"]) == "Writing")
+        #expect(SpokenMessages.alreadyPlaying(preferredLanguages: ["pt-PT"]) == "Já está a reproduzir")
+        #expect(SpokenMessages.tabNotConfirmed(preferredLanguages: ["pt-PT"]).contains("separador"))
+        #expect(SpokenMessages.tabNotConfirmed(preferredLanguages: ["pt-BR"]).contains("aba"))
+        #expect(SpokenMessages.tabNotConfirmed(preferredLanguages: ["en-US"]).contains("tab"))
+        #expect(SpokenMessages.withheldData([.password], preferredLanguages: ["pt-PT"])?.contains("palavra-passe") == true)
+    }
+
     /// Setup saved in one language opens in the language of the system.
     @Test func everySetupTextExistsInBothLanguages() {
         for step in OnboardingStep.allCases {

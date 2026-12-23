@@ -14,18 +14,34 @@ struct SpokenClock: Sendable {
     }
     var places: PlaceNames = .shared
 
+    /// The recognition/typed locale is an explicit Windows speech preference.
+    /// On Mac preserve the system-language rule unless the speaker chose PT-PT;
+    /// a system set to Portugal must never be treated as Brazil.
+    static func outputLocale(heard: String, preferredLanguages: [String]) -> String {
+        let input = heard.replacingOccurrences(of: "_", with: "-").lowercased()
+        if input == "pt-pt" { return "pt_PT" }
+        #if os(Windows)
+        if input == "pt-br" { return "pt_BR" }
+        if input.hasPrefix("en") { return "en_US" }
+        #endif
+        let system = preferredLanguages.first?.replacingOccurrences(of: "_", with: "-").lowercased() ?? ""
+        if system == "pt-pt" { return "pt_PT" }
+        return system.hasPrefix("pt") ? "pt_BR" : "en_US"
+    }
+
     /// What to say to `request`; nil when it is not for this Mac to answer. `locale`: the language it was heard in.
     func answer(_ request: String, locale: String, wakeWords: Set<String> = []) async -> String? {
         guard let question = ClockQuestion.read(request, wakeWords: wakeWords) else { return nil }
         let now = now(), here = timeZone()
-        let portuguese = preferredLanguages().first?.lowercased().hasPrefix("pt") ?? false
-        let language = Locale(identifier: portuguese ? "pt_BR" : "en_US")
+        let languageCode = Self.outputLocale(heard: locale, preferredLanguages: preferredLanguages())
+        let portuguese = languageCode.lowercased().hasPrefix("pt")
+        let language = Locale(identifier: languageCode)
 
         var there = here
         var named: PlaceNames.Place?
         if let place = question.place {
             let heard = locale.lowercased().hasPrefix(question.portuguese ? "pt" : "en")
-                ? locale : (question.portuguese ? "pt_BR" : "en_US")
+                ? locale : (question.portuguese ? (portuguese ? languageCode : "pt_BR") : "en_US")
             guard let found = await places.find(place, countryOnly: question.article, language: heard) else { return nil }
             // Every zone the name may stand for has to show the same clock now.
             let zones = found.zones.compactMap { TimeZone(identifier: $0) }
