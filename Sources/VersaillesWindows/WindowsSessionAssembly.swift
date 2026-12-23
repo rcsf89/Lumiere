@@ -311,6 +311,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let sessionLock = NSLock()
     private let stateLock = NSLock()
     private var session: SessionCoordinator?
+    private var sessionGeneration: UInt64 = 0
     private var secureRectsTask: Task<Void, Never>?
     private var silentMode: Bool
 
@@ -382,6 +383,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// secure-field refresh loop. The assembly can `start()` again.
     public func stop() async {
         let current = sessionLock.withLock { () -> SessionCoordinator? in
+            sessionGeneration &+= 1
             let current = session
             session = nil
             return current
@@ -400,6 +402,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// provider/key changes apply without restarting the app.
     public func reloadConfiguration() async {
         let current = sessionLock.withLock { () -> SessionCoordinator? in
+            sessionGeneration &+= 1
             let current = session
             session = nil
             return current
@@ -410,13 +413,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func ensureSession() async {
-        if sessionLock.withLock({ session != nil }) { return }
+        guard let generation = sessionLock.withLock({ session == nil ? sessionGeneration : nil }) else { return }
         // Build outside the lock (makeSession awaits providers); the claim
         // below is atomic so a racing caller drops its duplicate instead of
         // starting a second coordinator.
         let coordinator = await makeSession()
         let claimed = sessionLock.withLock { () -> Bool in
-            if session != nil { return false }
+            if session != nil || generation != sessionGeneration { return false }
             session = coordinator
             return true
         }
@@ -488,7 +491,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     private func buildRegistry() async -> ProviderRegistry {
         let factory = ProviderFactory(secretStore: secrets, transport: URLSessionTransport())
-        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
+        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
         // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
         let words = PersonalWords.load().words
         if !words.isEmpty {
@@ -659,8 +662,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// True when the saved configuration has at least one enabled provider.
     public func hasEnabledProviders() async -> Bool {
-        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        return configuration.providers.contains { $0.enabled }
+        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
+        return configuration.providers.contains { $0.enabled && configuration.sessionProviderPolicy.select($0) != nil }
     }
 
     /// Current silent-mode flag (settings window toggle).
@@ -707,10 +710,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Flat JSON describing the current configuration for
     /// `WindowsUIHost.showSettings`.
     public func settingsStateJSON() async -> String {
-        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        let primary = configuration.providers.first { $0.enabled && $0.effectiveKind == .generator }
-            ?? configuration.providers.first { $0.enabled }
-        let speech = configuration.providers.first {
+        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
+        let active = configuration.providers.filter(\.enabled).compactMap { configuration.sessionProviderPolicy.select($0) }
+        let primary = active.first { $0.effectiveKind == .generator } ?? active.first
+        let speech = active.first {
             $0.enabled && $0.type == .openAISpeech && $0.effectiveKind == .speechToText
         }
         // "none" is a real offline choice: no service, key lookup, endpoint or model.
@@ -720,7 +723,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         var hasApiKey = false
         var shareForDecision = false
         if let primary {
-            if primary.openCodePlan == .go {
+            if let server = primary.options["localServer"], Self.isLocalPreset(server) {
+                providerType = server.lowercased()
+            } else if primary.openCodePlan == .go {
                 providerType = Self.openCodeGoLabel
             } else if primary.openCodePlan == .balance {
                 providerType = Self.openCodeLabel
@@ -752,6 +757,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         var object: [String: Any] = [
             "providerType": providerType,
+            "sessionProviderPolicy": configuration.sessionProviderPolicy.rawValue,
+            "supportsVision": primary?.capabilities.contains(.imageInput) ?? false,
             "baseURL": baseURL,
             "model": model,
             "hasApiKey": hasApiKey,
@@ -817,22 +824,48 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             let entries = rawWords.split(whereSeparator: { $0 == "," || $0.isNewline }).map(String.init)
             PersonalWords(entries).save()
         }
-        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
+        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
         // Without the person's yes to the risk nothing about the provider changes.
         let label = Self.stringValue(object, "providerType")
-        if label == "none" {
-            // Keep the user's presets/keys but deactivate *all* roles including vision and speech.
+        guard let policy = Self.draftPolicy(object) else {
+            uiHost?.settingsSetTestResult(message: "Modo de fornecedor desconhecido. Nada foi alterado nos fornecedores.", ok: false)
+            return
+        }
+        configuration.sessionProviderPolicy = policy
+        if label == "none" || Self.isLocalPreset(label) {
+            var selected: ConfiguredProvider?
+            if label != "none" {
+                guard let entry = Self.localEntry(from: object) else {
+                    uiHost?.settingsSetTestResult(message: Self.localValidationNotice, ok: false)
+                    return
+                }
+                selected = entry
+            }
+            // A single selection never revives a cached remote, secret, vision fallback or STT.
+            // Keep unrelated presets inert so a later explicit choice can reuse them.
             for index in configuration.providers.indices { configuration.providers[index].enabled = false }
+            if let selected {
+                configuration.providers.removeAll { $0.id == selected.id }
+                configuration.providers.append(selected)
+            }
             do { try configurationStore.save(configuration) } catch {
                 await stop()
-                uiHost?.settingsSetTestResult(message: "Não foi possível guardar a opção sem fornecedor.", ok: false)
+                uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
                 return
             }
+            // Changing the policy does not prewarm or start the new model.
             await stop()
             return
         }
-        guard Self.isSelectableProvider(label) else { return }
+        guard policy == .configured else {
+            uiHost?.settingsSetTestResult(message: "O modo local não permite fornecedores remotos. Nada foi enviado.", ok: false)
+            return
+        }
+        guard Self.isSelectableProvider(label), !model.isEmpty else {
+            uiHost?.settingsSetTestResult(message: "Escolha um fornecedor e indique o modelo. Nada foi enviado.", ok: false)
+            return
+        }
         if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
             uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
             return
@@ -850,7 +883,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 // Replace whichever managed generator entry was active so
                 // switching presets in Settings never leaves two primaries.
                 configuration.providers.removeAll {
-                    ["primary", "quebragalho", "quebragalho-anthropic", "opencode"].contains($0.id.rawValue)
+                    ["primary", "quebragalho", "quebragalho-anthropic", "opencode", "ollama", "lmstudio"].contains($0.id.rawValue)
                         || $0.type == .claudeCodeSubscription
                 }
                 configuration.providers.append(provider)
@@ -901,8 +934,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 options: ["kind": "speechToText"]
             ))
         }
-        try? configurationStore.save(configuration)
-        await reloadConfiguration()
+        do { try configurationStore.save(configuration) } catch {
+            uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
+            return
+        }
+        await stop() // The next user invocation creates the new session, never the settings window.
     }
 
     /// Tests the provider described by the settings JSON without saving it,
@@ -912,6 +948,27 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let label = Self.stringValue(object, "providerType")
+        guard let policy = Self.draftPolicy(object) else {
+            uiHost?.settingsSetTestResult(message: "Modo de fornecedor desconhecido. Nada foi enviado.", ok: false)
+            return
+        }
+        if Self.isLocalPreset(label) {
+            guard let entry = Self.localEntry(from: object) else {
+                uiHost?.settingsSetTestResult(message: Self.localValidationNotice, ok: false)
+                return
+            }
+            // Restricted numeric origin + keyless preset + redirect/proxy/cookie-free transport.
+            // The test probes the local server's model catalogue, never the microphone or screen.
+            let tester = ProviderConnectionTester(secretStore: secrets, transport: URLSessionTransport.forLoopbackModels())
+            let report = await tester.test(entry)
+            uiHost?.settingsSetTestResult(message: report.isSuccess
+                ? "O servidor local respondeu. O modelo ainda não foi executado." : "O teste ao servidor local falhou.", ok: report.isSuccess)
+            return
+        }
+        guard Self.permitsExternalTest(draft: policy, saved: try? configurationStore.load().sessionProviderPolicy) else {
+            uiHost?.settingsSetTestResult(message: "Para testar um fornecedor externo, escolha e guarde primeiro o modo configurado.", ok: false)
+            return
+        }
         guard Self.isSelectableProvider(label) else {
             uiHost?.settingsSetTestResult(message: "Não foi escolhido um fornecedor.", ok: false)
             return
@@ -944,10 +1001,42 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return true
     }
 
-    /// Secret reference for the provider selected in the settings window.
-    /// QuebraGalho presets use the canonical preset refs (also mapped by
-    /// `EnvironmentSecretStore`); other types keep the legacy
-    /// `provider.<type>.apikey` naming so previously saved keys stay reachable.
+    /// Unsaved settings may narrow the active network policy, never widen it.
+    static func permitsExternalTest(draft: SessionProviderPolicy, saved: SessionProviderPolicy?) -> Bool {
+        draft == .configured && saved == .configured
+    }
+
+    private static let localValidationNotice = "Indique um modelo local e um endereço de loopback, sem chave nem transcrição remota."
+
+    private static func isLocalPreset(_ label: String) -> Bool {
+        ["ollama", "lmstudio"].contains(label.lowercased())
+    }
+
+    private static func draftPolicy(_ object: [String: Any]) -> SessionProviderPolicy? {
+        guard let raw = object["sessionProviderPolicy"] else { return .localOnly }
+        guard let name = raw as? String else { return nil }
+        return SessionProviderPolicy(rawValue: name)
+    }
+
+    /// The same gate applies to both the save button and the unsaved connection test.
+    /// A named local preset never accepts credentials, STT or an external server, even in mixed mode.
+    static func localEntry(from object: [String: Any]) -> ConfiguredProvider? {
+        let label = stringValue(object, "providerType").lowercased()
+        let model = stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isLocalPreset(label), !model.isEmpty, stringValue(object, "apiKey").isEmpty,
+              !boolValue(object, "hasApiKey"), !boolValue(object, "sttEnabled") else { return nil }
+        let vision = object["supportsVision"] as? Bool == true
+        var entry = label == "ollama"
+            ? ConfiguredProvider.ollama(model: model, enabled: true, supportsVision: vision)
+            : ConfiguredProvider.lmStudio(model: model, enabled: true, supportsVision: vision)
+        let raw = stringValue(object, "baseURL").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            guard let url = URL(string: raw) else { return nil }
+            entry.baseURL = url
+        }
+        return SessionProviderPolicy.localOnly.select(entry)
+    }
+
     private static func isSelectableProvider(_ label: String) -> Bool {
         ["QuebraGalho", "QuebraGalho (Anthropic)", openCodeLabel, openCodeGoLabel, openRouterLabel,
          claudeSubscriptionLabel, "openAICompatible", "anthropic", "gemini", "jev"].contains(label)

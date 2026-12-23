@@ -184,6 +184,7 @@ struct WindowsSessionAssemblySettingsTests {
     ) -> String {
         var object: [String: Any] = [
             "providerType": providerType,
+            "sessionProviderPolicy": "configured",
             "baseURL": baseURL,
             "model": model,
             "apiKey": apiKey,
@@ -211,6 +212,8 @@ struct WindowsSessionAssemblySettingsTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let state = settingsObject(await assembly.settingsStateJSON())
         #expect(state["providerType"] as? String == "none")
+        #expect(state["sessionProviderPolicy"] as? String == "localOnly")
+        #expect(state["supportsVision"] as? Bool == false)
         #expect(state["baseURL"] as? String == "")
         #expect(state["model"] as? String == "")
         #expect(state["hasApiKey"] as? Bool == false)
@@ -235,6 +238,51 @@ struct WindowsSessionAssemblySettingsTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         await assembly.applySettings(json: settingsJSON(providerType: "unknown", baseURL: "https://example.invalid", model: "fixture"))
         #expect(await !assembly.hasEnabledProviders())
+    }
+
+    @Test("local preset persists explicit vision but disables previous cloud and transcription")
+    func localSelectionIsExclusiveAndRoundTrips() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try store.save(ProvidersConfiguration(providers: [.openAI(), .openAISpeechToText(enabled: true)],
+                                              sessionProviderPolicy: .configured))
+        await assembly.applySettings(json: #"{"sessionProviderPolicy":"localOnly","providerType":"lmstudio","baseURL":"http://localhost:1234/v1","model":"installed","supportsVision":true}"#)
+        let saved = try store.load()
+        #expect(saved.sessionProviderPolicy == .localOnly)
+        #expect(saved.providers.filter(\.enabled).map(\.id.rawValue) == ["lmstudio"])
+        let state = settingsObject(await assembly.settingsStateJSON())
+        #expect(state["sessionProviderPolicy"] as? String == "localOnly")
+        #expect(state["providerType"] as? String == "lmstudio")
+        #expect(state["baseURL"] as? String == "http://127.0.0.1:1234/v1")
+        #expect(state["sttEnabled"] as? Bool == false)
+        #expect(state["hasApiKey"] as? Bool == false)
+        #expect(state["supportsVision"] as? Bool == true)
+    }
+
+    @Test("the same guard for saving and testing rejects secrets, relayed models and nonlocal URLs")
+    func rejectsNonLocalInputsBeforeAnyTest() {
+        let base: [String: Any] = ["providerType": "ollama", "model": "installed"]
+        #expect(WindowsSessionAssembly.localEntry(from: base)?.capabilities.contains(.imageInput) == false)
+        for (k,v) in [("baseURL", "https://remote.invalid/v1"), ("apiKey", "unused"), ("hasApiKey", "true"),
+                      ("sttEnabled", "true"), ("model", "a:cloud"), ("model", ""), ("providerType", "gemini")] {
+            var form = base
+            form[k] = v
+            #expect(WindowsSessionAssembly.localEntry(from: form) == nil)
+        }
+        #expect(!WindowsSessionAssembly.permitsExternalTest(draft: .configured, saved: .localOnly))
+        #expect(!WindowsSessionAssembly.permitsExternalTest(draft: .configured, saved: nil))
+        #expect(!WindowsSessionAssembly.permitsExternalTest(draft: .localOnly, saved: .configured))
+        #expect(WindowsSessionAssembly.permitsExternalTest(draft: .configured, saved: .configured))
+    }
+
+    @Test("a missing or unknown policy in the form does not enable a cloud service")
+    func noImplicitConfiguredMode() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: #"{"providerType":"gemini","model":"example"}"#)
+        #expect(try store.loadIfPresent() == nil)
+        await assembly.applySettings(json: #"{"providerType":"gemini","model":"example","sessionProviderPolicy":"typo"}"#)
+        #expect(try store.loadIfPresent() == nil)
     }
 
     @Test("applySettings persists the QuebraGalho preset and its key")
