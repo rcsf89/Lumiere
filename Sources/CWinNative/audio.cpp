@@ -557,25 +557,41 @@ std::wstring utf8ToWide(const char* text) {
     return out;
 }
 
-bool wideContainsCI(const wchar_t* haystack, const char* needleUtf8) {
-    if (!haystack || !needleUtf8 || !*needleUtf8) return false;
-    const std::wstring needle = utf8ToWide(needleUtf8);
-    if (needle.empty()) return false;
-    // Case-insensitive substring search on the ASCII-folded forms.
-    std::wstring hayLower;
-    hayLower.reserve(std::wcslen(haystack));
-    for (const wchar_t* p = haystack; *p; ++p) {
-        wchar_t c = *p;
-        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
-        hayLower.push_back(c);
+// SAPI stores semicolon-separated hexadecimal LANGIDs in Attributes/Language.
+// Match the actual language attribute, not an ambiguous fragment of the token ID.
+constexpr bool sapiLanguageMatches(const wchar_t* list, unsigned wanted) {
+    if (!list || wanted == 0) return false;
+    while (*list) {
+        while (*list == L' ' || *list == L'\t') ++list;
+        unsigned value = 0, digits = 0;
+        for (; *list; ++list) {
+            const wchar_t c = *list;
+            int hex = c >= L'0' && c <= L'9' ? c - L'0'
+                    : c >= L'A' && c <= L'F' ? c - L'A' + 10
+                    : c >= L'a' && c <= L'f' ? c - L'a' + 10 : -1;
+            if (hex < 0) break;
+            if (digits < 4) value = value * 16u + static_cast<unsigned>(hex);
+            ++digits;
+        }
+        while (*list == L' ' || *list == L'\t') ++list;
+        if (digits >= 1 && digits <= 4 && (!*list || *list == L';') && value == wanted) return true;
+        while (*list && *list != L';') ++list;
+        if (*list) ++list;
     }
-    std::wstring needleLower;
-    needleLower.reserve(needle.size());
-    for (wchar_t c : needle) {
-        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
-        needleLower.push_back(c);
-    }
-    return hayLower.find(needleLower) != std::wstring::npos;
+    return false;
+}
+static_assert(sapiLanguageMatches(L"409; 0816 ;416", 0x0816));
+static_assert(!sapiLanguageMatches(L"0416", 0x0816)); // pt-BR is not pt-PT
+static_assert(!sapiLanguageMatches(L"1816;0816invalid;00816", 0x0816));
+
+bool voiceSupportsLanguage(ISpObjectToken* token, LANGID language) {
+    ComPtr<ISpDataKey> attributes;
+    if (!token || FAILED(token->OpenKey(L"Attributes", attributes.out())) || !attributes) return false;
+    LPWSTR languages = nullptr;
+    if (FAILED(attributes->GetStringValue(L"Language", &languages)) || !languages) return false;
+    const bool match = sapiLanguageMatches(languages, language);
+    CoTaskMemFree(languages);
+    return match;
 }
 
 // Extracts a contiguous byte span from a GetData VARIANT (SAFEARRAY of
@@ -646,12 +662,18 @@ int versailles_win_sapi_synthesize(
         if (FAILED(format->put_Type(SAFT24kHz16BitMono))) goto done;
         if (FAILED(memAuto->putref_Format(format.get()))) goto done;
 
-        // Prefer a voice whose token id mentions the requested locale
-        // (token ids look like "...\\TTS_MS_EN-US_ZIRA_11.0").
+        // A Portugal request never silently switches to the Brazilian/system
+        // voice. Non-PT-PT requests retain the legacy default if necessary.
         if (locale_utf8 && *locale_utf8) {
+            std::wstring name = utf8ToWide(locale_utf8);
+            for (auto& ch : name) if (ch == L'_') ch = L'-';
+            const bool requireExact = CompareStringOrdinal(name.c_str(), -1, L"pt-PT", -1, TRUE) == CSTR_EQUAL;
+            const LCID localeId = LocaleNameToLCID(name.c_str(), 0);
+            const LANGID language = LANGIDFROMLCID(localeId);
+            bool selected = false;
             ComPtr<ISpObjectTokenCategory> category;
             ComPtr<IEnumSpObjectTokens> tokens;
-            if (SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_INPROC_SERVER,
+            if (localeId && SUCCEEDED(CoCreateInstance(CLSID_SpObjectTokenCategory, nullptr, CLSCTX_INPROC_SERVER,
                                            IID_ISpObjectTokenCategory, ppv(category))) && category &&
                 SUCCEEDED(category->SetId(SPCAT_VOICES, FALSE)) &&
                 SUCCEEDED(category->EnumTokens(nullptr, nullptr, tokens.out())) && tokens) {
@@ -660,17 +682,14 @@ int versailles_win_sapi_synthesize(
                     for (ULONG i = 0; i < count; ++i) {
                         ComPtr<ISpObjectToken> token;
                         if (FAILED(tokens->Item(i, token.out())) || !token) continue;
-                        LPWSTR id = nullptr;
-                        if (FAILED(token->GetId(&id)) || !id) continue;
-                        const bool match = wideContainsCI(id, locale_utf8);
-                        CoTaskMemFree(id);
-                        if (match) {
-                            voice->SetVoice(token.get());
+                        if (voiceSupportsLanguage(token.get(), language) && SUCCEEDED(voice->SetVoice(token.get()))) {
+                            selected = true;
                             break;
                         }
                     }
                 }
             }
+            if (requireExact && !selected) { result = 3; goto done; }
         }
 
         if (FAILED(voice->SetOutput(memStream.get(), TRUE))) goto done;
@@ -680,7 +699,7 @@ int versailles_win_sapi_synthesize(
             if (wide.empty()) goto done;
             spoken = SysAllocStringLen(wide.c_str(), static_cast<UINT>(wide.size()));
             if (!spoken) goto done;
-            if (FAILED(voice->Speak(spoken, SPF_DEFAULT, nullptr))) goto done;
+            if (FAILED(voice->Speak(spoken, SPF_IS_NOT_XML, nullptr))) goto done;
         }
 
         if (FAILED(memAuto->GetData(&data))) goto done;

@@ -30,6 +30,15 @@ import Testing
 
     private static func at(_ place: Int) -> Expected { .intent(.tab(.position(place))) }
 
+    @Test func europeanPortugueseTabNamesAndBoundaries() {
+        #expect(TabCommands.parse(words: ["muda", "para", "o", "proximo", "separador"]) == .step(offset: 1))
+        #expect(TabCommands.parse(words: ["separador", "anterior"]) == .step(offset: -1))
+        #expect(TabCommands.parse(words: ["segundo", "separador"]) == .select(.position(2)))
+        #expect(TabCommands.parse(words: ["ultimo", "separador"]) == .select(.last))
+        #expect(TabCommands.parse(words: ["fecha", "o", "separador", "privado"]) == nil)
+        #expect(TabCommands.parse(words: ["muda", "o", "separador", "e", "fecha", "o", "browser"]) == nil)
+    }
+
     /// 40 and more requests: the open microphone and the shortcut read them the same.
     private static let bench: [(String, Expected)] = [
         ("próxima aba", .keys(next, 1)),

@@ -13,8 +13,8 @@ import VersaillesCore
 /// in Phase 2 and removed; a compile-time test in
 /// `AppleConformanceRegressionTests` pins the conformances.
 public enum AppleSpeechLocales {
-    /// Locales shipped by the default Apple providers (BCP-47).
-    public static let supported: [String] = ["pt-BR", "en-US"]
+    /// Locales the adapter can request. Actual availability depends on the system and installed assets.
+    public static let supported: [String] = ["pt-PT", "pt-BR", "en-US"]
 
     /// Converts a BCP-47 locale (`pt-BR`) to a Speech locale identifier (`pt_BR`).
     public static func speechIdentifier(forBCP47 locale: String) -> String {

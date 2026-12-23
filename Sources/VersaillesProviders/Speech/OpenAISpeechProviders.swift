@@ -30,7 +30,7 @@ public struct OpenAISpeechConfiguration: Sendable {
         defaultVoice: String = "alloy",
         ttsResponseFormat: String = "pcm",
         ttsSampleRate: Int = 24_000,
-        sttLocales: [String] = ["pt-BR", "en-US"],
+        sttLocales: [String] = ["pt-PT", "pt-BR", "en-US"],
         sttPrompt: String? = nil
     ) {
         self.baseURL = baseURL
@@ -55,7 +55,7 @@ public struct OpenAISpeechConfiguration: Sendable {
             defaultVoice: config.options["voice"] ?? "alloy",
             ttsResponseFormat: config.options["responseFormat"] ?? "pcm",
             ttsSampleRate: Int(config.options["sampleRate"] ?? "") ?? 24_000,
-            sttLocales: config.options["locales"].map { $0.split(separator: ",").map(String.init) } ?? ["pt-BR", "en-US"],
+            sttLocales: config.options["locales"].map { $0.split(separator: ",").map(String.init) } ?? ["pt-PT", "pt-BR", "en-US"],
             sttPrompt: (prompt?.isEmpty == false) ? prompt : nil
         )
     }
@@ -231,7 +231,14 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
             MultipartFormData.Part(name: "language", value: Data(locale.utf8)),
             MultipartFormData.Part(name: "response_format", value: Data("json".utf8)),
         ]
-        if let prompt = configuration.sttPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+        // The wire protocol accepts "pt", not a region. A short orthographic hint
+        // distinguishes Portugal without assuming a vendor-specific dialect field.
+        // This is a hint, not a guarantee of the recognizer's regional accuracy.
+        let portugal = displayLocale.replacingOccurrences(of: "_", with: "-").lowercased() == "pt-pt"
+        let hint = portugal ? "Português de Portugal: ecrã, ficheiro, separador, rato, telemóvel." : nil
+        let prompt = [hint, configuration.sttPrompt].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        if !prompt.isEmpty {
             parts.append(MultipartFormData.Part(name: "prompt", value: Data(prompt.utf8)))
         }
         var headers = configuration.authorizationHeader()
@@ -287,7 +294,7 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
     }
 
     static func bcp47Locale(_ displayLocale: String) -> String {
-        let parts = displayLocale.split(separator: "-")
+        let parts = displayLocale.split(whereSeparator: { $0 == "-" || $0 == "_" })
         guard parts.count == 2 else { return displayLocale }
         return "\(parts[0].lowercased())-\(parts[1].uppercased())"
     }

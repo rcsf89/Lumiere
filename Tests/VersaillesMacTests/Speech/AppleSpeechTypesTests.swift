@@ -23,7 +23,7 @@ struct AppleSpeechLocalesTests {
 
     @Test("Defaults ship pt-BR and en-US")
     func defaults() {
-        #expect(AppleSpeechLocales.supported == ["pt-BR", "en-US"])
+        #expect(AppleSpeechLocales.supported == ["pt-PT", "pt-BR", "en-US"])
     }
 }
 
@@ -93,7 +93,7 @@ struct AppleSpeechNoTCCTests {
     @available(macOS 26, *)
     func localeGate() async throws {
         let provider = AppleSpeechProvider()
-        #expect(await provider.supportedLocales() == ["pt-BR", "en-US"])
+        #expect(await provider.supportedLocales() == ["pt-PT", "pt-BR", "en-US"])
         do {
             _ = try await provider.makeSession(locale: "fr-FR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
             Issue.record("Expected unsupported locale to throw")

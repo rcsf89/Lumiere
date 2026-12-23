@@ -18,15 +18,19 @@ struct SpeechLanguageTests {
 
     @Test(arguments: [
         (["pt-BR"], "US", "pt-BR"),
-        (["en-US", "pt-PT"], "US", "pt-BR"),
+        (["en-US", "pt-PT"], "US", "pt-PT"),
+        (["pt_BR", "pt-PT"], "PT", "pt-BR"),
+        (["pt-Latn-PT"], "BR", "pt-PT"),
+        (["pt"], "PT", "pt-PT"),
         (["en-US"], "BR", "pt-BR"),
-        (["en-GB"], "PT", "pt-BR"),
+        (["en-GB"], "PT", "pt-PT"),
         (["en-US"], "US", "en-US"),
         (["de-DE"], nil, "en-US"),
         ([], nil, "en-US"),
     ] as [([String], String?, String)])
     func automaticSpeechFollowsAnyLanguageOrTheRegion(languages: [String], region: String?, expected: String) {
         #expect(SpeechLanguage.automatic.locale(preferredLanguages: languages, region: region) == expected)
+        #expect(SpeechLanguage.portuguesePortugal.locale(preferredLanguages: languages, region: region) == "pt-PT")
         #expect(SpeechLanguage.portuguese.locale(preferredLanguages: languages, region: region) == "pt-BR")
         #expect(SpeechLanguage.english.locale(preferredLanguages: languages, region: region) == "en-US")
         #expect(WakeSettings.recognizerLocale(language: .automatic, preferredLanguages: languages, region: region) == expected)
@@ -36,7 +40,15 @@ struct SpeechLanguageTests {
         let name = "SpeechLanguageTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
+        #if os(Windows)
+        #expect(SpeechLanguage.current(in: defaults) == .portuguesePortugal)
+        #else
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
+        #endif
+        defaults.set(SpeechLanguage.portuguesePortugal.rawValue, forKey: SpeechLanguage.defaultsKey)
+        #expect(SpeechLanguage.currentLocale(in: defaults) == "pt-PT")
+        defaults.set("portuguese", forKey: SpeechLanguage.defaultsKey)
+        #expect(SpeechLanguage.currentLocale(in: defaults) == "pt-BR")
         defaults.set(SpeechLanguage.english.rawValue, forKey: SpeechLanguage.defaultsKey)
         #expect(SpeechLanguage.current(in: defaults) == .english)
         #expect(SpeechLanguage.currentLocale(in: defaults) == "en-US")
@@ -47,8 +59,8 @@ struct SpeechLanguageTests {
     @Test func theSelectorReadsInBothLanguages() {
         #expect(SpeechLanguage.settingTitle(preferredLanguages: ["pt-BR"]) == "Idioma da fala")
         #expect(SpeechLanguage.settingTitle(preferredLanguages: ["en-US"]) == "Speech language")
-        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["pt-BR"]) } == ["Automático", "Português", "English"])
-        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["en-US"]) } == ["Automatic", "Português", "English"])
+        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["pt-BR"]) } == ["Automático", "Português (Portugal)", "Português (Brasil)", "English"])
+        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["en-US"]) } == ["Automatic", "Português (Portugal)", "Português (Brasil)", "English"])
     }
 
     /// Setup saved in one language opens in the language of the system.

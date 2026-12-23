@@ -35,11 +35,11 @@ public enum TabCommands {
     static let maximumSteps = 10
 
     /// "aba" as recognizers write it.
-    private static let tabNouns: Set<String> = ["aba", "abba", "haba", "tab", "guia"]
+    private static let tabNouns: Set<String> = ["aba", "abba", "haba", "tab", "guia", "separador"]
     /// Whether `words` speak of one tab ("fecha essa aba"), and not of the window or of several tabs.
     public static func namesOneTab(words: [String]) -> Bool { !tabNouns.isDisjoint(with: words) }
 
-    private static let pluralNouns: Set<String> = ["abas", "abbas", "tabs", "guias"]
+    private static let pluralNouns: Set<String> = ["abas", "abbas", "tabs", "guias", "separadores"]
     /// "guia" is a tab only in the feminine: "o guia" is a book or a person.
     private static let masculineWords: Set<String> = [
         "o", "no", "do", "ao", "pro", "um", "esse", "este", "proximo", "primeiro", "segundo", "terceiro", "ultimo",
@@ -82,7 +82,7 @@ public enum TabCommands {
     ]
     /// A name that starts with one of these asks for a tab that is not there yet, or for others.
     private static let notNameStarts: Set<String> = [
-        "nova", "novo", "anonima", "privada", "outra", "outras", "atual", "another", "e", "and",
+        "nova", "novo", "anonima", "anonimo", "privada", "privado", "outro", "outra", "outras", "atual", "another", "e", "and",
     ]
     /// "aperta tab", "press the tab key": the key, not a tab.
     private static let keyWords: Set<String> = [
@@ -207,7 +207,7 @@ public enum TabCommands {
         }
         guard tabNouns.contains(noun) || (count != nil && pluralNouns.contains(noun)) else { return nil }
         let steps = min(max(count ?? 1, 1), maximumSteps)
-        if nextWords.contains(way) { return steps }
+        if nextWords.contains(way) || (noun == "separador" && way == "proximo") { return steps }
         if previousWords.contains(way) { return -steps }
         return nil
     }
@@ -222,8 +222,8 @@ public enum TabCommands {
         guard rest.count >= 2 else { return nil }
 
         if rest.count == 2 {
-            if tabNouns.contains(rest[0]), let place = place(rest[1], cardinal: true) { return place }
-            if tabNouns.contains(rest[1]), let place = place(rest[0], cardinal: false) { return place }
+            if tabNouns.contains(rest[0]), let place = place(ordinal(rest[1], for: rest[0]), cardinal: true) { return place }
+            if tabNouns.contains(rest[1]), let place = place(ordinal(rest[0], for: rest[1]), cardinal: false) { return place }
         }
         if rest.count == 3, tabNouns.contains(rest[0]), ["numero", "number"].contains(rest[1]),
            let place = place(rest[2], cardinal: true) {
@@ -256,6 +256,15 @@ public enum TabCommands {
             (name[index] == "e" || name[index] == "and")
                 && name[(index + 1)...].contains { MediaCommands.clauseVerbs.contains($0) || switchVerbs.contains($0) }
         }
+    }
+
+    /// Only change the grammatical gender immediately next to the PT-PT noun;
+    /// do not rewrite a site name, a transcript or any dictated text.
+    private static func ordinal(_ word: String, for noun: String) -> String {
+        guard noun == "separador", word.last == "o" else { return word }
+        let feminine = String(word.dropLast()) + "a"
+        return (ordinals[feminine] != nil || lastWords.contains(feminine) || secondToLastWords.contains(feminine))
+            ? feminine : word
     }
 
     private static func place(_ word: String, cardinal: Bool) -> TabTarget? {

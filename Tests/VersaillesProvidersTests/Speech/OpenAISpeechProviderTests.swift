@@ -36,8 +36,9 @@ struct OpenAISpeechProviderTests {
         )
     }
 
-    @Test("STT buffers chunks and uploads one WAV on finishInput")
-    func sttUploadsWAVOnFinish() async throws {
+    @Test("STT preserves variant in transcript but sends an ISO language and a PT-PT-only hint",
+          arguments: ["pt-BR", "pt-PT", "en-US"])
+    func sttUploadsWAVOnFinish(locale: String) async throws {
         let transport = MockHTTPTransport(routes: [
             MockHTTPRoute(
                 url: sttURL,
@@ -46,8 +47,8 @@ struct OpenAISpeechProviderTests {
         ])
         let provider = OpenAISpeechToTextProvider(configuration: configuration(), transport: transport)
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
-        let session = try await provider.makeSession(locale: "pt-BR", format: format)
-        #expect(await provider.supportedLocales() == ["pt-BR", "en-US"])
+        let session = try await provider.makeSession(locale: locale, format: format)
+        #expect(await provider.supportedLocales() == ["pt-PT", "pt-BR", "en-US"])
 
         let collect = Task { () throws -> [Transcript] in
             var results: [Transcript] = []
@@ -65,7 +66,7 @@ struct OpenAISpeechProviderTests {
         #expect(transcripts.count == 1)
         #expect(transcripts.first?.text == "olá, Versailles")
         #expect(transcripts.first?.isFinal == true)
-        #expect(transcripts.first?.locale == "pt-BR")
+        #expect(transcripts.first?.locale == locale)
         #expect(transcripts.first?.providerID == "openai-stt")
 
         let requests = transport.recordedRequests()
@@ -80,7 +81,9 @@ struct OpenAISpeechProviderTests {
         #expect(bodyText.contains("audio.wav"))
         #expect(bodyText.contains("whisper-1"))
         #expect(bodyText.contains(">pt<") == false) // language is sent as a plain field value
-        #expect(bodyText.contains("\r\npt\r\n") || bodyText.contains("pt\r\n"))
+        let language = locale.hasPrefix("pt-") ? "pt" : "en"
+        #expect(bodyText.contains("\r\n\(language)\r\n"))
+        #expect(bodyText.contains("Português de Portugal:") == (locale == "pt-PT"))
     }
 
     @Test("STT surfaces HTTP errors as VersaillesError.http with a redacted preview")

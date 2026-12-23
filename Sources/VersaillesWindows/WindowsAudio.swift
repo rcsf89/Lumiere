@@ -277,6 +277,12 @@ public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unche
                         )
                     }
                 }
+                if status == 3 {
+                    continuation.finish(throwing: VersaillesError.unsupported(
+                        "Não foi possível selecionar uma voz local em português de Portugal. Não foi usada outra voz."
+                    ))
+                    return
+                }
                 guard status == 0, let samples, sampleCount > 0, sampleRate > 0 else {
                     continuation.finish(throwing: VersaillesError.system(operation: "sapi.synthesize", code: Int32(status)))
                     return

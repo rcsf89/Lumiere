@@ -3,14 +3,22 @@ import Foundation
 /// The language the person speaks to the app, and the one it speaks back in.
 public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
     case automatic
-    case portuguese
+    case portuguesePortugal
+    case portuguese // Existing stored preference: Brazilian Portuguese.
     case english
 
     public static let defaultsKey = "Versailles.speechLanguage"
 
-    /// The person's choice; automatic when there is none.
+    /// Keep the stored variant. A fresh Windows installation starts in European Portuguese.
     public static func current(in defaults: UserDefaults = .standard) -> SpeechLanguage {
-        defaults.string(forKey: defaultsKey).flatMap(SpeechLanguage.init(rawValue:)) ?? .automatic
+        guard let stored = defaults.string(forKey: defaultsKey) else {
+            #if os(Windows)
+            return .portuguesePortugal
+            #else
+            return .automatic
+            #endif
+        }
+        return SpeechLanguage(rawValue: stored) ?? .automatic
     }
 
     /// The locale for recognition and for the voice right now.
@@ -18,18 +26,30 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
         current(in: defaults).locale()
     }
 
-    /// Automatic is Portuguese when any language of this Mac is Portuguese, or its region is Brazil or Portugal.
+    /// In automatic mode an explicit Portuguese variant wins over the system region.
     public func locale(
         preferredLanguages: [String] = Locale.preferredLanguages,
         region: String? = Locale.current.region?.identifier
     ) -> String {
         switch self {
+        case .portuguesePortugal: return "pt-PT"
         case .portuguese: return "pt-BR"
         case .english: return "en-US"
         case .automatic:
-            let speaksPortuguese = preferredLanguages.contains { $0.lowercased().hasPrefix("pt") }
-                || ["BR", "PT"].contains(region?.uppercased() ?? "")
-            return speaksPortuguese ? "pt-BR" : "en-US"
+            let country = region?.uppercased()
+            for tag in preferredLanguages {
+                let parts = tag.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" })
+                guard parts.first == "pt" else { continue }
+                // A script may precede the region. Ignore extensions and private-use subtags.
+                let core = parts.dropFirst().prefix(while: { $0.count != 1 })
+                if let variant = core.first(where: { $0.count == 2 }) {
+                    if variant == "pt" { return "pt-PT" }
+                    if variant == "br" { return "pt-BR" }
+                }
+                return country == "PT" ? "pt-PT" : "pt-BR"
+            }
+            if country == "PT" { return "pt-PT" }
+            return country == "BR" ? "pt-BR" : "en-US"
         }
     }
 
@@ -42,7 +62,8 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
     public func title(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch self {
         case .automatic: appText("Automático", "Automatic", preferredLanguages: preferredLanguages)
-        case .portuguese: "Português"
+        case .portuguesePortugal: "Português (Portugal)"
+        case .portuguese: "Português (Brasil)"
         case .english: "English"
         }
     }
