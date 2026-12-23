@@ -1,5 +1,13 @@
 # Alterações — Lumière
 
+## 23/12/2026 — Ditado Azure STT, configuração Whisper Local Offline e guia de Voz e Ditado
+
+- **Azure AI Speech (STT + TTS no plano gratuito F0):** adicionada documentação e integração de configuração para **Ouvir com Azure (STT)** nas **Definições → Voz**, reutilizando a mesma região e chave F0 do TTS Neural (guardada exclusivamente no Cofre de Credenciais do Windows) para usufruir de **500 000 caracteres/mês (TTS)** e **5 horas/mês (STT)** sem ocupar disco, mantendo a desactivação automática em Modo Local (`.localOnly`) e a regra estrita de `pt-PT` sem *fallback* silencioso para `pt-BR`.
+- **Whisper Local Offline (`whisper.cpp`) nas Definições:** documentada a configuração de ditado 100% offline nas **Definições → Voz → Whisper Local (Offline)** com escolha entre 3 perfis GGML (`ggml-base.bin`, `ggml-small-q5_1.bin` e `ggml-large-v3-turbo-q5_0.bin`) e pasta local configurável pelo utilizador (ex.: `C:\LumiereWhisper`), sem inclusão de binários nem modelos pesados no repositório Git.
+- **Documentação:** criado o guia completo [Voz e ditado](voz-e-ditado.md) (incluindo passo a passo do Portal Azure, nota prática sobre `francecentral` face a `locationineligible`, tabela comparativa Whisper, impacto CPU/GPU e OpenAI/Groq `/audio/transcriptions`), e actualizados [Fornecedores e modelos](fornecedores-e-modelos.md), [Lista do que falta fazer](lista-do-que-falta-fazer.md) e `README.md`.
+
+**Assinatura de autoria:** Antigravity (Google Gemini), 23 de Dezembro de 2026. Apenas documentação actualizada nesta entrega; sem alterações de compilação, instalação, VM ou CI.
+
 ## 23/12/2026 — Fase A, alterações estáticas integradas
 
 Base Windows `8bd9566` e referência Mac `b5c5190` preservadas. A aplicação está em desenvolvimento; **não foi compilada nem executada**.

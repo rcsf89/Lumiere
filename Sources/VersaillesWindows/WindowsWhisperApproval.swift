@@ -156,3 +156,80 @@ public struct WindowsWhisperActivation: Sendable {
                                                    approvedModelBytes: modelBytes)
     }
 }
+
+/// Supported local offline Whisper.cpp GGML model profiles for Windows.
+public enum WindowsWhisperModelProfile: String, CaseIterable, Sendable {
+    /// ~155 MB total, rápido em CPU.
+    case base = "ggml-base.bin"
+    /// ~195 MB total, boa precisão pt-PT.
+    case smallQ5 = "ggml-small-q5_1.bin"
+    /// ~560 MB total, excelente precisão pt-PT/EN/ES/FR.
+    case largeV3TurboQ5 = "ggml-large-v3-turbo-q5_0.bin"
+
+    public var displayName: String {
+        switch self {
+        case .base: return "ggml-base.bin (~155 MB)"
+        case .smallQ5: return "ggml-small-q5_1.bin (~195 MB)"
+        case .largeV3TurboQ5: return "ggml-large-v3-turbo-q5_0.bin (~560 MB)"
+        }
+    }
+
+    public var estimatedDiskMB: Int {
+        switch self {
+        case .base: return 155
+        case .smallQ5: return 195
+        case .largeV3TurboQ5: return 560
+        }
+    }
+
+    public var estimatedRamMB: Int {
+        switch self {
+        case .base: return 256
+        case .smallQ5: return 384
+        case .largeV3TurboQ5: return 950
+        }
+    }
+
+    public static func from(rawOrDefault: String) -> WindowsWhisperModelProfile {
+        let trimmed = rawOrDefault.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self(rawValue: trimmed) ?? .base
+    }
+}
+
+/// User-local preferences for offline Whisper model profile and local folder path.
+/// Never performs network I/O or downloads; detection is a pure local read-only check.
+public enum WindowsWhisperLocalPreference {
+    public static let modelProfileKey = "Lumiere.whisperModelProfile"
+    public static let modelDirectoryKey = "Lumiere.whisperModelDirectory"
+
+    public static func modelProfile(defaults: UserDefaults = .standard) -> WindowsWhisperModelProfile {
+        let raw = defaults.string(forKey: modelProfileKey) ?? ""
+        return WindowsWhisperModelProfile.from(rawOrDefault: raw)
+    }
+
+    public static func setModelProfile(_ profile: WindowsWhisperModelProfile, defaults: UserDefaults = .standard) {
+        defaults.set(profile.rawValue, forKey: modelProfileKey)
+    }
+
+    public static func modelDirectory(defaults: UserDefaults = .standard) -> String {
+        (defaults.string(forKey: modelDirectoryKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func setModelDirectory(_ path: String, defaults: UserDefaults = .standard) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: modelDirectoryKey)
+        } else {
+            defaults.set(trimmed, forKey: modelDirectoryKey)
+        }
+    }
+
+    public static func detectedModelFileExists(defaults: UserDefaults = .standard) -> Bool {
+        let dir = modelDirectory(defaults: defaults)
+        guard !dir.isEmpty else { return false }
+        let profile = modelProfile(defaults: defaults)
+        let candidate = URL(fileURLWithPath: dir).appendingPathComponent(profile.rawValue).path
+        return FileManager.default.fileExists(atPath: candidate)
+    }
+}

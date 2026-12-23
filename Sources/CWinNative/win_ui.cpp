@@ -275,6 +275,10 @@ struct UiEngine {
     HWND settingsAzureRegion = nullptr;   // EDIT child
     HWND settingsAzureKey = nullptr;      // EDIT child (password)
     HWND settingsAzureVoice = nullptr;    // COMBOBOX child
+    HWND settingsAzureSttEnabled = nullptr; // coss::Switch
+    HWND settingsWhisperModel = nullptr;    // COMBOBOX child
+    HWND settingsWhisperDir = nullptr;      // EDIT child
+    bool whisperModelDetected = false;
     HWND settingsSilent = nullptr;     // coss::Switch
     HWND settingsBrowserHistory = nullptr; // coss::Switch
     HWND settingsLowersSound = nullptr;    // coss::Switch
@@ -328,6 +332,8 @@ struct UiEngine {
         RECT lblSttModel{}, boxSttModel{};
         RECT rowPersonalWords{}, boxPersonalWords{};
         RECT rowAzure{}, boxAzureRegion{}, boxAzureKey{}, listAzureVoice{}, swAzure{};
+        RECT rowAzureStt{}, swAzureStt{};
+        RECT rowWhisperLocal{}, listWhisperModel{}, boxWhisperDir{};
         RECT rowSilent{}, swSilent{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
         RECT speechLanguageLabel{}, speechLanguageList{}, sapiVoiceLabel{}, sapiVoiceList{};
@@ -1607,6 +1613,13 @@ void updateProviderFields(UiEngine* e) {
     if (e->settingsAzureRegion) EnableWindow(e->settingsAzureRegion, supportsAzureTts);
     if (e->settingsAzureKey) EnableWindow(e->settingsAzureKey, supportsAzureTts);
     if (e->settingsAzureVoice) EnableWindow(e->settingsAzureVoice, supportsAzureTts);
+    if (e->settingsAzureSttEnabled) {
+        EnableWindow(e->settingsAzureSttEnabled, supportsAzureTts);
+        if (!supportsAzureTts) e->controls[e->settingsAzureSttEnabled].on = false;
+        invalidateControl(e, e->settingsAzureSttEnabled);
+    }
+    if (e->settingsWhisperModel) EnableWindow(e->settingsWhisperModel, TRUE);
+    if (e->settingsWhisperDir) EnableWindow(e->settingsWhisperDir, TRUE);
     bool openCode = label == "OpenCode" || label == "OpenCode (Plano Go)";
     bool sharedKey = openCode || label == "QuebraGalho" || label == "QuebraGalho (Anthropic)";
     EnableWindow(e->settingsBaseURL, (none || localPreset || subscription || openCode) ? FALSE : TRUE);
@@ -3017,6 +3030,9 @@ constexpr int ID_SET_AZURE_ENABLED = 3022;
 constexpr int ID_SET_AZURE_REGION = 3023;
 constexpr int ID_SET_AZURE_KEY = 3024;
 constexpr int ID_SET_AZURE_VOICE = 3025;
+constexpr int ID_SET_AZURE_STT_ENABLED = 3026;
+constexpr int ID_SET_WHISPER_MODEL = 3027;
+constexpr int ID_SET_WHISPER_DIR = 3028;
 
 struct AzureVoiceOption {
     const char* id;
@@ -3044,6 +3060,23 @@ constexpr int kAzureVoiceOptionCount = static_cast<int>(sizeof(kAzureVoiceOption
 int azureVoiceIndexForId(const std::string& id) {
     for (int i = 0; i < kAzureVoiceOptionCount; ++i) {
         if (id == kAzureVoiceOptions[i].id) return i;
+    }
+    return 0;
+}
+
+struct WhisperModelOption {
+    const char* id;
+    const wchar_t* label;
+};
+constexpr WhisperModelOption kWhisperModelOptions[] = {
+    {"ggml-base.bin", L"ggml-base.bin (~155 MB)"},
+    {"ggml-small-q5_1.bin", L"ggml-small-q5_1.bin (~195 MB)"},
+    {"ggml-large-v3-turbo-q5_0.bin", L"ggml-large-v3-turbo-q5_0.bin (~560 MB)"},
+};
+constexpr int kWhisperModelOptionCount = static_cast<int>(sizeof(kWhisperModelOptions) / sizeof(kWhisperModelOptions[0]));
+int whisperModelIndexForId(const std::string& id) {
+    for (int i = 0; i < kWhisperModelOptionCount; ++i) {
+        if (id == kWhisperModelOptions[i].id) return i;
     }
     return 0;
 }
@@ -3139,6 +3172,11 @@ std::string settingsFormJSON(UiEngine* e) {
     LRESULT azureIdx = e->settingsAzureVoice ? SendMessageW(e->settingsAzureVoice, CB_GETCURSEL, 0, 0) : 0;
     if (azureIdx < 0 || azureIdx >= kAzureVoiceOptionCount) azureIdx = 0;
     json += "\"azureSpeechVoice\":\"" + std::string(kAzureVoiceOptions[azureIdx].id) + "\",";
+    json += "\"azureSpeechSttEnabled\":" + std::string(!e->localOnly && checkedOf(e->settingsAzureSttEnabled) ? "true" : "false") + ",";
+    LRESULT whisperIdx = e->settingsWhisperModel ? SendMessageW(e->settingsWhisperModel, CB_GETCURSEL, 0, 0) : 0;
+    if (whisperIdx < 0 || whisperIdx >= kWhisperModelOptionCount) whisperIdx = 0;
+    json += "\"whisperModelProfile\":\"" + std::string(kWhisperModelOptions[whisperIdx].id) + "\",";
+    json += "\"whisperModelDirectory\":\"" + jsonEscape(editTextUtf8(e->settingsWhisperDir)) + "\",";
     json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
     json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
     json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
@@ -3163,6 +3201,12 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int vIdx = azureVoiceIndexForId(jsonGetString(json, "azureSpeechVoice", "pt-PT-RaquelNeural"));
         SendMessageW(e->settingsAzureVoice, CB_SETCURSEL, vIdx, 0);
     }
+    setEditTextUtf8(e->settingsWhisperDir, jsonGetString(json, "whisperModelDirectory", ""));
+    if (e->settingsWhisperModel) {
+        int wIdx = whisperModelIndexForId(jsonGetString(json, "whisperModelProfile", "ggml-base.bin"));
+        SendMessageW(e->settingsWhisperModel, CB_SETCURSEL, wIdx, 0);
+    }
+    e->whisperModelDetected = jsonGetBool(json, "whisperModelDetected", false);
     e->settingsHardwareText = jsonGetString(json, "hardwareSummary", "");
     e->settingsPermissionsText = jsonGetString(json, "permissionsSummary", "");
     // API key: the field is always cleared on open; a cue banner tells the
@@ -3196,6 +3240,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setSwitch(e->settingsVision, jsonGetBool(json,isLocalPreset(e->selectedProvider) ? "supportsVision" : "allowRemoteVision",false));
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsAzureEnabled, jsonGetBool(json, "azureSpeechEnabled", false));
+    setSwitch(e->settingsAzureSttEnabled, jsonGetBool(json, "azureSpeechSttEnabled", false));
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", false));
     setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
@@ -3289,7 +3334,7 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     int rowH1 = px(38);
     int rowH2 = px(36);
     int sepH = px(8);
-    int panel2ContentH = rowH1 + px(6) + rowH2 + px(6) + rowH1 + sepH + rowH2 + px(6) + rowH2;
+    int panel2ContentH = rowH1 + px(6) + rowH2 + px(6) + rowH1 + px(6) + rowH2 + px(6) + rowH1 + sepH + rowH2 + px(6) + rowH2;
     int panel2H = panelPadY * 2 + panel2ContentH;
     int panelTop2 = y + headerH + framePad;
     L.frame2.left = padX; L.frame2.top = y; L.frame2.right = contentRight;
@@ -3332,6 +3377,21 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     L.boxAzureKey = {azKeyRight - azKeyW, azInputTop, azKeyRight, azInputTop + azInputH};
     int azRegRight = L.boxAzureKey.left - azGap;
     L.boxAzureRegion = {azRegRight - azRegW, azInputTop, azRegRight, azInputTop + azInputH};
+    cy += rowH1 + px(6);
+    // Row 4: Azure AI Speech STT (opt-in, reuses Azure region + F0 key).
+    L.rowAzureStt = {p2x, cy, p2x + p2w, cy + rowH2};
+    L.swAzureStt = {L.panel2.right - panelPadX - px(38), cy + (rowH2 - px(22)) / 2,
+                    L.panel2.right - panelPadX, cy + (rowH2 - px(22)) / 2 + px(22)};
+    cy += rowH2 + px(6);
+    // Row 5: Whisper Local (Offline) model profile + local folder path.
+    L.rowWhisperLocal = {p2x, cy, p2x + p2w, cy + rowH1};
+    int whInputH = px(28);
+    int whInputTop = cy + (rowH1 - whInputH) / 2;
+    int whDirW = px(156), whModelW = px(152), whGap = px(6);
+    int whDirRight = L.panel2.right - panelPadX;
+    L.boxWhisperDir = {whDirRight - whDirW, whInputTop, whDirRight, whInputTop + whInputH};
+    int whModelRight = L.boxWhisperDir.left - whGap;
+    L.listWhisperModel = {whModelRight - whModelW, whInputTop, whModelRight, whInputTop + px(140)};
     cy += rowH1 + sepH;
     // Two half-width rows side by side, then a full one: with one row each the window would not fit 1080p at 150%.
     auto placeSwitch = [&](RECT& row, RECT& sw, int left, int right) {
@@ -3388,6 +3448,7 @@ void relayoutSettings(UiEngine* e) {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsShareDecision,e->settingsVision, e->settingsSttModel, e->settingsPersonalWords,
         e->settingsAzureEnabled, e->settingsAzureRegion, e->settingsAzureKey, e->settingsAzureVoice,
+        e->settingsAzureSttEnabled, e->settingsWhisperModel, e->settingsWhisperDir,
         e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage,
         e->settingsSapiVoiceLabel,e->settingsSapiVoice,e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
@@ -3423,6 +3484,8 @@ void relayoutSettings(UiEngine* e) {
     if(e->settingsSapiVoice) SendMessageW(e->settingsSapiVoice,CB_SETDROPPEDWIDTH,S(hwnd,360),0);
     move(e->settingsAzureVoice, L.listAzureVoice);
     if (e->settingsAzureVoice) SendMessageW(e->settingsAzureVoice, CB_SETDROPPEDWIDTH, S(hwnd, 220), 0);
+    move(e->settingsWhisperModel, L.listWhisperModel);
+    if (e->settingsWhisperModel) SendMessageW(e->settingsWhisperModel, CB_SETDROPPEDWIDTH, S(hwnd, 240), 0);
     for (auto& box : e->inputBoxes) {
         if (box.parent == hwnd) {
             box.box = (box.edit == e->settingsBaseURL) ? L.boxBaseURL
@@ -3431,7 +3494,8 @@ void relayoutSettings(UiEngine* e) {
                      : (box.edit == e->settingsSttModel) ? L.boxSttModel
                      : (box.edit == e->settingsPersonalWords) ? L.boxPersonalWords
                      : (box.edit == e->settingsAzureRegion) ? L.boxAzureRegion
-                     : (box.edit == e->settingsAzureKey) ? L.boxAzureKey : box.box;
+                     : (box.edit == e->settingsAzureKey) ? L.boxAzureKey
+                     : (box.edit == e->settingsWhisperDir) ? L.boxWhisperDir : box.box;
             positionInputEdit(e, box);
         }
     }
@@ -3439,6 +3503,7 @@ void relayoutSettings(UiEngine* e) {
     move(e->settingsVision,L.swVision);
     move(e->settingsSttEnabled, L.swStt);
     move(e->settingsAzureEnabled, L.swAzure);
+    move(e->settingsAzureSttEnabled, L.swAzureStt);
     move(e->settingsSilent, L.swSilent);
     move(e->settingsBrowserHistory, L.swBrowserHistory);
     move(e->settingsLowersSound, L.swLowersSound);
@@ -3680,6 +3745,12 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     drawRowLabel(L.rowStt,L"Reconhecimento de voz",dictationHint);
     drawRowLabel(L.rowPersonalWords, L"Vocabul\u00e1rio pessoal", L"Separa os nomes com v\u00edrgulas");
     drawRowLabel(L.rowAzure, L"Voz Azure Neural", e->localOnly ? L"Dispon\u00edvel no modo configurado" : L"Regi\u00e3o, chave F0 e voz");
+    drawRowLabel(L.rowAzureStt, L"Ouvir com Azure (STT)",
+                 e->localOnly ? L"Dispon\u00edvel no modo configurado"
+                              : L"Usa a mesma regi\u00e3o e chave F0 (5 h/m\u00eas gr\u00e1tis)");
+    drawRowLabel(L.rowWhisperLocal, L"Whisper Local (Offline)",
+                 e->whisperModelDetected ? L"Modelo encontrado localmente"
+                                         : L"Coloca o ficheiro .bin na pasta local");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico do navegador",
@@ -3688,7 +3759,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     // Separators inside frame 2 panel.
     {
         Pen sepPen(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-        int sep1Y = (L.rowAzure.bottom + L.rowSilent.top) / 2;
+        int sep1Y = (L.rowWhisperLocal.bottom + L.rowSilent.top) / 2;
         g.DrawLine(&sepPen, static_cast<REAL>(L.panel2.left + px(16)), static_cast<REAL>(sep1Y) + 0.5f,
                    static_cast<REAL>(L.panel2.right - px(16)), static_cast<REAL>(sep1Y) + 0.5f);
     }
@@ -3955,6 +4026,10 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsAzureRegion = nullptr;
             e->settingsAzureKey = nullptr;
             e->settingsAzureVoice = nullptr;
+            e->settingsAzureSttEnabled = nullptr;
+            e->settingsWhisperModel = nullptr;
+            e->settingsWhisperDir = nullptr;
+            e->whisperModelDetected = false;
             e->settingsSilent = nullptr;
             e->settingsBrowserHistory = nullptr;
             e->settingsLowersSound = nullptr;
@@ -4064,6 +4139,17 @@ void createSettingsWindow(UiEngine* e) {
             SendMessageW(e->settingsAzureVoice, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt.label));
         SendMessageW(e->settingsAzureVoice, CB_SETCURSEL, 0, 0);
     }
+    e->settingsWhisperModel = CreateWindowExW(
+        0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(ID_SET_WHISPER_MODEL), inst, nullptr);
+    if (e->settingsWhisperModel) {
+        for (const auto& opt : kWhisperModelOptions)
+            SendMessageW(e->settingsWhisperModel, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt.label));
+        SendMessageW(e->settingsWhisperModel, CB_SETCURSEL, 0, 0);
+    }
+    e->settingsWhisperDir = createCossInput(hwnd, ID_SET_WHISPER_DIR, L.boxWhisperDir, false,
+                                            e->setFontEdit, inst, L"Pasta local do modelo (ex: C:\\Whisper)");
 
     // Switches.
     e->settingsSttEnabled = createCossButton(hwnd, L"Reconhecimento de voz", ID_SET_STT_ENABLED,
@@ -4076,6 +4162,11 @@ void createSettingsWindow(UiEngine* e) {
                                                L.swAzure.right - L.swAzure.left,
                                                L.swAzure.bottom - L.swAzure.top,
                                                kBtnSwitch, e->setFontEdit, inst);
+    e->settingsAzureSttEnabled = createCossButton(hwnd, L"Ouvir com Azure (STT)", ID_SET_AZURE_STT_ENABLED,
+                                                  L.swAzureStt.left, L.swAzureStt.top,
+                                                  L.swAzureStt.right - L.swAzureStt.left,
+                                                  L.swAzureStt.bottom - L.swAzureStt.top,
+                                                  kBtnSwitch, e->setFontEdit, inst);
     e->settingsSilent = createCossButton(hwnd, L"Modo silencioso", ID_SET_SILENT,
                                          L.swSilent.left, L.swSilent.top,
                                          L.swSilent.right - L.swSilent.left,

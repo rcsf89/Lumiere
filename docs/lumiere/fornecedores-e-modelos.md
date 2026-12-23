@@ -19,19 +19,33 @@ Os modelos locais não vêm incluídos na aplicação. Escolhe um servidor que j
 
 A opção de imagens continua separada. A presença de um modelo no catálogo não demonstra que aceite imagens. Se houver um proxy no ambiente do processo, o pedido ao servidor local é recusado; o endereço do proxy não é mostrado. Uma ligação de loopback restringe o destino da aplicação, mas não garante que o próprio servidor nunca encaminhe dados para fora.
 
-### Azure AI Speech Neural (TTS opcional — Plano F0 gratuito)
+### Azure AI Speech (Voz Neural TTS + Ditado STT — Plano F0 gratuito)
 
-Para quem procura uma voz neural menos genérica do que a síntese clássica local SAPI/WinRT, o Lumière integra o fornecedor opcional (*opt-in*) **Azure AI Speech Neural** (`AzureSpeechPortugalTTSProvider.swift`), compatível com o plano gratuito permanente **Free F0** da Microsoft (500.000 caracteres neurais por mês).
+Para quem procura uma voz neural menos genérica do que a síntese clássica local SAPI/WinRT **e/ou** reconhecimento de voz sem ocupar disco, o Lumière integra o fornecedor opcional (*opt-in*) **Azure AI Speech**, compatível com o plano gratuito permanente **Free F0** da Microsoft, usando a **mesma chave e a mesma região** para ambos os serviços:
 
+- **Quota mensal gratuita (Free F0):** **500 000 caracteres/mês** de Voz Neural (TTS) + **5 horas/mês** de Reconhecimento de Voz (STT).
 - **Catálogo explícito (16 vozes neurais):**
   - **Português de Portugal (`pt-PT`):** `pt-PT-RaquelNeural` (por omissão), `pt-PT-DuarteNeural`, `pt-PT-FernandaNeural`
   - **Inglês — Reino Unido (`en-GB`):** `en-GB-SoniaNeural`, `en-GB-RyanNeural`
   - **Inglês — EUA (`en-US`):** `en-US-AvaMultilingualNeural`, `en-US-AndrewMultilingualNeural`, `en-US-AriaNeural`, `en-US-GuyNeural`
   - **Espanhol — Espanha (`es-ES`):** `es-ES-ElviraNeural`, `es-ES-AlvaroNeural`, `es-ES-AbrilNeural`
   - **Francês — França (`fr-FR`):** `fr-FR-DeniseNeural`, `fr-FR-HenriNeural`, `fr-FR-VivienneMultilingualNeural`, `fr-FR-RemyMultilingualNeural`
+- **Configuração e nota prática de região:**
+  - Em **Definições → Voz**, activa **Voz Azure Neural** (TTS) e/ou **Ouvir com Azure (STT)** com a mesma região e chave F0 (guardada apenas no **Cofre de Credenciais do Windows**).
+  - Caso `westeurope` devolva `locationineligible` ao criar o recurso no Portal Azure, escolhe **`francecentral`** (ou outra região europeia elegível).
 - **Regras de segurança e fidelidade:**
-  - Exige *opt-in* explícito, região Azure oficial validada (ex. `westeurope`, sem SSRF) e chave de subscrição própria (`Ocp-Apim-Subscription-Key`, nunca exposta em logs ou erros).
+  - Exige *opt-in* explícito, região Azure oficial validada (anti-SSRF) e chave de subscrição própria (`Ocp-Apim-Subscription-Key`, nunca exposta em logs ou erros e nunca guardada no repositório Git).
+  - Fica desactivado automaticamente em **Modo Local (`.localOnly`)**.
   - Em Português, aceita exclusivamente `pt-PT`; pedidos `pt-BR` ou pares voz/idioma incoerentes são recusados sem *fallback* silencioso.
   - Todo o texto é escapado em XML/SSML antes do envio, com *streaming* directo em PCM 24 kHz mono e preservação da resposta escrita em caso de erro ou limite de quota (HTTP 429).
+
+### Whisper Local Offline (`whisper.cpp`)
+
+Para ditado **100% offline** e sem limites mensais (compatível com Modo Local `.localOnly`), o Lumière permite configurar um modelo Whisper GGML local nas **Definições → Voz → Whisper Local (Offline)**:
+
+- **Sem binários nem pesos no repositório Git:** o utilizador descarrega apenas o motor `whisper.cpp` e o perfil de modelo pretendido para uma pasta local (ex.: `C:\LumiereWhisper`).
+- **Três perfis suportados nas Definições:** `ggml-base.bin` (~155 MB), `ggml-small-q5_1.bin` (~195 MB) e `ggml-large-v3-turbo-q5_0.bin` (~560 MB, qualidade excelente em `pt-PT`, `en-GB`, `en-US`, `es-ES` e `fr-FR`, com 0% CPU em repouso).
+
+Para instruções passo a passo (Portal Azure, tabela comparativa de modelos Whisper, CPU vs. GPU e OpenAI/Groq `/audio/transcriptions`), consulta o **[Guia completo de Voz e Ditado](voz-e-ditado.md)**.
 
 Esta revisão é de código. Não constitui um ensaio da interface, da voz, da visão nem de uma instalação nova.
