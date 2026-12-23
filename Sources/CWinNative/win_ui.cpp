@@ -1225,12 +1225,10 @@ void updateProviderFields(UiEngine* e) {
     }
     EnableWindow(e->settingsModel, !none);
     EnableWindow(e->settingsTestButton, !none);
-    // Keep local model endpoints literal loopback, not a configurable remote URL.
-    if (localPreset) {
-        setEditTextUtf8(e->settingsBaseURL, label == "ollama"
-            ? "http://127.0.0.1:11434/v1" : "http://127.0.0.1:1234/v1");
-        setEditTextUtf8(e->settingsApiKey, "");
-    }
+    // The local endpoint comes from the explicit preset selection or the validated
+    // Swift settings snapshot. A UI refresh must not replace a saved loopback port.
+    // The URL remains read-only here and Swift revalidates it on save and on test.
+    if (localPreset) setEditTextUtf8(e->settingsApiKey, "");
     bool supportsConfiguredStt = !none && !e->localOnly && !localPreset;
     if (e->settingsSttEnabled) {
         EnableWindow(e->settingsSttEnabled, supportsConfiguredStt);
@@ -1277,10 +1275,10 @@ void applyProviderSelection(UiEngine* e, int index) {
         if (e->settingsShareDecision) e->controls[e->settingsShareDecision].on = false;
         e->settingsStatusText.clear();
         e->settingsStatusOk = -1;
+        applyProviderPreset(e, providerLabelUtf8(index));
     }
     e->selectedProvider = index;
     syncSelectTriggerText(e);
-    applyProviderPreset(e, providerLabelUtf8(index));
     updateProviderFields(e);
 }
 
