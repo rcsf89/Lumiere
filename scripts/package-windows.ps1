@@ -2,7 +2,8 @@
 # A new, private-to-this-run staging tree is used. No existing directory is ever deleted.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-[a-zA-Z0-9.-]{1,32})?$')][string]$Version
+    [Parameter(Mandatory)][ValidatePattern('^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}(?:-[a-zA-Z0-9.-]{1,32})?$')][string]$Version,
+    [Parameter(Mandatory)][ValidatePattern('^(?:[0-9a-f]{40}|[0-9a-f]{64})$')][string]$ExpectedCommit
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,22 @@ function Ensure-PlainChild([string]$ParentPath, [string]$Name, [switch]$Fresh) {
 function Require-PlainFile([string]$Path) {
     Assert-PlainPath $Path
     if ((Get-Item -LiteralPath $Path -Force).PSIsContainer) { throw "Not a file: $Path" }
+}
+# The manifest must not claim the approved commit while compiling local edits or
+# untracked/ignored Swift files. Git reads must use the reviewed build image;
+# disable an automatic file-system monitor hook for these status checks.
+function Assert-ApprovedSource {
+    $head = ((& $script:GitExe -C $RepoRoot -c core.fsmonitor=false rev-parse --verify HEAD) -join '').Trim()
+    if ($LASTEXITCODE -ne 0 -or $head -ne $ExpectedCommit.ToLowerInvariant()) {
+        throw 'Checkout HEAD does not match the explicitly approved source revision.'
+    }
+    $lines = @(& $script:GitExe -C $RepoRoot -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain=v1 --untracked-files=all --ignored=matching --ignore-submodules=none)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify source cleanliness.' }
+    foreach ($line in $lines) {
+        # Only the generated, already isolated build directory may exist outside Git.
+        # Do not log filenames: an unexpected file could have a private name.
+        if ($line -notmatch '^!! \.build(?:/|$)') { throw 'Modified, untracked or unexpected ignored source file. Start from the approved clean checkout.' }
+    }
 }
 function Find-VSRoot {
     foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
@@ -80,6 +97,9 @@ Assert-PlainPath $RepoRoot
 # The upstream compiler wrapper is a .cmd file. Reject expansion/control characters in
 # the checkout's name rather than relying on quoting across PowerShell and cmd.exe.
 if ($RepoRoot -match '[%!"&|<>^]' -or $RepoRoot.Contains("`r") -or $RepoRoot.Contains("`n")) { throw 'Unsupported characters in the checkout path.' }
+$script:GitExe = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+Require-PlainFile $script:GitExe
+Assert-ApprovedSource
 $build = Ensure-PlainChild $RepoRoot '.build'
 $dist = Ensure-PlainChild $build 'lumiere-dist'
 $run = Ensure-PlainChild $dist ('run-' + [guid]::NewGuid().ToString('N')) -Fresh
@@ -107,11 +127,11 @@ $scriptPath = Join-Path $RepoRoot 'scripts\build-windows.cmd'
 $iss = Join-Path $RepoRoot 'scripts\installer.iss'
 Require-PlainFile $scriptPath
 Require-PlainFile $iss
-$commit = ((& git -C $RepoRoot rev-parse --verify HEAD) -join '').Trim()
-if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40,64}$') { throw 'Cannot identify source revision.' }
-
+Assert-ApprovedSource
+$commit = $ExpectedCommit.ToLowerInvariant()
 & $scriptPath build --scratch-path $scratch --build-system native -c release --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
 if ($LASTEXITCODE -ne 0) { throw 'Build failed; no installer was prepared.' }
+Assert-ApprovedSource
 $exe = Join-Path $scratch 'x86_64-unknown-windows-msvc\release\VersaillesWinApp.exe'
 Require-PlainFile $exe
 # Read PE fields directly, independent of dumpbin's display language: x64, PE32+, Windows GUI.
@@ -193,8 +213,10 @@ $files.Add('payload-manifest.json')
 $issLines = @(foreach ($name in ($files | Sort-Object)) { 'Source: "{#StageDir}\' + $name + '"; DestDir: "{app}"; Flags: ignoreversion' })
 $include = Join-Path $run 'payload.iss'
 [IO.File]::WriteAllLines($include,[string[]]$issLines,$utf8)
+Assert-ApprovedSource
 & $iscc "/DMyAppVersion=$Version" "/DStageDir=$stage" "/DOutDir=$out" "/DPayloadInclude=$include" "/DRepoRoot=$RepoRoot" $iss
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+Assert-ApprovedSource
 $baseName = "Lumiere-Setup-$Version-x64-unsigned-dev.exe"
 $installer = Join-Path $out $baseName
 Require-PlainFile $installer

@@ -20,3 +20,12 @@ Expect ($iss -match 'unsigned-dev') 'Unsigned installer must not masquerade as a
 
 # The Windows SDK import library used by the shared history reader maps to an OS DLL.
 Expect ($pack -match "'winsqlite3'") 'Recognise Microsoft system SQLite without redistributing it.'
+
+# Source provenance: gate the build and candidate against an approved clean SHA.
+Expect ($pack -match '\$ExpectedCommit') 'Expected source revision must be explicit.'
+Expect ($pack -match 'status --porcelain=v1.*--ignored=matching') 'Unexpected ignored source changes must be rejected.'
+Expect (([regex]::Matches($pack,'(?m)^Assert-ApprovedSource\s*$')).Count -ge 5) 'Recheck source at compiler/installer boundaries.'
+$verify = Get-Content -Raw -LiteralPath (Join-Path $root 'verify-windows-candidate.ps1')
+Expect ($verify -match '\$ExpectedInstallerSHA256' -and $verify -match '\$ExpectedManifestSHA256') 'Require independent hash inputs.'
+Expect ($verify -match 'if \(\$InspectAuthenticode\)' -and $verify -match 'Get-AuthenticodeSignature -LiteralPath') 'Signature inspection must be opt-in and read-only.'
+Expect ($verify -notmatch '(?im)\b(?:Invoke-WebRequest|Invoke-RestMethod|Start-Process|Set-AuthenticodeSignature|Import-Certificate)\b') 'Verifier cannot start an installer, download or change trust.'
