@@ -25,7 +25,7 @@ struct DisabledUndoJournalTests {
     @Test("Text input cannot advertise a keyboard Undo or mark a partial action as reverted")
     func noBlindUndoShortcut() async {
         let journal = ActionJournal(retainsUndo: false)
-        let step = ActionStep(id: UUID(), action: .typeText("sample", into: .focused), origin: .planner)
+        let step = ActionStep(id: UUID(), action: .typeText(text: "sample", into: .focused), origin: .planner)
         let entry = await journal.record(step: step, outcome: .failed(reason: "partial"), duration: .zero, effectApplied: true)
         #expect(!entry.isUndoable)
         #expect(await journal.markUndone(entry.id) == false)

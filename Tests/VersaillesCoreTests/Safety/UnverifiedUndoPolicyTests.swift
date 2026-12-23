@@ -44,6 +44,6 @@ struct UnverifiedUndoPolicyTests {
         #expect(!UnverifiedUndoPolicy.attemptsHistoryAction(.click(target: .element(text.id), button: .left, count: 1),
                                                             target: text, snapshot: tree))
         #expect(!UnverifiedUndoPolicy.isHistoryControl(back))
-        #expect(!UnverifiedUndoPolicy.attemptsHistoryAction(.typeText("undo", into: .focused), target: text, snapshot: tree))
+        #expect(!UnverifiedUndoPolicy.attemptsHistoryAction(.typeText(text: "undo", into: .focused), target: text, snapshot: tree))
     }
 }
