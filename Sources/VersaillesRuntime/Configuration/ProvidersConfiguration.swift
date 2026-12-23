@@ -235,10 +235,15 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
                 "Unsupported providers configuration version \(decodedVersion); expected version \(Self.currentVersion)"
             )
         }
-        // Missing means an existing configuration; an unknown or null policy
-        // is an error, never an implicit opt-in to a cloud fallback.
+        // A missing value in the Lumière directory cannot be consent for a remote session.
+        // On the other platforms, retain the established schema-v1 behaviour.
+        #if os(Windows)
+        let missingPolicy: SessionProviderPolicy = .localOnly
+        #else
+        let missingPolicy: SessionProviderPolicy = .configured
+        #endif
         self.sessionProviderPolicy = container.contains(.sessionProviderPolicy)
-            ? try container.decode(SessionProviderPolicy.self, forKey: .sessionProviderPolicy) : .configured
+            ? try container.decode(SessionProviderPolicy.self, forKey: .sessionProviderPolicy) : missingPolicy
         self.version = decodedVersion
         self.providers = try container.decode([ConfiguredProvider].self, forKey: .providers)
     }
@@ -247,8 +252,12 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(version, forKey: .version)
         try container.encode(providers, forKey: .providers)
-        // Do not change the file format of existing mixed-mode installations.
+        #if os(Windows)
+        // Persist both choices explicitly. Never infer cloud consent from a missing field.
+        try container.encode(sessionProviderPolicy, forKey: .sessionProviderPolicy)
+        #else
         if sessionProviderPolicy != .configured { try container.encode(sessionProviderPolicy, forKey: .sessionProviderPolicy) }
+        #endif
     }
 }
 

@@ -8,10 +8,21 @@ public enum SessionProviderPolicy: String, Codable, Hashable, Sendable {
     case configured
     case localOnly
 
+    /// On Windows, selecting a named local preset never enables redirects, hosted
+    /// model aliases or credentials merely because other configured providers are allowed.
+    func routePolicy(for entry: ConfiguredProvider) -> SessionProviderPolicy {
+        #if os(Windows)
+        if entry.options["localServer"] != nil || ["ollama", "lmstudio"].contains(entry.id.rawValue.lowercased()) {
+            return .localOnly
+        }
+        #endif
+        return self
+    }
+
     /// A remote entry may remain saved for another mode but cannot be warmed,
     /// read keys, or receive any request (including via a fallback) in this one.
     public func select(_ entry: ConfiguredProvider) -> ConfiguredProvider? {
-        guard self == .localOnly else { return entry }
+        guard routePolicy(for: entry) == .localOnly else { return entry }
         let model = entry.model.lowercased()
         guard entry.type == .openAICompatible, entry.secretRef == nil,
               let server = entry.options["localServer"], ["ollama", "lmstudio"].contains(server),

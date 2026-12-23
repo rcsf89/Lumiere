@@ -8,11 +8,17 @@ import VersaillesTestSupport
 
 @Suite("Local-only model sessions")
 struct SessionProviderPolicyTests {
-    @Test func legacyConfigStaysMixedAndLocalPolicyRoundTripsStrictly() throws {
+    @Test func missingPolicyUsesPlatformConsentAndExplicitPolicyRoundTripsStrictly() throws {
         let legacy = Data(#"{"version":1,"providers":[]}"#.utf8)
+        let encoded = try JSONEncoder().encode(ProvidersConfiguration(sessionProviderPolicy: .configured))
+        #if os(Windows)
+        #expect(try ConfigurationStore.decode(legacy).sessionProviderPolicy == .localOnly)
+        #expect(String(decoding: encoded, as: UTF8.self).contains("sessionProviderPolicy"))
+        #expect(try ConfigurationStore.decode(encoded).sessionProviderPolicy == .configured)
+        #else
         #expect(try ConfigurationStore.decode(legacy).sessionProviderPolicy == .configured)
-        let defaultText = String(decoding: try JSONEncoder().encode(ProvidersConfiguration()), as: UTF8.self)
-        #expect(!defaultText.contains("sessionProviderPolicy"))
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("sessionProviderPolicy"))
+        #endif
         let local = ProvidersConfiguration(providers: [.ollama(enabled: true)], sessionProviderPolicy: .localOnly)
         #expect(try ConfigurationStore.decode(JSONEncoder().encode(local)) == local)
         for invalid in ["null", #""typo""#] {
@@ -44,6 +50,16 @@ struct SessionProviderPolicyTests {
         #expect(policy.select(.openAI()) == nil)
         #expect(SessionProviderPolicy.configured.select(.openAI()) == .openAI())
     }
+
+    #if os(Windows)
+    @Test func aNamedLocalPresetStaysLocalInMixedMode() throws {
+        let local = ConfiguredProvider.ollama(enabled: true)
+        #expect(SessionProviderPolicy.configured.routePolicy(for: local) == .localOnly)
+        let host = try #require(URL(string: "https://service.example/v1"))
+        #expect(SessionProviderPolicy.configured.select(.ollama(baseURL: host, enabled: true)) == nil)
+        #expect(SessionProviderPolicy.configured.routePolicy(for: .openAI()) == .configured)
+    }
+    #endif
 
     @Test func cloudNotRegisteredEvenWhenAllLocalModelsAreDown() async throws {
         let remote = MockHTTPTransport()

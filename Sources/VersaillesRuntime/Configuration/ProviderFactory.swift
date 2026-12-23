@@ -221,7 +221,7 @@ public struct ProviderFactory: Sendable {
                     normalizedEntry.baseURL = normalizedURL
                 }
                 let provider = try await instantiate(entry: normalizedEntry, secret: resolvedSecret, path: path, reportID: reportID,
-                    reportRef: reportRef, sessionPolicy: configuration.sessionProviderPolicy)
+                    reportRef: reportRef, sessionPolicy: configuration.sessionProviderPolicy.routePolicy(for: normalizedEntry))
                 await registry.register(provider, priority: normalizedEntry.priority, enabled: true)
                 registeredIDs.append(normalizedEntry.id)
             } catch let issue as ProviderBuildIssue {
