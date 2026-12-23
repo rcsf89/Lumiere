@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "reviewed": false,
+  "approvedCommit": null,
+  "guestBuild": null,
+  "isolationEvidence": null,
+  "voiceProfile": "default-no-whisper",
+  "pythonDecision": null,
+  "pythonEvidence": null,
+  "selectedFolders": {
+    "swiftToolchain": null,
+    "swiftRuntime": null,
+    "swiftPlatform": null,
+    "msvcToolset": null,
+    "msvcRedist": null,
+    "windowsSDK": null
+  },
+  "media": [
+    {
+      "id": "windows-iso",
+      "file": null,
+      "version": null,
+      "source": "https://www.microsoft.com/pt-pt/software-download/windows11",
+      "sha256": null,
+      "evidence": null
+    },
+    {
+      "id": "swift-installer",
+      "file": "swift-6.4.4-RELEASE-windows10.exe",
+      "version": "6.4.4",
+      "source": "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe",
+      "sha256": null,
+      "evidence": null
+    },
+    {
+      "id": "vs-bootstrapper",
+      "file": "vs_BuildTools.exe",
+      "version": "17.14.47 / 17.14.38010.16",
+      "source": "https://download.visualstudio.microsoft.com/download/pr/818333a1-5ddd-4c7f-90ab-8c5c9d9fe944/de480153078779146cadda957cf99c535a54faf6ec23bd7bd8b419de8c55b929/vs_BuildTools.exe",
+      "sha256": null,
+      "evidence": null
+    },
+    {
+      "id": "vs-layout-inventory",
+      "file": null,
+      "version": null,
+      "source": "https://learn.microsoft.com/en-us/visualstudio/install/create-a-network-installation-of-visual-studio?view=vs-2022",
+      "sha256": null,
+      "evidence": null
+    },
+    {
+      "id": "inno-installer",
+      "file": "innosetup-6.7.4.exe",
+      "version": "6.7.4",
+      "source": "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe",
+      "sha256": null,
+      "evidence": null
+    },
+    {
+      "id": "git-installer",
+      "file": "Git-2.56.1.2-64-bit.exe",
+      "version": "2.56.1.windows.2",
+      "source": "https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2",
+      "sha256": "4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f",
+      "evidence": null
+    }
+  ],
+  "installedPins": [
+    {
+      "id": "git",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "vcvars64",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "cl",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "link",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "dumpbin",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "swift",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "swiftc",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "swift-foundation",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "msvc-crt",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "windows-header",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "winsqlite-header",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "windows-lib",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "winsqlite-lib",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "uiautomation-lib",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "inno-iscc",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "inno-default-language",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "inno-pt-pt",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "sapi-header",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "ole32-lib",
+      "sha256": null,
+      "fileVersion": null
+    },
+    {
+      "id": "uuid-lib",
+      "sha256": null,
+      "fileVersion": null
+    }
+  ]
+}

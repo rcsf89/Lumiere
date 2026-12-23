@@ -2,6 +2,8 @@
 
 **Não executado.** Segue os gates de autorização da [QA Windows isolado](qa-windows-isolado.md). Nada neste documento concede autorização para compilar, instalar, executar, ativar CI, assinar, publicar ou usar credenciais. O laboratório Hyper-V preferido (ou alternativa aprovada) continua separado da estação pessoal. O resultado desta etapa é código e plano de verificação, não um binário.
 
+O [procedimento da primeira compilação G1](qa-g1-primeira-compilacao.md) pormenoriza versões candidatas, fontes, manifesto e preflight de leitura.
+
 ## 1. Fixar os materiais antes de ligar qualquer ferramenta
 
 No ambiente de preparação de confiança, registar revisão completa aprovada, imagem/base Windows x64, versões exatas, origem e SHA-256 independente ou evidência oficial de assinatura de cada instalador e componente. Exportar **apenas** arquivo da fonte aprovada, sem dados pessoais, ficheiros de ambiente, tokens, cache ou configurações Git reutilizadas. A versão publicada de uma ferramenta não valida automaticamente a cópia descarregada. A seguinte tabela é um inventário de **entradas a aprovar**, não uma declaração de versões já instaladas:
