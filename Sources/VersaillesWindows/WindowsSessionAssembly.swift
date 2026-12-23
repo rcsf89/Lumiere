@@ -329,7 +329,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
         let gate = WindowsCaptureGate()
-        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn, requireWindowScopedSnapshots: true)
+        let hostPolicy: WindowsInputHostPolicy = uiHost == nil ? .headless : .requiresHost
+        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
+                                            requireWindowScopedSnapshots: true, inputHostPolicy: hostPolicy)
         captureGate = gate
         accessibility = reader
         screen = WindowsScreenSource(protectedFrameProvider: { config in
@@ -337,8 +339,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }, protectedDispatchCheck: { capture in
             gate.maySend(capture, reader: reader)
         })
-        input = WindowsInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
-        applications = WindowsApplicationController()
+        input = WindowsInputDriver(hostPolicy: hostPolicy, beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
+        applications = WindowsApplicationController(hostPolicy: hostPolicy)
         textInserter = WindowsTextInserter(reader: accessibility)
         microphone = WindowsAudioInput()
         let tail = MicrophoneTail(

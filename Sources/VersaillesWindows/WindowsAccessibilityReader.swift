@@ -67,6 +67,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     private let includeConsoleHostsAsOwn: Bool
     private let requireWindowScopedSnapshots: Bool
+    public let inputHostPolicy: WindowsInputHostPolicy
 
     /// Every pid whose windows count as the agent's own UI: this process,
     /// the console host that owns our terminal window (Windows
@@ -79,7 +80,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// own-console protection.
     public let ownProcessIDs: Set<Int32>
 
-    public init(includeConsoleHostsAsOwn: Bool = true, requireWindowScopedSnapshots: Bool = false) {
+    public init(includeConsoleHostsAsOwn: Bool = true, requireWindowScopedSnapshots: Bool = false,
+                inputHostPolicy: WindowsInputHostPolicy = .requiresHost) {
+        self.inputHostPolicy = inputHostPolicy
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.requireWindowScopedSnapshots = requireWindowScopedSnapshots
         self.ownProcessIDs = includeConsoleHostsAsOwn
@@ -265,7 +268,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         guard point.x.isFinite, point.y.isFinite, abs(point.x) <= 1_000_000_000, abs(point.y) <= 1_000_000_000 else {
             return nil
         }
-        versailles_win_ui_let_input_through()
+        try inputHostPolicy.authorize(pointer: true)
         guard let text = Self.string(from: versailles_uia_element_from_point(Int32(point.x), Int32(point.y))),
               let data = text.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
@@ -309,7 +312,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
-        try Task.checkCancellation()
+        try inputHostPolicy.authorize(pointer: false)
         switch versailles_uia_perform(element.rawValue, actionName) {
         case 0:
             return
@@ -321,7 +324,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
-        try Task.checkCancellation()
+        try inputHostPolicy.authorize(pointer: false)
         switch versailles_uia_set_value(element.rawValue, value) {
         case 0:
             return
@@ -333,7 +336,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func select(_ element: ElementID) async throws {
-        try Task.checkCancellation()
+        try inputHostPolicy.authorize(pointer: false)
         switch versailles_uia_perform(element.rawValue, "AXSelect") {
         case 0: return
         case 3: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
@@ -374,7 +377,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         guard let window = foregroundWindow(), window.pid == app.pid else { return nil }
         if let point {
             guard point.x.isFinite, point.y.isFinite, abs(point.x) < 1e9, abs(point.y) < 1e9 else { return nil }
-            versailles_win_ui_let_input_through()
+            guard (try? inputHostPolicy.authorize(pointer: true)) != nil else { return nil }
             guard let hit = WindowFromPoint(POINT(x: LONG(point.x), y: LONG(point.y))),
                   let root = GetAncestor(hit, UINT(GA_ROOT)), handleValue(root) == handleValue(window.handle) else { return nil }
         }
@@ -390,7 +393,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func focus(_ element: ElementID) async throws {
-        try Task.checkCancellation()
+        try inputHostPolicy.authorize(pointer: false)
         switch versailles_uia_set_focus(element.rawValue) {
         case 0:
             return

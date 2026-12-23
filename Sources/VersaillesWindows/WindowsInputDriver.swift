@@ -162,11 +162,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     public let agentTag: UInt
 
     private let hub: WindowsUserActivityHub
+    private let hostPolicy: WindowsInputHostPolicy
     /// Runs before a volume key: the volume may be lowered while the person speaks.
     private let beforeVolumeKey: @Sendable () async -> Void
 
     public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C),
+                hostPolicy: WindowsInputHostPolicy = .requiresHost,
                 beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
+        self.hostPolicy = hostPolicy
         self.beforeVolumeKey = beforeVolumeKey
         self.agentTag = agentTag
         self.hub = WindowsUserActivityHub(agentTag: agentTag)
@@ -190,8 +193,9 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     public func execute(_ primitive: InputPrimitive) async throws {
-        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag] operation in
-            try Self.executeSync(operation, agentTag: agentTag, verify: { try Task.checkCancellation() })
+        try hostPolicy.authorize(pointer: false)
+        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag, hostPolicy] operation in
+            try Self.executeSync(operation, agentTag: agentTag, hostPolicy: hostPolicy, verify: { try Task.checkCancellation() })
         }
     }
 
@@ -221,7 +225,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// Classic CLI final dispatch: after an async guide/approval, verify again directly before native input.
     /// The CLI does not use a volume-ducking callback. The desktop runtime retains its own audio lifecycle.
     public func executeChecked(_ primitive: InputPrimitive, verify: () throws -> Void) throws {
-        try Self.executeSync(primitive, agentTag: agentTag, verify: verify)
+        try Self.executeSync(primitive, agentTag: agentTag, hostPolicy: hostPolicy, verify: verify)
     }
 
     /// Cleanup ONLY for a mouse-down sent by this driver. Do not move to a new window to release it.
@@ -229,30 +233,41 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         try Self.send([Self.mouseInput(flags: Self.buttonFlags(button, isDown: false), agentTag: agentTag)])
     }
 
-    static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0, verify: () throws -> Void = {}) throws {
+    static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0,
+                            hostPolicy: WindowsInputHostPolicy = .requiresHost, verify: () throws -> Void = {}) throws {
+        func authorize(pointer: Bool) throws {
+            try verify()
+            try hostPolicy.authorize(pointer: pointer)
+            try verify()
+        }
         try verify()
         switch primitive {
         case let .moveMouse(to: point):
-            move(to: point)
+            try authorize(pointer: true)
+            try move(to: point)
         case let .mouseDown(button, at: point):
-            move(to: point)
-            try verify()
+            try authorize(pointer: true)
+            try move(to: point)
+            try authorize(pointer: true)
             try send([mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag)])
         case let .mouseUp(button, at: point):
-            move(to: point)
-            try verify()
+            try authorize(pointer: true)
+            try move(to: point)
+            try authorize(pointer: true)
             try send([mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag)])
         case let .click(button, at: point, count):
-            move(to: point)
+            try authorize(pointer: true)
+            try move(to: point)
             for _ in 0..<max(1, count) {
-                try verify()
+                try authorize(pointer: true)
                 try send([
                     mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag),
                     mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag),
                 ])
             }
         case let .scroll(at: point, dx, dy):
-            move(to: point)
+            try authorize(pointer: true)
+            try move(to: point)
             var inputs: [INPUT] = []
             let clampedDy = min(max(dy, -10_000), 10_000)
             let clampedDx = min(max(dx, -10_000), 10_000)
@@ -263,10 +278,10 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             if clampedDx != 0 {
                 inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
             }
-            if !inputs.isEmpty { try verify(); try send(inputs) }
+            if !inputs.isEmpty { try authorize(pointer: true); try send(inputs) }
         case let .press(combo):
             let keys = try pressInputs(combo, agentTag: agentTag)
-            try verify()
+            try authorize(pointer: false)
             try send(keys)
         case let .typeText(text):
             var inputs: [INPUT] = []
@@ -275,13 +290,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                 inputs.append(unicodeInput(unit, keyUp: false, agentTag: agentTag))
                 inputs.append(unicodeInput(unit, keyUp: true, agentTag: agentTag))
             }
-            if !inputs.isEmpty { try verify(); try send(inputs) }
+            if !inputs.isEmpty { try authorize(pointer: false); try send(inputs) }
         }
     }
 
-    private static func move(to point: Point) {
-        versailles_win_ui_let_input_through()
-        _ = SetCursorPos(clampedInt32(point.x), clampedInt32(point.y))
+    private static func move(to point: Point) throws {
+        guard SetCursorPos(clampedInt32(point.x), clampedInt32(point.y)) else {
+            throw VersaillesError.system(operation: "SetCursorPos", code: lastWin32Error())
+        }
     }
 
     /// Double-to-Int32 conversion that cannot trap on model-supplied values.

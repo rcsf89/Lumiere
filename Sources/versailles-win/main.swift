@@ -135,7 +135,7 @@ func probe(_ arguments: [String] = []) async throws -> Int {
         let frame = display.frame
         print("  #\(display.id.rawValue) origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height)) primary=\(display.isMain)")
     }
-    let reader = WindowsAccessibilityReader()
+    let reader = WindowsAccessibilityReader(inputHostPolicy: .headless)
     print("own process ids: \(reader.ownProcessIDs.sorted())")
     switch try await reader.frontmostResolution() {
     case let .external(app):
@@ -251,10 +251,11 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let maxSteps = flagValue("--steps", in: flags).flatMap { Int($0) } ?? 10
     guard maxSteps > 0 else { throw CLIError(description: "--steps must be positive") }
 
+    let hostPolicy: WindowsInputHostPolicy = flags.contains("--overlay") ? .requiresHost : .headless
     let pinnedScreen = WindowsScreenSource()
-    let input = WindowsInputDriver()
-    let controller = WindowsApplicationController()
-    let reader = WindowsAccessibilityReader(requireWindowScopedSnapshots: true)
+    let input = WindowsInputDriver(hostPolicy: hostPolicy)
+    let controller = WindowsApplicationController(hostPolicy: hostPolicy)
+    let reader = WindowsAccessibilityReader(requireWindowScopedSnapshots: true, inputHostPolicy: hostPolicy)
     let scopedApp = try scopedAppArgument(flags)
     let agentIdentity = AgentProcessIdentity(
         pids: reader.ownProcessIDs,
@@ -564,6 +565,9 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         } catch let refusal as WindowsRunRefusal {
             print("Action stopped before further input: \(refusal)")
             return refusal == .stopped ? 0 : 1
+        } catch InputDispatchRefusal.hostUnavailable {
+            print("Action stopped: the native UI did not authorize input.")
+            return 1
         } catch {
             let message = "step \(step): \(cleaned) failed: \(error)"
             print(message)
@@ -781,7 +785,9 @@ func execute(
     func guardForeground(expectedPID: Int32?, point: Point? = nil, allowOwn: Bool = false) throws {
         let stopped = interruptMonitor.triggered || Task.isCancelled
         if stopped { throw WindowsRunRefusal.stopped }
-        let covered = point.map { WindowsRunInputFence.covers($0, observed: observedWindow) } ?? false
+        let covered = point.map {
+            WindowsRunInputFence.covers($0, observed: observedWindow, hostPolicy: reader.inputHostPolicy)
+        } ?? false
         try WindowsRunInputFence.check(stopped: interruptMonitor.triggered || Task.isCancelled,
             observed: observedWindow, foreground: WindowsRunInputFence.foreground(), requiredPID: expectedPID,
             covered: covered || (!allowOwn && reader.isOwnForegroundWindow()))

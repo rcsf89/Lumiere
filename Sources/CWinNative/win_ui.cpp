@@ -153,6 +153,9 @@ struct UiEngine {
     // Overlay pill state (UI thread only except pillScreenRect/pillVisible)
     HWND pillHwnd = nullptr;
     int pillState = 0;
+    // A synchronous sent message can run before a posted WM_APP_DRAIN. Deny input even
+    // while a confirmation is merely enqueued, until its command finishes on the UI thread.
+    std::atomic<unsigned> queuedConfirmations{0};
     std::string pillTitle;
     std::string pillDetail;
     std::string confirmId;
@@ -3758,12 +3761,30 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         break;
     case WM_APP_INPUT_THROUGH:
-        if (e && e->dispatchCookie == static_cast<UINT_PTR>(wParam) && !e->stopRequested.load()
-            && e->pillHwnd && e->pillState != 4) {
+        if (!e || e->dispatchCookie != static_cast<UINT_PTR>(wParam) || e->stopRequested.load() || !e->pillHwnd)
+            return 3;
+        if (e->queuedConfirmations.load() || e->pillState == 4) return 2;
+        if (lParam != 0) {
             setInputThrough(e, true);
-            SetTimer(e->pillHwnd, IDT_INPUT_BACK, 400, nullptr);
+            // Verify that the style transition and the restore timer worked; never claim permission
+            // if a pointer might still hit our own overlay. Timer failure must restore input.
+            for (HWND hwnd : {e->pillHwnd, e->answerHwnd}) {
+                if (hwnd && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT)) {
+                    setInputThrough(e, false);
+                    return 3;
+                }
+            }
+            if (!SetTimer(e->pillHwnd, IDT_INPUT_BACK, 400, nullptr)) {
+                setInputThrough(e, false);
+                return 3;
+            }
         }
-        return 0;
+        // Check again: a confirmation may have been enqueued from another thread.
+        if (e->queuedConfirmations.load() || e->pillState == 4 || e->stopRequested.load()) {
+            setInputThrough(e, false);
+            return 2;
+        }
+        return 1;
     case WM_APP_DRAIN: {
         if (!e) break;
         std::vector<std::function<void()>> commands;
@@ -4145,9 +4166,14 @@ void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode
 void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
+    e->queuedConfirmations.fetch_add(1);
     postCommand(e, [e, id = std::string(request_id_utf8 ? request_id_utf8 : ""),
                     summary = std::string(summary_utf8 ? summary_utf8 : ""),
                     risk = std::string(risk_utf8 ? risk_utf8 : ""), timeout_seconds] {
+        struct PendingConfirmationDispatch {
+            std::atomic<unsigned>& count;
+            ~PendingConfirmationDispatch() { count.fetch_sub(1); }
+        } pending{e->queuedConfirmations};
         // The API is keyed: a new non-empty ID is required for every real prompt.
         if (id.empty()) return;
         e->readUntil = 0;
@@ -4191,19 +4217,27 @@ void versailles_win_ui_overlay_hide(void* handle) {
     });
 }
 
-void versailles_win_ui_let_input_through(void) {
+int versailles_win_ui_let_input_through(int pointer, int expect_host) {
     InputHostAddress address;
     {
         std::lock_guard<std::mutex> lock(g_inputHostLock);
         address = g_inputHost;
     }
-    if (!address.window) return;
+    if (!address.window) return 0;
+    if (!expect_host) return 2;
     DWORD pid = 0;
-    if (GetWindowThreadProcessId(address.window, &pid) != address.thread || pid != GetCurrentProcessId()) return;
-    // No address/pointer or engine borrow crosses threads. A recycled HWND cannot pass the cookie check.
-    DWORD_PTR ignored = 0;
-    SendMessageTimeoutW(address.window, WM_APP_INPUT_THROUGH, address.cookie, 0,
-                        SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, &ignored);
+    if (GetWindowThreadProcessId(address.window, &pid) != address.thread || pid != GetCurrentProcessId()) return 3;
+    // No lock or engine borrow crosses threads. The handler never invokes a Swift callback.
+    // A recycled HWND cannot pass the cookie check, and failure/timeout is not permission.
+    DWORD_PTR reply = 0;
+    if (!SendMessageTimeoutW(address.window, WM_APP_INPUT_THROUGH, address.cookie, pointer != 0 ? 1 : 0,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 200, &reply)) return 3;
+    if (reply == 1 || reply == 2) {
+        std::lock_guard<std::mutex> lock(g_inputHostLock);
+        if (g_inputHost.cookie != address.cookie || g_inputHost.window != address.window) return 3;
+        return static_cast<int>(reply);
+    }
+    return 3;
 }
 
 int versailles_win_ui_is_own_point(void* handle, double x, double y) {

@@ -25,7 +25,9 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     private let lock = NSLock()
     private var cachedCatalog: [String: ResolvedApplication]?
 
-    public init() {}
+    private let hostPolicy: WindowsInputHostPolicy
+
+    public init(hostPolicy: WindowsInputHostPolicy = .requiresHost) { self.hostPolicy = hostPolicy }
 
     /// Resolves a bare application name to its installed path, or nil when
     /// the name is not a plain catalogued application name. A full path to an
@@ -151,6 +153,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     /// Launches `exePath` with the URL as its single argument via
     /// CreateProcessW; browsers accept `"<url>"` on the command line.
     private func launchWithURL(_ exePath: String, url: String) throws {
+        try hostPolicy.authorize(pointer: false)
         var commandLine = wideString("\"\(exePath)\" \"\(url)\"")
         var startupInfo = STARTUPINFOW()
         startupInfo.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
@@ -169,6 +172,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         guard let window = largestVisibleWindow(pid: app.pid) else {
             throw VersaillesError.system(operation: "activateApplication", code: 0)
         }
+        try hostPolicy.authorize(pointer: false)
         _ = SetForegroundWindow(window.handle)
         // Windows denies foreground activation to background processes; when
         // denied the foreground stays elsewhere. Surface that as an error
@@ -426,6 +430,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     // MARK: - Launching
 
     private func launchExecutable(_ path: String) throws -> Int32 {
+        try hostPolicy.authorize(pointer: false)
         var commandLine = wideString("\"\(path)\"")
         var startupInfo = STARTUPINFOW()
         startupInfo.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
@@ -445,6 +450,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     }
 
     private func shellExecute(_ file: String) throws {
+        try hostPolicy.authorize(pointer: false)
         var fileWide = wideString(file)
         let result = fileWide.withUnsafeMutableBufferPointer { buffer in
             ShellExecuteW(nil, nil, buffer.baseAddress, nil, nil, Int32(SW_SHOWNORMAL))

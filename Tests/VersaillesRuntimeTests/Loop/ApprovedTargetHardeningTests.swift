@@ -756,9 +756,24 @@ private func combo(_ key: String, _ modifiers: Set<Modifier> = []) -> Action {
     .press(try! KeyCombo(key: key, modifiers: modifiers))
 }
 
+private struct HostRefusingInput: InputDriver {
+    var userActivity: AsyncStream<UserInputEvent> { AsyncStream { $0.finish() } }
+    func execute(_ primitive: InputPrimitive) async throws { throw InputDispatchRefusal.hostUnavailable }
+}
+
 /// Owner's decision of 2026-12-20: a shortcut is aimed at the application in front, text at a field.
 @Suite("Shortcuts go to the approved application")
 struct ApplicationShortcutTests {
+    @Test func nativeHostRefusalIsTerminalWithoutAnAppliedEffect() async throws {
+        let reader = liveReader(focusedKey: "Assunto")
+        let approved = try #require(reader.capture().named("Assunto"))
+        let result = await makeExecutor(reader, input: HostRefusingInput())
+            .executeStep(LoopTestFixtures.step(combo("w", [.command])), approvedTarget: approved)
+        #expect(result.interruptSource == .safety)
+        #expect(!result.effectApplied)
+        #expect(result.failureReason?.contains("Native UI refused input") == true)
+    }
+
     @Test func shortcutNeedsOnlyTheApprovedApplicationInFront() async throws {
         let reader = liveReader(focusedKey: "Assunto")
         let approved = try #require(reader.capture().named("Assunto"))

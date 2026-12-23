@@ -175,9 +175,11 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
 // Dismiss only the matching outstanding confirmation; a stale response is ignored.
 void versailles_win_ui_overlay_dismiss_confirmation(void* handle, const char* request_id_utf8);
 void versailles_win_ui_overlay_hide(void* handle);
-// The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it
-// right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.
-void versailles_win_ui_let_input_through(void);
+// Synchronous authorization on the owning UI thread. 0=no host, 1=allowed, 2=refused (including a
+// queued/active confirmation), 3=unavailable/timeout. Only an explicitly headless caller may accept 0.
+// pointer != 0 temporarily enables click-through of the ordinary pill; keyboard/UIA checks keep Stop clickable.
+// expect_host == 0 refuses any unexpected host without contacting or changing its UI.
+int versailles_win_ui_let_input_through(int pointer, int expect_host);
 int versailles_win_ui_is_own_point(void* handle, double x, double y);
 
 void versailles_win_ui_show_invocation(void* handle, int focus_voice);

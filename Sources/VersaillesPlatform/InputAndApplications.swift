@@ -1,6 +1,12 @@
 import Foundation
 import VersaillesCore
 
+/// The native host refused dispatch (e.g. active confirmation or unknown UI state). A new action
+/// must not be attempted by retry/fallback in the same turn.
+public enum InputDispatchRefusal: Error, Equatable, Sendable {
+    case hostUnavailable
+}
+
 /// A low-level input primitive injected by the platform input driver.
 public enum InputPrimitive: Hashable, Codable, Sendable {
     case moveMouse(to: Point)

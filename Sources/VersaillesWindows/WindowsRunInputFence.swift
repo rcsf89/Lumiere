@@ -34,11 +34,12 @@ public enum WindowsRunInputFence {
 
     /// Reliable even when the covering window belongs to a second window of the same process.
     /// No hit/unknown top-level owner is not permission to click.
-    public static func covers(_ point: Point, observed: WindowsWindowObservation?) -> Bool {
+    public static func covers(_ point: Point, observed: WindowsWindowObservation?,
+                              hostPolicy: WindowsInputHostPolicy) -> Bool {
         guard let observed, point.x.isFinite, point.y.isFinite, abs(point.x) < 1e9, abs(point.y) < 1e9,
               point.x >= observed.frame.minX, point.x < observed.frame.maxX,
               point.y >= observed.frame.minY, point.y < observed.frame.maxY else { return true }
-        versailles_win_ui_let_input_through()
+        guard (try? hostPolicy.authorize(pointer: true)) != nil else { return true }
         guard let hit = WindowFromPoint(POINT(x: LONG(point.x), y: LONG(point.y))),
               let root = GetAncestor(hit, UINT(GA_ROOT)) else { return true }
         return handleValue(root) != observed.token
