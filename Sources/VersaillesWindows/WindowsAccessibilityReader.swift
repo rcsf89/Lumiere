@@ -282,6 +282,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
+        try Task.checkCancellation()
         switch versailles_uia_perform(element.rawValue, actionName) {
         case 0:
             return
@@ -293,6 +294,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
+        try Task.checkCancellation()
         switch versailles_uia_set_value(element.rawValue, value) {
         case 0:
             return
@@ -304,6 +306,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func select(_ element: ElementID) async throws {
+        try Task.checkCancellation()
         switch versailles_uia_perform(element.rawValue, "AXSelect") {
         case 0: return
         case 3: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
@@ -360,6 +363,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func focus(_ element: ElementID) async throws {
+        try Task.checkCancellation()
         switch versailles_uia_set_focus(element.rawValue) {
         case 0:
             return

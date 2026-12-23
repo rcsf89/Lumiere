@@ -1560,18 +1560,19 @@ public struct ActionExecutor: Sendable {
             try Task.checkCancellation()
             try await input.execute(.mouseUp(button: .left, at: to))
         } catch {
-            // Interrupted with the button still down. Never drop it at the destination, which could finish
-            // the drag the person stopped: Esc (most apps cancel the drag on it), the pointer back to where
-            // it began, and only then the release. Outside cooperative cancellation, so the button is never
-            // left held down. Each call is best effort: the release must happen even if Esc was refused.
+            // Platform-specific cleanup only. A Windows global keyboard or cursor must not
+            // receive new Escape/move events after the user interrupts the turn.
             let inputDriver = input
-            await Task.detached(priority: .userInitiated) {
-                try? await inputDriver.execute(.press(Self.escapeKey))
-                try? await inputDriver.execute(.moveMouse(to: from))
-                try? await inputDriver.execute(.mouseUp(button: .left, at: from))
+            let released = await Task.detached(priority: .userInitiated) {
+                await inputDriver.cancelDrag(button: .left, origin: from)
             }.value
-            logSink?.log(.info, category: "ActionExecutor", "drag cancelled: released at the origin, not the destination")
-            await eventBus?.publish(.assistantSpeech(SpokenMessages.dragStopped()))
+            logSink?.log(.info, category: "ActionExecutor", released
+                ? "drag cancelled: button released using platform cleanup"
+                : "drag cancelled: button release could not be confirmed")
+            await eventBus?.publish(.assistantSpeech(released
+                ? SpokenMessages.dragStopped()
+                : appText("Arraste interrompido. Não confirmei que o botão do rato foi libertado.",
+                          "Drag interrupted. I couldn't confirm that the mouse button was released.")))
             throw error
         }
     }

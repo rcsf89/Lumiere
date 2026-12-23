@@ -190,8 +190,32 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     public func execute(_ primitive: InputPrimitive) async throws {
+        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag] operation in
+            try Self.executeSync(operation, agentTag: agentTag, verify: { try Task.checkCancellation() })
+        }
+    }
+
+    /// Also used by synthetic tests without touching the actual Windows keyboard or mouse.
+    static func dispatchCancellable(_ primitive: InputPrimitive, beforeVolumeKey: @Sendable () async -> Void,
+                                    dispatch: @Sendable (InputPrimitive) throws -> Void) async throws {
+        try Task.checkCancellation()
         if case let .press(combo) = primitive, combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
-        try Self.executeSync(primitive, agentTag: agentTag)
+        // The last await, including volume restoration, may have let Stop cancel the turn.
+        try Task.checkCancellation()
+        try dispatch(primitive)
+    }
+
+    /// Windows input is global: Escape or moving back after cancellation could act on someone
+    /// else's window. The only permitted cleanup is release of the button already held by us.
+    public func cancelDrag(button: MouseButton, origin: Point) async -> Bool {
+        Self.finishCancelledDrag(button: button, release: releaseInjectedButton)
+    }
+
+    static func finishCancelledDrag(button: MouseButton, release: (MouseButton) throws -> Void) -> Bool {
+        do {
+            try release(button)
+            return true
+        } catch { return false }
     }
 
     /// Classic CLI final dispatch: after an async guide/approval, verify again directly before native input.
