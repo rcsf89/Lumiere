@@ -218,7 +218,8 @@ struct WindowsSessionAssemblySettingsTests {
         model: String,
         apiKey: String = "",
         shareForDecision: Bool? = nil,
-        personalWords: String? = nil
+        personalWords: String? = nil,
+        catalogRequestID: String? = nil
     ) -> String {
         var object: [String: Any] = [
             "providerType": providerType,
@@ -232,6 +233,7 @@ struct WindowsSessionAssemblySettingsTests {
         ]
         if let shareForDecision { object["shareForDecision"] = shareForDecision }
         if let personalWords { object["personalWords"] = personalWords }
+        if let catalogRequestID { object["catalogRequestID"] = catalogRequestID }
         let data = try! JSONSerialization.data(withJSONObject: object)
         return String(data: data, encoding: .utf8)!
     }
@@ -407,12 +409,27 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(decision?.secretRef == ref)
         #expect(try await secrets.secret(for: ref)?.reveal() == "oc-test-key")
 
-        // Switch to Go plan with a non-Claude model: `fitted()` moves text to chat completions.
+        // Switching to Go without an explicit catalog selection is refused.
         await assembly.applySettings(json: settingsJSON(
             providerType: "OpenCode (Plano Go)",
             baseURL: "https://opencode.ai/inference/go/anthropic",
             model: "gpt-5-mini",
             shareForDecision: true
+        ))
+        configuration = try store.load()
+        #expect(configuration.providers.first { $0.id.rawValue == "opencode" }?.openCodePlan == .balance)
+
+        // Switch to Go plan after selecting from the explicit Go catalog: `fitted()` moves text to chat completions.
+        assembly.seedGoCatalogForTesting(
+            requestID: "1",
+            models: [ProviderModelInfo(id: "gpt-5-mini", textRoute: .chatCompletions)]
+        )
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "OpenCode (Plano Go)",
+            baseURL: "https://opencode.ai/inference/go/anthropic",
+            model: "gpt-5-mini",
+            shareForDecision: true,
+            catalogRequestID: "1"
         ))
         configuration = try store.load()
         let goText = configuration.providers.first { $0.id.rawValue == "opencode" }

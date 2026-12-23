@@ -405,6 +405,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.tail = tail
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: { versailles_win_has_microphone() != 0 })
         speakers = WindowsAudioOutput()
+        let echoCanceller = WindowsEchoCanceller()
+        speakers.setReferenceSink { chunk in
+            echoCanceller.ingestReference(chunk)
+        }
+        microphone.setEchoCanceller(echoCanceller)
         assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
         if let overlay {
             self.overlay = overlay
@@ -607,6 +612,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 gateContextEnrichmentProvider: SessionGateEnrichment(),
                 diagnostics: { WindowsTrace.log($0) },
                 frontWaiter: WindowsFrontApplicationWaiter(),
+                newItemMenuProbe: WindowsNewItemMenuProbe(
+                    reader: accessibility,
+                    isActive: { boundary.isActive }
+                ),
                 mediaPlayback: CoreAudioPlaybackProbe(),
                 recentRequest: recentRequest
             ),
@@ -692,6 +701,25 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }
         engine.onSpeculation = { event in WindowsTrace.log(event.logLine) }
+        // Closed-menu commands ("ecrã inteiro"): verified UIA menu lookup and press with boundary + host-policy fence.
+        let menuCommand = WindowsMenuCommand(
+            reader: accessibility,
+            hostPolicy: accessibility.inputHostPolicy,
+            isActive: { boundary.isActive }
+        )
+        engine.menuCommand = menuCommand
+        // Chromium browsers whose tab strip cannot be read use verified native tab search on Windows.
+        let tabSearchSurface = WindowsTabSearchSurface(
+            reader: accessibility,
+            input: input,
+            hostPolicy: accessibility.inputHostPolicy,
+            isActive: { boundary.isActive }
+        )
+        engine.tabSearch = TabSearch(
+            menu: menuCommand,
+            surface: tabSearchSurface,
+            onReport: { report in WindowsTrace.log(report.logLine) }
+        )
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = CitedApplicationFinder(
             applications: resolver, openBundleIDs: { WindowsApplicationController.openIdentities() })
@@ -1219,6 +1247,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             : provider.secretRef != nil ? "Definições guardadas. A chave não foi alterada." : "Definições guardadas."
         uiHost?.settingsSetTestResult(message: message, ok: true)
         // The next user invocation creates the new session, never the settings window.
+    }
+
+    /// Test seam to seed an explicit Go catalog response without performing network I/O.
+    internal func seedGoCatalogForTesting(requestID: String, models: [ProviderModelInfo]) {
+        sessionLock.withLock {
+            goCatalog = (requestID, models)
+        }
     }
 
     /// Populates only the visible Go selector on an explicit click. No inference,

@@ -72,7 +72,8 @@ struct WindowsSessionBoundaryTests {
 
     @Test func saveRevokesPendingConnectionTestAndRejectsLateKeyBeforeHTTP() async throws {
         var settings = WindowsSettingsTestState()
-        let test = try #require(settings.beginTest(generation: 1))
+        let startedTest = settings.beginTest(generation: 1)
+        let test = try #require(startedTest)
         let store = DelayedFixtureSecretStore()
         let guardedVault = WindowsSessionSecrets(boundary: test, store: store)
         let endpoint = try #require(URL(string: "https://fixture.invalid/models"))
@@ -87,9 +88,11 @@ struct WindowsSessionBoundaryTests {
         }
         await store.waitForRead()
         // The user saves local mode while the external test is waiting on its key.
-        #expect(settings.beginSave())
+        let saveStarted = settings.beginSave()
+        #expect(saveStarted)
         #expect(!settings.accepts(test))
-        #expect(settings.beginTest(generation: 2) == nil)
+        let blockedTest = settings.beginTest(generation: 2)
+        #expect(blockedTest == nil)
         await store.finishRead()
         do {
             _ = try await lookup.value
@@ -99,7 +102,8 @@ struct WindowsSessionBoundaryTests {
         settings.endSave()
         #expect(!settings.accepts(test))
         #expect(!WindowsSessionAssembly.permitsExternalTest(draft: .configured, saved: .localOnly))
-        let successor = try #require(settings.beginTest(generation: 2))
+        let startedSuccessor = settings.beginTest(generation: 2)
+        let successor = try #require(startedSuccessor)
         #expect(settings.accepts(successor))
         settings.finishTest(test)
         #expect(settings.accepts(successor))
@@ -107,14 +111,16 @@ struct WindowsSessionBoundaryTests {
 
     @Test func supersededConnectionTestCannotPublishALateHTTPResponse() async throws {
         var settings = WindowsSettingsTestState()
-        let old = try #require(settings.beginTest(generation: 1))
+        let startedOld = settings.beginTest(generation: 1)
+        let old = try #require(startedOld)
         let endpoint = try #require(URL(string: "https://fixture.invalid/models"))
         let base = DelayedFixtureTransport()
         let transport = WindowsSessionTransport(boundary: old, base: base)
         let waiting = Task { try await transport.send(HTTPRequest(url: endpoint)) }
         await base.waitForRequest()
         // Another explicit test supersedes the first, even before a settings save.
-        let replacement = try #require(settings.beginTest(generation: 1))
+        let startedReplacement = settings.beginTest(generation: 1)
+        let replacement = try #require(startedReplacement)
         #expect(!settings.accepts(old))
         #expect(settings.accepts(replacement))
         await base.finishRequest()
@@ -129,9 +135,11 @@ struct WindowsSessionBoundaryTests {
 
     @Test func savedModeAlsoRevokesTheSpecialAuthStatusCommandBeforeLaunch() async throws {
         var settings = WindowsSettingsTestState()
-        let old = try #require(settings.beginTest(generation: 1))
+        let startedOld = settings.beginTest(generation: 1)
+        let old = try #require(startedOld)
         let runner = WindowsSettingsCommandRunner(boundary: old, base: NeverFixtureCommandRunner())
-        #expect(settings.beginSave())
+        let saveStarted = settings.beginSave()
+        #expect(saveStarted)
         let result = await runner.run(executable: URL(fileURLWithPath: "fixture.exe"), arguments: ["auth", "status", "--json"],
                                       environment: [:], timeout: .seconds(1))
         #expect(result == nil)

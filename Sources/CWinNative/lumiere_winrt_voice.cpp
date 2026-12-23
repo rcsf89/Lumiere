@@ -24,8 +24,8 @@
 
 namespace {
 using namespace winrt;
-using namespace Windows::Media::SpeechSynthesis;
-using namespace Windows::Storage::Streams;
+using namespace winrt::Windows::Media::SpeechSynthesis;
+using namespace winrt::Windows::Storage::Streams;
 
 struct Apartment {
     HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
@@ -51,7 +51,7 @@ std::string taggedID(const VoiceInformation& v) {
 
 template <typename Op>
 auto resultOf(const Op& op, lumiere_win_speech_cancelled cancelled, void* context) {
-    using Windows::Foundation::AsyncStatus;
+    using winrt::Windows::Foundation::AsyncStatus;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
     for (;;) {
         if (cancelled && cancelled(context)) {

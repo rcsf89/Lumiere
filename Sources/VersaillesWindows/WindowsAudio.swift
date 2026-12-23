@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import CWinNative
 import VersaillesCore
 import VersaillesPlatform
@@ -50,19 +51,33 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     private final class CaptureContext: @unchecked Sendable {
         let chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation
         let levels: LevelBroadcast
-        init(_ chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation, _ levels: LevelBroadcast) {
+        let echoCanceller: WindowsEchoCanceller?
+        init(
+            _ chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation,
+            _ levels: LevelBroadcast,
+            _ echoCanceller: WindowsEchoCanceller? = nil
+        ) {
             self.chunks = chunks
             self.levels = levels
+            self.echoCanceller = echoCanceller
         }
     }
 
     private let lifecycle = DispatchQueue(label: "lumiere.wasapi.capture")
     private let levels = LevelBroadcast()
+    private let hookLock = NSLock()
+    private var echoCanceller: WindowsEchoCanceller?
     // Only the lifecycle queue mutates these fields. The retained context
     // outlives every callback, including on failure or cancellation.
     private var active: (id: Foundation.UUID, handle: UnsafeMutableRawPointer, box: CaptureContext)?
 
     public init() {}
+
+    /// Attaches or detaches an optional `WindowsEchoCanceller` applied to captured PCM chunks.
+    /// Defaults to `nil` (no processing, preserving exact existing behavior).
+    public func setEchoCanceller(_ canceller: WindowsEchoCanceller?) {
+        hookLock.withLock { echoCanceller = canceller }
+    }
     deinit {
         if let active {
             // The final Swift reference can be dropped on a callback thread.
@@ -91,8 +106,10 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         let stream: AsyncThrowingStream<AudioChunk, Error> = try await withCheckedThrowingContinuation { pending in
             lifecycle.async {
                 self.stopActive()
+                let aec = self.hookLock.withLock { self.echoCanceller }
+                aec?.resetForDeviceOrSessionChange()
                 let pair = AsyncThrowingStream<AudioChunk, Error>.makeStream(bufferingPolicy: .bufferingOldest(128))
-                let box = CaptureContext(pair.continuation, self.levels)
+                let box = CaptureContext(pair.continuation, self.levels, aec)
                 pair.continuation.onTermination = { [weak self] _ in self?.retire(id) }
                 guard let handle = versailles_win_audio_input_start(
                     Int32(rate), Int32(channels), Self.chunkCallback, Self.errorCallback,
@@ -141,7 +158,8 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
         let format = AudioFormat(sampleRate: Double(sampleRate), channelCount: Int(channels), encoding: .pcmInt16)
         let data = Data(bytes: UnsafeRawPointer(samples), count: Int(sampleCount) * MemoryLayout<Int16>.size)
-        let chunk = AudioChunk(format: format, data: data, hostTimeNanos: DispatchTime.now().uptimeNanoseconds)
+        let rawChunk = AudioChunk(format: format, data: data, hostTimeNanos: DispatchTime.now().uptimeNanoseconds)
+        let chunk = box.echoCanceller.map { $0.process(microphoneChunk: rawChunk).chunk } ?? rawChunk
         switch box.chunks.yield(chunk) {
         case .enqueued: box.levels.broadcast(rms)
         case .terminated: break
@@ -170,10 +188,19 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
         var handle: UnsafeMutableRawPointer?
         var interrupted = false
     }
+    public typealias ReferenceSink = @Sendable (AudioChunk) -> Void
+
     private let lock = NSLock()
     private var current: Playback?
+    private var referenceSink: ReferenceSink?
 
     public init() {}
+
+    /// Registers an optional sink receiving each played `AudioChunk` as far-end echo reference
+    /// (for example `{ canceller.ingestReference($0) }`). Defaults to `nil`.
+    public func setReferenceSink(_ sink: ReferenceSink?) {
+        lock.withLock { referenceSink = sink }
+    }
 
     public var isPlaying: Bool {
         get async { lock.withLock { current?.handle != nil && current?.interrupted == false } }
@@ -239,6 +266,9 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
                 if written != samples.count {
                     if Task.isCancelled || lock.withLock({ slot.interrupted }) { return }
                     throw VersaillesError.system(operation: "audio.output.write", code: 0)
+                }
+                if let sink = lock.withLock({ referenceSink }) {
+                    sink(chunk)
                 }
             }
             // Drain only at natural completion. Interruption/invalid output

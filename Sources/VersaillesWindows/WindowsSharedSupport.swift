@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import WinSDK
 import CWinNative
 import VersaillesCore

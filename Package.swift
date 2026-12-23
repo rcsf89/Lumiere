@@ -85,6 +85,7 @@ targets += [
             .linkedLibrary("comctl32"),
             .linkedLibrary("shlwapi"),
             .linkedLibrary("winsqlite3"),
+            .linkedLibrary("windowsapp"),
         ]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
@@ -128,7 +129,7 @@ let package = Package(
         .library(name: "VersaillesRuntime", targets: ["VersaillesRuntime"]),
     ],
     targets: targets,
-    cxxLanguageStandard: .cxx17
+    cxxLanguageStandard: .cxx20
 )
 
 #if os(macOS)
