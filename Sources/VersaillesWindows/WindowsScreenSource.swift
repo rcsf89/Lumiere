@@ -136,8 +136,16 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     /// every captured frame before downscale/encoding.
     public var secureRectsProvider: (@Sendable () -> [Rect])?
 
+    private let protectedFrameProvider: (@Sendable (CaptureConfiguration) async throws -> ScreenFrame)?
+
     public init(secureRectsProvider: (@Sendable () -> [Rect])? = nil) {
         self.secureRectsProvider = secureRectsProvider
+        self.protectedFrameProvider = nil
+    }
+
+    /// The GUI must never drop into unscoped BitBlt if redaction coverage is unavailable.
+    init(protectedFrameProvider: @escaping @Sendable (CaptureConfiguration) async throws -> ScreenFrame) {
+        self.protectedFrameProvider = protectedFrameProvider
     }
 
     public func displays() async throws -> [DisplayInfo] {
@@ -153,6 +161,11 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     }
 
     public func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
+        if let protectedFrameProvider {
+            var frame = try await protectedFrameProvider(config)
+            frame.id = lock.withLock { let id = nextFrameID; nextFrameID &+= 1; return id }
+            return frame
+        }
         let raw = try captureRaw(config)
         return makeFrame(raw, config: config, changeRatio: nil)
     }
@@ -163,6 +176,14 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
                 var previous: [UInt8]?
                 do {
                     while !Task.isCancelled {
+                        if protectedFrameProvider != nil {
+                            // Only the protected path may produce a GUI frame, even in a stream.
+                            let frame = try await capture(config)
+                            try Task.checkCancellation()
+                            continuation.yield(frame)
+                            try await sleep(for: config)
+                            continue
+                        }
                         let raw = try captureRaw(config)
                         var ratio: Double?
                         if let prior = previous {

@@ -247,20 +247,6 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 }
 
-/// Thread-safe box for the secure-field rectangles the screen source masks.
-final class SecureFieldRectCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [Rect] = []
-
-    var rects: [Rect] {
-        lock.withLock { storage }
-    }
-
-    func update(_ newRects: [Rect]) {
-        lock.withLock { storage = newRects }
-    }
-}
-
 /// Wires the full `VersaillesRuntime` pipeline on Windows: screen observer,
 /// safety gate, executor, voice pipeline, router and session coordinator.
 ///
@@ -303,7 +289,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let secrets: any SecretStore
     private let configurationStore: ConfigurationStore
     private let offlinePortugalDecoder: (any OfflinePortugalDecoder)?
-    private let secureRects = SecureFieldRectCache()
+    private let captureGate: WindowsCaptureGate
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
     private var listeningTask: Task<Void, Never>?
@@ -313,7 +299,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let stateLock = NSLock()
     private var session: SessionCoordinator?
     private var sessionGeneration: UInt64 = 0
-    private var secureRectsTask: Task<Void, Never>?
     private var silentMode: Bool
 
     /// - Parameters:
@@ -343,8 +328,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.offlinePortugalDecoder = offlinePortugalDecoder
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
-        screen = WindowsScreenSource()
-        accessibility = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn)
+        let gate = WindowsCaptureGate()
+        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn)
+        captureGate = gate
+        accessibility = reader
+        screen = WindowsScreenSource(protectedFrameProvider: { config in
+            try await gate.capture(config, reader: reader)
+        })
         input = WindowsInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
         applications = WindowsApplicationController()
         textInserter = WindowsTextInserter(reader: accessibility)
@@ -372,7 +362,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // As in the Mac app: the first notification is often only the start of a change.
         observation.notificationsEndWait = false
         screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
-        screen.secureRectsProvider = { [secureRects] in secureRects.rects + passwordManagerRects() }
     }
 
     // MARK: - Session lifecycle
@@ -383,18 +372,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await ensureSession()
     }
 
-    /// Stops the active session (terminal for that coordinator) and the
-    /// secure-field refresh loop. The assembly can `start()` again.
+    /// Deny new frames immediately, including any observation returning during shutdown.
     public func stop() async {
         let current = sessionLock.withLock { () -> SessionCoordinator? in
+            captureGate.invalidate()
             sessionGeneration &+= 1
             let current = session
             session = nil
             return current
         }
-        secureRectsTask?.cancel()
-        secureRectsTask = nil
-        secureRects.update([])
         listeningTask?.cancel()
         listeningVolume.giveBackBeforeQuitting()
         if let current {
@@ -406,6 +392,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// provider/key changes apply without restarting the app.
     public func reloadConfiguration() async {
         let current = sessionLock.withLock { () -> SessionCoordinator? in
+            captureGate.invalidate()
             sessionGeneration &+= 1
             let current = session
             session = nil
@@ -425,6 +412,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let claimed = sessionLock.withLock { () -> Bool in
             if session != nil || generation != sessionGeneration { return false }
             session = coordinator
+            captureGate.open(generation)
             return true
         }
         guard claimed else { return }
@@ -438,7 +426,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             }
         }
         await coordinator.start(monitorVoice: true)
-        startSecureRectsRefresh()
     }
 
     private func currentSession() -> SessionCoordinator? {
@@ -611,18 +598,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    private func startSecureRectsRefresh() {
-        secureRectsTask?.cancel()
-        secureRectsTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let rects = await self.accessibility.secureFieldRects(in: nil)
-                self.secureRects.update(rects)
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
         }
     }
 

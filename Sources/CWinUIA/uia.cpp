@@ -673,7 +673,11 @@ void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, in
         return;
     }
     ComPtr<IUIAutomationElement> child;
-    if (FAILED(state.walker->GetFirstChildElementBuildCache(element, state.cache, child.out())) || !child) return;
+    if (FAILED(state.walker->GetFirstChildElementBuildCache(element, state.cache, child.out()))) {
+        state.truncated = true; // failure is not evidence that there were no children
+        return;
+    }
+    if (!child) return;
     // Past the bottom of a long list: this many in a row out of sight, after one that shows, and the rest is too.
     constexpr int kOutOfSightInARow = 40;
     bool anyShown = false;
@@ -695,7 +699,11 @@ void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, in
             break;
         }
         ComPtr<IUIAutomationElement> next;
-        if (FAILED(state.walker->GetNextSiblingElementBuildCache(child.get(), state.cache, next.out())) || !next) break;
+        if (FAILED(state.walker->GetNextSiblingElementBuildCache(child.get(), state.cache, next.out()))) {
+            state.truncated = true;
+            break;
+        }
+        if (!next) break;
         child = std::move(next);
     }
 }
