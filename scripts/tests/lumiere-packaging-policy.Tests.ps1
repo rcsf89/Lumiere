@@ -17,3 +17,6 @@ Expect ($iss -match '(?im)^Filename: "\{app\}[^\r\n]+Flags: unchecked nowait pos
 Expect ($iss -match '(?im)^#include PayloadInclude\s*$' -and $iss -notmatch '(?im)^Source:[^\r\n]*\*') 'Payload must be explicitly enumerated.'
 Expect ($iss -match '(?im)^Name: "portuguese";.*Portuguese\.isl"\s*$') 'Offer Portuguese (Portugal).'
 Expect ($iss -match 'unsigned-dev') 'Unsigned installer must not masquerade as a release.'
+
+# The Windows SDK import library used by the shared history reader maps to an OS DLL.
+Expect ($pack -match "'winsqlite3'") 'Recognise Microsoft system SQLite without redistributing it.'

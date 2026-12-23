@@ -149,7 +149,7 @@ $osDlls = @('advapi32','authz','avrt','bcrypt','cabinet','cfgmgr32','combase','c
  'mmdevapi','mpr','msacm32','msimg32','msvcrt','ncrypt','netapi32','normaliz','ntdll','ole32','oleacc','oleaut32',
  'powrprof','propsys','psapi','rpcrt4','runtimeobject','secur32','setupapi','shcore','shell32','shlwapi','sspicli',
  'ucrtbase','uiautomationcore','urlmon','user32','userenv','usp10','uxtheme','version','windowscodecs',
- 'winhttp','wininet','winmm','winnsi','winspool','wintrust','wlanapi','ws2_32','wsock32','wtsapi32')
+ 'winhttp','wininet','winmm','winnsi','winspool','winsqlite3','wintrust','wlanapi','ws2_32','wsock32','wtsapi32')
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $queue = [Collections.Generic.Queue[string]]::new()
 $queue.Enqueue($exe)
