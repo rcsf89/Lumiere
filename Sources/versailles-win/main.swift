@@ -75,7 +75,7 @@ func printUsage() {
       --api-key-env NAME            use only this named key; optional for a local model
       --steps N                     max steps (default 10)
       --display N                   only for screenshot; run refuses it until accessibility is monitor-scoped
-      --app-pid N                   scope image and observations to one unambiguous window of that process
+      --app-pid N                   pin one unambiguous foreground window of that process (otherwise one foreground window per step)
       --start-delay SECONDS         wait before step 1 (front the target window meanwhile)
       --max-dimension N             longest screenshot side in pixels (default 1568)
       --format jpeg|png             screenshot format (default jpeg with a model, png otherwise)
@@ -89,6 +89,9 @@ func printUsage() {
       --runtime                     run the task through WindowsSessionAssembly
                                     (SessionCoordinator + router + observer + executor);
                                     cannot be combined with --dry-run/--actions-file/--response-file
+
+    Diagnostic screenshot exports a monitor image locally and may contain private content.
+    The agent never uses that diagnostic capture or a whole-desktop accessibility tree.
 
     Every step passes the Core safety gate before execution; steps the gate
     marks for confirmation ask y/N on the terminal (or on the overlay pill
@@ -248,16 +251,19 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let maxSteps = flagValue("--steps", in: flags).flatMap { Int($0) } ?? 10
     guard maxSteps > 0 else { throw CLIError(description: "--steps must be positive") }
 
-    let screen = WindowsScreenSource()
+    let pinnedScreen = WindowsScreenSource()
     let input = WindowsInputDriver()
     let controller = WindowsApplicationController()
-    let reader = WindowsAccessibilityReader()
+    let reader = WindowsAccessibilityReader(requireWindowScopedSnapshots: true)
     let scopedApp = try scopedAppArgument(flags)
+    let agentIdentity = AgentProcessIdentity(
+        pids: reader.ownProcessIDs,
+        processNames: ["Versailles", "versailles", "versailles-win", "WindowsTerminal", "conhost", "OpenConsole"]
+    )
+    let capture = WindowsClassicCapture(reader: reader, agent: agentIdentity)
+    defer { capture.invalidate() }
     let gate = SafetyStepGate(
-        ownProcessIdentity: AgentProcessIdentity(
-            pids: reader.ownProcessIDs,
-            processNames: ["Versailles", "versailles", "versailles-win", "WindowsTerminal", "conhost", "OpenConsole"]
-        ),
+        ownProcessIdentity: agentIdentity,
         preferencesStore: InMemoryConfirmationPreferencesStore(.default)
     )
     var config = try makeCaptureConfiguration(flags)
@@ -284,11 +290,6 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         overlay = cliOverlay
         pointerGuide = WindowsPointerGuide(host: host)
     }
-    // Secure-field rectangles masked out of every screenshot before it can
-    // reach a provider; refreshed each step from the live UIA tree.
-    let secureRects = SecureRectsBox()
-    screen.secureRectsProvider = { secureRects.rects }
-
     // Esc×2 (or the overlay stop button) interrupts the loop between steps.
     let interruptWatcher = Task {
         var lastEscape: Date?
@@ -326,6 +327,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     }
 
     let generator: OpenAICompatibleGenerator?
+    let promptRedactor: PrivacyRedactor
     if responses == nil && scriptedActions == nil {
         let selection = try WindowsVisionConnection(
             endpoint: flagValue("--base-url", in: flags), model: flagValue("--model", in: flags),
@@ -335,8 +337,10 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         generator = OpenAICompatibleGenerator(configuration: .init(
             baseURL: selection.endpoint, model: selection.model, apiKey: selection.key
         ))
+        promptRedactor = PrivacyRedactor(knownSecrets: selection.key.map { [$0] } ?? [])
     } else {
         generator = nil
+        promptRedactor = PrivacyRedactor()
     }
 
     // --format defaults to jpeg when a model consumes the frames, png for
@@ -377,41 +381,14 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             return 0
         }
         await overlay?.show(state: .thinking, detail: "step \(step)")
-        // Mask secure fields (password boxes) out of the frame before any
-        // provider can see them; refreshed from the live tree each step.
-        let frontAtObservation = WindowsRunInputFence.foreground()
-        let observation: WindowsWindowObservation?
-        if let scopedApp {
-            let bound = try screen.beginWindowObservation(pid: scopedApp.pid)
-            observation = bound
-            let masks = try await scopedMasks(reader: reader, screen: screen, app: scopedApp, observation: bound)
-            secureRects.update(masks)
-        } else {
-            observation = nil
-            secureRects.update(await reader.secureFieldRects(in: nil))
-        }
-        // Scoped runs capture only the target window: a provider must
-        // never receive the rest of the monitor (other apps, terminals).
-        // Failure here aborts before any provider call (no full-screen fallback).
-        let frame: ScreenFrame
-        if let scopedApp {
-            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension, format: captureFormat, maskRects: secureRects.rects, observation: observation)
-        } else {
-            frame = try await screen.capture(config)
-        }
+        // A scoped run retains its pinned HWND. Otherwise a new, unique foreground window
+        // is chosen per step. Both go through identical privacy coverage; no monitor capture.
+        let screen = scopedApp == nil ? WindowsScreenSource() : pinnedScreen
         generation += 1
-        let snapshot: AccessibilitySnapshot
+        let pair: WindowsClassicObservation
         do {
-            snapshot = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false), selectedWindow: observation?.token)
-            if let scopedApp, let observation {
-                // UI may also move a password field *inside* an unchanged window. Never disclose a
-                // frame built using a different set of masks, even when output is only --save-frames.
-                let currentMasks = try await scopedMasks(reader: reader, screen: screen, app: scopedApp, observation: observation)
-                guard Set(currentMasks) == Set(secureRects.rects) else {
-                    throw CLIError(description: "Window redaction changed; frame discarded")
-                }
-                try screen.validateWindow(observation)
-            }
+            pair = try await capture.observe(screen: screen, configuration: config,
+                                             appPID: scopedApp?.pid, generation: generation)
             observationFailures = 0
         } catch {
             // Observation failure is not an empty screen: never build a
@@ -427,6 +404,13 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             continue
         }
 
+        let frame = pair.frame
+        let snapshot = pair.snapshot
+        let observation: WindowsWindowObservation? = pair.window
+        let frontAtObservation = observation
+        if interruptMonitor.triggered { return 0 }
+        try capture.validate(pair)
+        if interruptMonitor.triggered { return 0 }
         if let framesDir = flagValue("--save-frames", in: flags) {
             let path = (framesDir as NSString).appendingPathComponent(String(format: "step-%02d.png", step))
             try? frame.image.data.write(to: URL(fileURLWithPath: path))
@@ -434,16 +418,18 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         let line: String
         if let generator {
             let system = systemPrompt(frame: frame)
-            // The prompt snapshot is redacted (values/titles may carry
-            // secrets); the gate keeps evaluating the raw snapshot.
-            let elementsText = elementDirectory(PrivacyRedactor().redactAccessibilitySnapshot(snapshot).snapshot)
+            // Only eligible labels leave the raw tree. The gate continues to evaluate the raw snapshot.
+            let elementsText = WindowsClassicCapture.elementDirectory(snapshot, agent: agentIdentity, redactor: promptRedactor)
             let userText = history.isEmpty
                 ? "Task: \(task)\n\nUI elements:\n\(elementsText)"
                 : "Task: \(task)\n\nPrevious steps:\n" + history.joined(separator: "\n") + "\n\nUI elements:\n\(elementsText)\n\nReply with the next single action line, or done."
             let request = GenerationRequest(messages: [
                 ChatMessage(role: .system, content: [.text(system)]),
-                ChatMessage(role: .user, content: [.text(userText), .image(frame.image)]),
+                ChatMessage(role: .user, content: [.text(promptRedactor.redactText(userText).text), .image(frame.image)]),
             ])
+            if interruptMonitor.triggered { return 0 }
+            try capture.validate(pair)
+            if interruptMonitor.triggered { return 0 }
             line = try await collect(generator, request)
         } else {
             guard !stepLines.isEmpty else {
@@ -590,25 +576,6 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     return 1
 }
 
-/// Window-relative observation uses global UIA rectangles, so both geometry and mask shape
-/// must be validated on each side of the capture. Incomplete evidence must not produce an image.
-func scopedMasks(reader: WindowsAccessibilityReader, screen: WindowsScreenSource, app: AppRef,
-                 observation: WindowsWindowObservation) async throws -> [Rect] {
-    try screen.validateWindow(observation)
-    let tree = try await reader.snapshot(AccessibilityQuery(app: app, maxElements: 400, maxDepth: 12,
-        interactiveOnly: false, includeOffscreen: false), selectedWindow: observation.token)
-    try screen.validateWindow(observation)
-    guard !tree.truncated else { throw CLIError(description: "Incomplete window redaction data; frame discarded") }
-    return try tree.elements.filter { $0.subrole == "AXSecureTextField" }.map { element in
-        guard let rect = element.frame, rect.minX.isFinite, rect.minY.isFinite,
-              rect.maxX.isFinite, rect.maxY.isFinite, rect.size.width > 0, rect.size.height > 0,
-              let masked = rect.intersection(observation.frame) else {
-            throw CLIError(description: "A secure field has no usable on-window bounds; frame discarded")
-        }
-        return masked
-    }
-}
-
 func systemPrompt(frame: ScreenFrame) -> String {
     let imageWidth = frame.image.pixelWidth
     let imageHeight = frame.image.pixelHeight
@@ -629,18 +596,6 @@ func systemPrompt(frame: ScreenFrame) -> String {
     Prefer element targets (@id from the element list) over guessed points when the list names the control you need.
     Pick the point at the center of the target control. After typing, press return if the task needs submission.
     """
-}
-
-func elementDirectory(_ snapshot: AccessibilitySnapshot) -> String {
-    guard !snapshot.elements.isEmpty else { return "(none observed)" }
-    var lines: [String] = []
-    for element in snapshot.elements.prefix(50) {
-        let name = element.title ?? element.label ?? ""
-        let focused = element.isFocused ? " [FOCUSED]" : ""
-        let secure = element.subrole == "AXSecureTextField" ? " [SECURE FIELD]" : ""
-        lines.append("- @\(element.id.rawValue) \(element.role.rawValue) \"\(name)\"\(focused)\(secure)")
-    }
-    return lines.joined(separator: "\n")
 }
 
 func isBrowser(_ appName: String) -> Bool {
@@ -1128,20 +1083,6 @@ func speak(_ arguments: [String]) async throws -> Int {
 }
 
 // MARK: - Helpers
-
-/// Thread-safe box feeding `WindowsScreenSource.secureRectsProvider`.
-final class SecureRectsBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [Rect] = []
-
-    var rects: [Rect] {
-        lock.withLock { storage }
-    }
-
-    func update(_ newRects: [Rect]) {
-        lock.withLock { storage = newRects }
-    }
-}
 
 /// Forward reference so the overlay's stop callback (wired before the
 /// assembly exists) can reach it; `@unchecked Sendable` like the assembly.

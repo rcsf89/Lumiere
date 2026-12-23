@@ -56,7 +56,7 @@ final class WindowsCaptureGate: @unchecked Sendable {
         return frame
     }
 
-    private static func target(excluding own: Set<Int32>) throws -> (AppRef, WindowsWindowObservation) {
+    static func target(excluding own: Set<Int32>) throws -> (AppRef, WindowsWindowObservation) {
         guard let win = foregroundWindow(), win.isVisible, !own.contains(win.pid),
               win.frame.size.width > 0, win.frame.size.height > 0 else { throw unavailable }
         let app = win.appRef
