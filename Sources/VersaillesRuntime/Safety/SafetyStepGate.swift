@@ -407,7 +407,8 @@ public struct SafetyStepGate: StepGate {
         case .block:
             // The person reads this (pill, voice, journal): say what happened, not the gate's technical label.
             let message = SafetyBlockMessage.message(
-                for: evaluation, step: step, applicationDisplayName: input.resolvedApplicationDisplayName)
+                for: evaluation, step: step, applicationDisplayName: input.resolvedApplicationDisplayName,
+                preferredLanguages: SpeechLanguage.preferredReplyLanguages())
             return .block(reason: redactor.redactText(message).text)
         }
     }

@@ -59,7 +59,7 @@ struct VisibleMessagesTests {
 
     @Test("A refusal for suspicious page text is written on the pill with the voice off")
     func suspiciousTextRefusalIsShown() async {
-        let refusal = SuspiciousScreenTextPolicy.refusal
+        let refusal = SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages())
         let click = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
         let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.action(click)])) }
         let gate = FakeStepGate { _, _ in .block(reason: refusal) }
@@ -82,7 +82,7 @@ struct VisibleMessagesTests {
 
     @Test("The sentence of a refusal outlasts the plain interruption time")
     func refusalIsHeldAsLongAsAnError() async {
-        let refusal = SuspiciousScreenTextPolicy.refusal
+        let refusal = SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages())
         let click = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
         let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.action(click)])) }
         let gate = FakeStepGate { _, _ in .block(reason: refusal) }

@@ -698,7 +698,9 @@ enum SafetyTextAnalysis {
     private static func unredactedActionDescription(
         _ action: Action, applicationDisplayName: String?, _ languages: [String]
     ) -> String {
-        func say(_ portuguese: String, _ english: String) -> String { localizedText(portuguese, english, languages) }
+        func say(_ portuguese: String, _ english: String, portugal: String? = nil) -> String {
+            localizedText(portuguese, english, portugal: portugal ?? portuguese, languages)
+        }
         switch action {
         case let .click(_, button, count):
             let base: String
@@ -715,12 +717,12 @@ enum SafetyTextAnalysis {
         case .drag:
             return say("arrastar", "drag")
         case .scroll:
-            return say("rolar", "scroll")
+            return say("rolar", "scroll", portugal: "deslocar o conteúdo")
         case let .typeText(text, _):
             switch returnKeyCount(in: text) {
-            case 0: return say("digitar texto", "type text")
-            case 1: return say("digitar texto e apertar Return", "type text and press Return")
-            case let count: return say("digitar texto e apertar Return \(count) vezes", "type text and press Return \(count) times")
+            case 0: return say("digitar texto", "type text", portugal: "escrever texto")
+            case 1: return say("digitar texto e apertar Return", "type text and press Return", portugal: "escrever texto e premir Return")
+            case let count: return say("digitar texto e apertar Return \(count) vezes", "type text and press Return \(count) times", portugal: "escrever texto e premir Return \(count) vezes")
             }
         case let .press(combo):
             return say("pressionar", "press") + " " + keyComboDescription(combo)
@@ -809,6 +811,7 @@ public enum ControlCharacterPolicy {
         localizedText(
             "Não digitei: o texto tem um caractere de controle invisível, que pode agir como uma tecla, como o Enter.",
             "I didn't type it: the text has an invisible control character, which can act like a key, such as Enter.",
+            portugal: "Não escrevi: o texto contém um carácter de controlo invisível que pode agir como uma tecla, por exemplo Enter.",
             languages)
     }
 

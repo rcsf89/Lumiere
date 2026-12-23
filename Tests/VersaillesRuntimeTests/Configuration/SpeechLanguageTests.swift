@@ -78,6 +78,16 @@ struct SpeechLanguageTests {
         #expect(SpokenMessages.withheldData([.password], preferredLanguages: ["pt-PT"])?.contains("palavra-passe") == true)
     }
 
+    @Test func regionalFallbacksAreExplicitAndDoNotRewriteUserText() {
+        #expect(SpokenMessages.notFoundOnTheScreen(preferredLanguages: ["pt-PT"]) == "Não encontrei isso no ecrã.")
+        #expect(SpokenMessages.notFoundOnTheScreen(preferredLanguages: ["pt-BR"]) == "Não achei isso na tela.")
+        #expect(SpokenMessages.needsTextModel(preferredLanguages: ["pt-PT"]).contains("Definições"))
+        #expect(SpokenMessages.textModelFailure(VersaillesError.http(status: 401, bodyPreview: "secret"),
+                                                preferredLanguages: ["pt-PT"])?.contains("Confirma-a") == true)
+        #expect(SpokenMessages.textModelFailure(VersaillesError.http(status: 401, bodyPreview: "secret"),
+                                                preferredLanguages: ["pt-PT"])?.contains("secret") == false)
+    }
+
     /// Setup saved in one language opens in the language of the system.
     @Test func everySetupTextExistsInBothLanguages() {
         for step in OnboardingStep.allCases {
@@ -103,8 +113,11 @@ struct SpeechLanguageTests {
         let step = ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), origin: .planner)
         let portuguese = SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: ["pt-BR"])
         let english = SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: ["en-US"])
+        let portugal = SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: ["pt-PT"])
         #expect(portuguese != english)
         #expect(LoopDiagnostics.blockCode(forMessage: portuguese) == code)
         #expect(LoopDiagnostics.blockCode(forMessage: english) == code)
+        #expect(LoopDiagnostics.blockCode(forMessage: portugal) == code)
+        #expect(portugal != english)
     }
 }

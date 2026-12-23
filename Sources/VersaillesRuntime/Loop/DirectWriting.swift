@@ -127,13 +127,19 @@ public struct DirectTextWriter: DirectTextWriting {
     /// the model reads it for context and is told not to write it again.
     public static func request(instruction: String, locale: String, hasTitle: Bool = false) -> GenerationRequest {
         let portuguese = locale.lowercased().hasPrefix("pt")
+        let portugal = locale.replacingOccurrences(of: "_", with: "-").lowercased() == "pt-pt"
         var system = portuguese
             ? "Escreva só o texto pedido, no idioma do sistema (\(locale)), sem comentários, sem introdução e sem "
                 + "Markdown. Em listas, um item por linha, sem marcadores."
             : "Write only the requested text, in the system language (\(locale)), with no comments, no preamble "
                 + "and no Markdown. For lists, one item per line, without bullets."
+        if portugal {
+            system = "Escreve apenas o texto pedido, em português europeu (pt-PT), salvo pedido explícito de outro idioma. Sem comentários, introdução ou Markdown. Em listas, um item por linha, sem marcadores."
+        }
         if hasTitle {
-            system += portuguese
+            system += portugal
+                ? " O título pedido já está na primeira linha: escreve apenas o que vem a seguir, sem repetir o título."
+                : portuguese
                 ? " O título pedido já está escrito na primeira linha: escreva só o que vem depois dele, sem repeti-lo."
                 : " The requested title is already written on the first line: write only what follows it, without "
                     + "repeating it."
@@ -228,17 +234,19 @@ enum LoopDiagnostics {
     /// Maps the gate's user-facing block message (`SafetyBlockMessage`) to a stable code.
     static func blockCode(forMessage message: String) -> String {
         func says(_ portuguese: String, _ english: String) -> Bool { message.contains(portuguese) || message.contains(english) }
-        func either(_ refusal: ([String]) -> String) -> Bool { message == refusal(["pt-BR"]) || message == refusal(["en"]) }
+        func either(_ refusal: ([String]) -> String) -> Bool {
+            ["pt-BR", "pt-PT", "en"].contains { message == refusal([$0]) }
+        }
         if either(ControlCharacterPolicy.refusal(in:)) { return "controlCharacter" }
-        if says("do próprio Versailles", "Versailles's own window") { return "selfApproval" }
+        if says("do próprio Versailles", "Versailles's own window") || message.contains("do próprio Lumière") { return "selfApproval" }
         if says("pedido de permissão do sistema", "system permission request") { return "permissionDialog" }
         if either(SafetyBlockMessage.paymentOrIdentityDataRefusal(in:)) { return "paymentOrIdentityData" }
         if either(SuspiciousScreenTextPolicy.refusal(in:)) { return "suspiciousScreenText" }
-        if says("campos de senha", "password fields") { return "secureField" }
-        if says("esse tipo de link", "that kind of link") { return "dangerousURL" }
+        if says("campos de senha", "password fields") || message.contains("campos de palavra-passe") { return "secureField" }
+        if says("esse tipo de link", "that kind of link") || message.contains("esse tipo de ligação") { return "dangerousURL" }
         if says("danificar o computador", "damage the computer") { return "destructive" }
-        if says("em que app essa ação ia acontecer", "which app this would happen in") { return "unknownTarget" }
-        if says("a segurança do Versailles bloqueou", "Versailles blocked that action") { return "blocked" }
+        if says("em que app essa ação ia acontecer", "which app this would happen in") || message.contains("identificar a aplicação de destino") { return "unknownTarget" }
+        if says("a segurança do Versailles bloqueou", "Versailles blocked that action") || (message.contains("o Lumière bloqueou a ação por segurança") || message.contains("o Versailles bloqueou a ação por segurança")) { return "blocked" }
         return "other"
     }
 

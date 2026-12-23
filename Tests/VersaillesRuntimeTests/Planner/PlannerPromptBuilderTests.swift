@@ -49,6 +49,20 @@ private func imageParts(_ message: ChatMessage) -> [ImagePayload] {
 
 @Suite("PlannerPromptBuilder")
 struct PlannerPromptBuilderTests {
+    @Test func regionalVoicePreferenceAddsOnlyAStyleRuleToTheContract() {
+        let builder = PlannerPromptBuilder()
+        var spoken = PlannerTestFixtures.transcript("Qual é a data?")
+        spoken.locale = "pt-PT"
+        let regional = builder.makeRequest(transcript: spoken, snapshot: PlannerTestFixtures.snapshot())
+        let regionalPrompt = textParts(regional.messages[0])
+        #expect(regionalPrompt.contains("Use European Portuguese (pt-PT)"))
+        #expect(regionalPrompt.contains("CANONICAL ACTION GRAMMAR"))
+        #expect(regionalPrompt.contains("all safety rules"))
+        spoken.locale = "pt-BR"
+        let brazil = builder.makeRequest(transcript: spoken, snapshot: PlannerTestFixtures.snapshot())
+        #expect(!textParts(brazil.messages[0]).contains("Use European Portuguese (pt-PT)"))
+    }
+
     @Test func promptIncludesGrammarTranscriptSnapshotHistoryAndImage() {
         let configuration = PlannerPromptConfiguration(
             modelOverride: "planner-test-model",

@@ -12,6 +12,17 @@ struct OwnWindowRefusalTests {
     private static let own = AppRef(bundleID: "dev.versailles.app", name: "Versailles",
                                     pid: ProcessInfo.processInfo.processIdentifier)
 
+    private static func refusal(_ portuguese: String, _ english: String, portugal: String) -> String {
+        #if os(Windows)
+        let name = "Lumière"
+        #else
+        let name = "Versailles"
+        #endif
+        let languages = SpeechLanguage.preferredReplyLanguages()
+        if SpokenMessages.isEuropeanPortuguese(languages) { return portugal + " do próprio " + name + "." }
+        return appText(portuguese, english, preferredLanguages: languages)
+    }
+
     private static func click() -> ActionStep {
         LoopTestFixtures.step(.click(target: .point(Point(x: 100, y: 100)), button: .left, count: 1))
     }
@@ -24,7 +35,7 @@ struct OwnWindowRefusalTests {
             Issue.record("expected block, got \(decision)")
             return
         }
-        #expect(reason == appText("Não posso clicar na janela do próprio Versailles.", "I can't click in Versailles's own window."))
+        #expect(reason == Self.refusal("Não posso clicar na janela do próprio Versailles.", "I can't click in Versailles's own window.", portugal: "Não posso clicar na janela"))
         #expect(!reason.contains(appText("Bloquear", "Block")))
     }
 
@@ -32,8 +43,8 @@ struct OwnWindowRefusalTests {
     func gateNamesTheActionOnTheOwnWindow(_ kind: String) async throws {
         let action: Action = kind == "type" ? .typeText(text: "oi", into: nil) : .press(try KeyCombo(key: "return"))
         let expected = kind == "type"
-            ? appText("Não posso digitar na janela do próprio Versailles.", "I can't type in Versailles's own window.")
-            : appText("Não posso usar o teclado na janela do próprio Versailles.", "I can't use the keyboard in Versailles's own window.")
+            ? Self.refusal("Não posso digitar na janela do próprio Versailles.", "I can't type in Versailles's own window.", portugal: "Não posso escrever na janela")
+            : Self.refusal("Não posso usar o teclado na janela do próprio Versailles.", "I can't use the keyboard in Versailles's own window.", portugal: "Não posso usar o teclado na janela")
         let decision = await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(
             step: LoopTestFixtures.step(action),
             context: StepGateContext(snapshot: LoopTestFixtures.snapshot(), focusedApp: Self.own, now: Date()))
@@ -83,7 +94,7 @@ struct OwnWindowRefusalTests {
         let states = await overlay.states
         #expect(states.filter { $0.0 == .thinking }.count == 1)
         #expect(states.filter { $0.0 == .interrupted }.count == 1)
-        #expect(states.first { $0.0 == .interrupted }?.1 == appText("Não posso clicar na janela do próprio Versailles.", "I can't click in Versailles's own window."))
+        #expect(states.first { $0.0 == .interrupted }?.1 == Self.refusal("Não posso clicar na janela do próprio Versailles.", "I can't click in Versailles's own window.", portugal: "Não posso clicar na janela"))
         #expect(await executor.executedSteps.isEmpty)
         #expect(await router.routedTranscripts.count == 1)
         #expect(await router.continuationContexts.isEmpty)

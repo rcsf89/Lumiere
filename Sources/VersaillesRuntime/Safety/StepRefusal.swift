@@ -18,7 +18,7 @@ struct StepRefusal: Equatable, Sendable {
         if case let .typeText(text, _) = action, ControlCharacterPolicy.containsForbidden(text) {
             return StepRefusal(
                 reason: ActionExecutor.controlCharacterReason,
-                userMessage: ControlCharacterPolicy.refusal
+                userMessage: ControlCharacterPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages())
             )
         }
         // B: text, or a paste, needs an application to check against the one in front.

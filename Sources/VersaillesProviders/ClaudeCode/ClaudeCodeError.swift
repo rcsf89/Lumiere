@@ -26,6 +26,18 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
     /// Message for the pill and the settings, in the system language (Portuguese or English).
     public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         let pt = preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
+        if preferredLanguages.first?.replacingOccurrences(of: "_", with: "-").lowercased() == "pt-pt" {
+            return switch self {
+            case .riskNotAccepted: "Para usares a subscrição do Claude, confirma primeiro o aviso nas Definições › Fornecedores."
+            case .notInstalled: "O Claude Code não está instalado. Consulta as instruções oficiais em claude.com/claude-code antes de o instalares; tenta depois novamente."
+            case .signInRequired: "O Claude Code não tem sessão iniciada. Abre o Terminal, executa claude e inicia sessão na tua conta."
+            case .usageLimitReached: "Atingiste o limite de utilização do plano Claude. Espera que o limite seja reposto ou escolhe outro fornecedor."
+            case .temporarilyUnavailable: "O Claude está indisponível. Tenta novamente daqui a pouco."
+            case .processEnded: "O Claude Code terminou antes de concluir a resposta. Tenta novamente."
+            case .incompleteResponse: "O Claude interrompeu a resposta antes do fim. Tenta novamente."
+            case .requestRejected: "O Claude Code recusou o pedido. Confirma o modelo escolhido em Definições › Fornecedores."
+            }
+        }
         switch self {
         case .riskNotAccepted:
             return pt

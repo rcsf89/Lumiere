@@ -6,6 +6,14 @@ import Foundation
 /// Versailles`). It says what the gate did, not why, and means nothing to someone who only asked to open an app.
 /// This says what happened and, when the person can do something about it, what.
 public enum SafetyBlockMessage {
+    private static let localApplicationName: String = {
+        #if os(Windows)
+        "Lumière"
+        #else
+        "Versailles"
+        #endif
+    }()
+
     public static func message(
         for evaluation: SafetyEvaluation, step: ActionStep, applicationDisplayName: String? = nil,
         preferredLanguages languages: [String] = Locale.preferredLanguages
@@ -20,7 +28,8 @@ public enum SafetyBlockMessage {
         if reasons.contains(.permissionDialog) {
             return localizedText(
                 "Não posso mexer em um pedido de permissão do sistema. Isso é com você.",
-                "I can't touch a system permission request. That's up to you.", languages)
+                "I can't touch a system permission request. That's up to you.",
+                portugal: "Não posso mexer num pedido de permissão do sistema. Essa decisão é tua.", languages)
         }
         if reasons.contains(.paymentOrIdentityData) {
             return paymentOrIdentityDataRefusal(in: languages)
@@ -31,28 +40,33 @@ public enum SafetyBlockMessage {
         if !reasons.isDisjoint(with: [.secureField, .secretPayload, .secretExfiltration, .clipboardSecret]) {
             return localizedText(
                 "Não posso digitar em campos de senha nem usar dados secretos.",
-                "I can't type in password fields or use secret data.", languages)
+                "I can't type in password fields or use secret data.",
+                portugal: "Não posso escrever em campos de palavra-passe nem utilizar dados secretos.", languages)
         }
         if reasons.contains(.dangerousURLScheme) {
             return localizedText(
                 "Não abro esse tipo de link, por segurança.",
-                "For your safety, I don't open that kind of link.", languages)
+                "For your safety, I don't open that kind of link.",
+                portugal: "Por segurança, não abro esse tipo de ligação.", languages)
         }
         if !reasons.isDisjoint(with: [.catastrophicDestruction, .securityTampering]) {
             return localizedText(
                 "Não faço isso: pode danificar o computador ou as proteções dele.",
-                "I won't do that: it could damage the computer or its protections.", languages)
+                "I won't do that: it could damage the computer or its protections.",
+                portugal: "Não faço isso: pode danificar o computador ou as suas proteções.", languages)
         }
         if reasons.contains(.unknownTarget) {
             return localizedText(
                 "Não consegui saber em que app essa ação ia acontecer, então não fiz.",
-                "I couldn't tell which app this would happen in, so I didn't do it.", languages)
+                "I couldn't tell which app this would happen in, so I didn't do it.",
+                portugal: "Não consegui identificar a aplicação de destino. Não executei a ação.", languages)
         }
         let action = SafetyTextAnalysis.actionDescription(
             step.action, applicationDisplayName: applicationDisplayName, preferredLanguages: languages)
         return localizedText(
             "Não posso \(action): a segurança do Versailles bloqueou essa ação.",
-            "I can't \(action): Versailles blocked that action for safety.", languages)
+            "I can't \(action): Versailles blocked that action for safety.",
+            portugal: "Não posso \(action): o \(localApplicationName) bloqueou a ação por segurança.", languages)
     }
 
     /// Spoken when the agent would type or paste a card number, security code, card expiry, CPF, CNPJ, RG,
@@ -63,6 +77,7 @@ public enum SafetyBlockMessage {
         localizedText(
             "Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.",
             "For your security, I don't fill in card, CPF, CNPJ, ID, passport, or bank account details. That part is up to you.",
+            portugal: "Por segurança, não preencho dados de cartões, CPF, CNPJ, RG, passaporte ou conta bancária. Essa parte compete-te.",
             languages)
     }
 
@@ -76,7 +91,17 @@ public enum SafetyBlockMessage {
         case .performElementAction: ("mexer em um controle da janela", "use a control in")
         default: ("agir na janela", "act in")
         }
+        let portugal = switch action {
+        case .click: "clicar na janela"
+        case .typeText, .setValue: "escrever na janela"
+        case .press: "usar o teclado na janela"
+        case .drag: "arrastar na janela"
+        case .scroll: "deslocar o conteúdo da janela"
+        case .performElementAction: "usar um controlo da janela"
+        default: "agir na janela"
+        }
         return localizedText(
-            "Não posso \(portuguese) do próprio Versailles.", "I can't \(english) Versailles's own window.", languages)
+            "Não posso \(portuguese) do próprio Versailles.", "I can't \(english) Versailles's own window.",
+            portugal: "Não posso \(portugal) do próprio \(localApplicationName).", languages)
     }
 }

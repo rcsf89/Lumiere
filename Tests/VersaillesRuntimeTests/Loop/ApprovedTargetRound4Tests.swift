@@ -109,10 +109,10 @@ struct ControlCharacterRound4Tests {
         let refusal = try #require(StepRefusal.check(
             .typeText(text: "oi\u{3}", into: .element(subject)), target: field, application: LoopTestFixtures.sampleApp
         ))
-        #expect(refusal.userMessage == ControlCharacterPolicy.refusal)
+        #expect(refusal.userMessage == ControlCharacterPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages()))
         #expect(StepRefusal.check(
             .typeText(text: "oi\u{F728}", into: .element(subject)), target: field, application: LoopTestFixtures.sampleApp
-        )?.userMessage == ControlCharacterPolicy.refusal)
+        )?.userMessage == ControlCharacterPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages()))
         #expect(StepRefusal.check(
             .typeText(text: "oi\ttchau\n", into: .element(subject)), target: field, application: LoopTestFixtures.sampleApp
         ) == nil)

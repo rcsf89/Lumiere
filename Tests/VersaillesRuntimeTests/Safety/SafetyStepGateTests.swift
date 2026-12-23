@@ -350,7 +350,7 @@ struct SafetyStepGateTests {
             Issue.record("expected block, got \(decision)")
             return
         }
-        #expect(reason == SuspiciousScreenTextPolicy.refusal)
+        #expect(reason == SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages()))
         guard case .contaminated = await tracker.state() else {
             Issue.record("tracker should be contaminated after the evaluation")
             return

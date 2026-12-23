@@ -835,6 +835,18 @@ struct DirectWriteBufferTests {
         #expect(request.messages.last?.content == [.text("escreve uma lista de compras")])
     }
 
+    @Test func portuguesePortugalDirectWritingPromptPreservesUserText() {
+        let instruction = "escreve uma lista em inglês"
+        let request = DirectTextWriter.request(instruction: instruction, locale: "pt-PT", hasTitle: true)
+        guard case let .text(system)? = request.messages.first?.content.first else {
+            Issue.record("expected a system text"); return
+        }
+        #expect(system.contains("português europeu (pt-PT)"))
+        #expect(system.contains("salvo pedido explícito de outro idioma"))
+        #expect(system.contains("sem repetir o título"))
+        #expect(request.messages.last?.content == [.text(instruction)])
+    }
+
     @Test func blockMessagesMapToStableCodes() {
         #expect(LoopDiagnostics.blockCode(forMessage: appText("Não posso digitar em campos de senha nem usar dados secretos.", "I can't type in password fields or use secret data.")) == "secureField")
         #expect(LoopDiagnostics.blockCode(forMessage: "Não posso usar o teclado na janela do próprio Versailles.") == "selfApproval")

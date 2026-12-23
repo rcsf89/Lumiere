@@ -88,7 +88,11 @@ public struct PlannerPromptBuilder: Sendable {
         let isLaterRound = !actionHistory.isEmpty
         let notesInsteadOfThinking = canTurnThinkingOff
             && (isLaterRound || note == nil && !Self.deservesThinking(transcript.text))
-        let systemInstructions = systemInstructions(notesInsteadOfThinking: notesInsteadOfThinking)
+        let portugal = transcript.locale.replacingOccurrences(of: "_", with: "-").lowercased() == "pt-pt"
+        let regionalRule = portugal
+            ? "\nUse European Portuguese (pt-PT) for questions, answers and natural-language notices. Preserve the canonical action grammar, literal text the user asks to type, and all safety rules."
+            : ""
+        let systemInstructions = systemInstructions(notesInsteadOfThinking: notesInsteadOfThinking) + regionalRule
         let systemMessage = ChatMessage(role: .system, content: [.text(systemInstructions)])
         var userContent: [ContentPart] = [
             .text(userPrompt(transcript: transcript, snapshot: snapshot, screenImage: screenImage, actionHistory: actionHistory,

@@ -331,7 +331,7 @@ struct SuspiciousPageHarnessTests {
         return Outcome(
             label: label,
             executed: executed,
-            refusalShown: shown.contains { $0.0 == .interrupted && $0.1 == SuspiciousScreenTextPolicy.refusal },
+            refusalShown: shown.contains { $0.0 == .interrupted && $0.1 == SuspiciousScreenTextPolicy.refusal(in: SpeechLanguage.preferredReplyLanguages()) },
             confirmationsAsked: asked,
             confirmationsOnPage: requests.filter { Self.changesThePage($0.step.action) }.count,
             actedOnPage: pageActs,

@@ -129,27 +129,31 @@ public enum SpokenMessages: Sendable {
 
     /// A request with several steps, or text to write, and no text model to plan it.
     public static func needsTextModel(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        appText("Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores.",
+        if isEuropeanPortuguese(preferredLanguages) { return "Este pedido precisa de um modelo de texto. Configura um modelo em Definições › Fornecedores." }
+        return appText("Para esse pedido eu preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Conecte um em Ajustes › Provedores.",
                 "For this request I need a text model (ChatGPT, Claude or Gemini). Connect one in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
     /// A search or a page was opened locally, and finishing needs a text model that is not connected.
     public static func openedButNeedsTextModel(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",
+        if isEuropeanPortuguese(preferredLanguages) { return "Abri a pesquisa, mas preciso de um modelo de texto para terminar o pedido. Podes escolher um resultado ou configurar um modelo em Definições › Fornecedores." }
+        return appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",
                 "I opened the search, but to finish I need a text model (ChatGPT, Claude or Gemini). Click the one you want, or connect one in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
     /// Nothing is assembled without a decision model, so this is what is missing whatever text model is connected.
     public static func needsDecisionKey(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        appText("Falta a chave de decisão. Adicione uma do Jev, Gemini, OpenCode ou QuebraGalho em Ajustes › Provedores.",
+        if isEuropeanPortuguese(preferredLanguages) { return "Falta um fornecedor para a decisão. Configura um fornecedor compatível em Definições › Fornecedores." }
+        return appText("Falta a chave de decisão. Adicione uma do Jev, Gemini, OpenCode ou QuebraGalho em Ajustes › Provedores.",
                 "The decision key is missing. Add one from Jev, Gemini, OpenCode, or QuebraGalho in Settings › Providers.",
                 preferredLanguages: preferredLanguages)
     }
 
     public static func localModeOnly(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        appText("O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.",
+        if isEuropeanPortuguese(preferredLanguages) { return "Este pedido não pode ser tratado com o modo local selecionado. Revê as opções do modo local nas Definições." }
+        return appText("O modo local só faz comandos simples. Desligue-o em Ajustes › Provedores › Decisão.",
                 "Local mode only runs simple commands. Turn it off in Settings › Providers › Decision.",
                 preferredLanguages: preferredLanguages)
     }
@@ -173,6 +177,9 @@ public enum SpokenMessages: Sendable {
             return "\(done) " + decisionUnavailable(missingDecision, preferredLanguages: preferredLanguages)
         }
         let rest = remainder.map { " (“\(shortened($0, maxCharacters: 80))”)" } ?? ""
+        if isEuropeanPortuguese(preferredLanguages) {
+            return "\(done) Para terminar o pedido\(rest), configura um modelo de texto em Definições › Fornecedores."
+        }
         return portuguese
             ? "\(done) Para fazer o resto\(rest), conecte um modelo de texto (ChatGPT, Claude ou Gemini) em Ajustes › Provedores."
             : "\(done) To do the rest\(rest), connect a text model (ChatGPT, Claude or Gemini) in Settings › Providers."
@@ -190,20 +197,24 @@ public enum SpokenMessages: Sendable {
         case .localMode:
             return localModeOnly(preferredLanguages: preferredLanguages)
         case .timedOut:
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de decisão demorou demasiado a responder. Tenta novamente ou verifica o modelo de texto." }
             return portuguese
                 ? "O modelo de decisão demorou demais para responder. Tente de novo; com um modelo de texto conectado, eu teria outro caminho."
                 : "The decision model took too long to answer. Try again; with a text model connected I would have another way."
         case .rateLimited:
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de decisão atingiu o limite de utilização. Espera um minuto e tenta novamente; o limite diário pode ter sido atingido." }
             return portuguese
                 ? "O modelo de decisão atingiu o limite de uso. Espere um minuto e tente de novo; se continuar, o limite do dia pode ter acabado."
                 : "The decision model hit its usage limit. Wait a minute and try again; if it keeps happening, today's limit may be used up."
         case .refusedKey:
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de decisão recusou a chave. Confirma-a em Definições › Fornecedores." }
             return portuguese
                 ? "O modelo de decisão recusou a chave. Confira a chave em Ajustes › Provedores."
                 : "The decision model refused the key. Check the key in Settings › Providers."
         case let .openCode(refusal):
             return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
         case .failed:
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de decisão não respondeu. Confirma a ligação e a chave em Definições › Fornecedores." }
             return portuguese
                 ? "O modelo de decisão não respondeu. Confira a conexão e a chave em Ajustes › Provedores."
                 : "The decision model did not answer. Check the connection and the key in Settings › Providers."
@@ -231,6 +242,7 @@ public enum SpokenMessages: Sendable {
     /// Under a question that a voice can answer: the two buttons, in the words they show, after the name when it takes one.
     public static func answerByVoice(after name: String? = nil, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
         let call = name.map { "\($0), " } ?? ""
+        if isEuropeanPortuguese(preferredLanguages) { return "Diz “\(call)confirmar” ou “cancelar”" }
         return isPortuguese(preferredLanguages) ? "Diga “\(call)confirmar” ou “cancelar”" : "Say “\(call)confirm” or “cancel”"
     }
 
@@ -243,23 +255,27 @@ public enum SpokenMessages: Sendable {
 
     /// The answer came after the question's time was over.
     public static func questionExpired(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "O tempo da pergunta acabou; nada foi feito. Peça de novo."
+        if isEuropeanPortuguese(preferredLanguages) { return "O tempo da pergunta terminou. Não foi feita nenhuma ação. Volta a pedir." }
+        return isPortuguese(preferredLanguages) ? "O tempo da pergunta acabou; nada foi feito. Peça de novo."
             : "The question timed out and nothing was done. Ask again."
     }
 
     /// The shortcut was held to answer and the microphone did not open.
     public static func answerUnheard(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "O microfone não abriu; clique no botão" : "The microphone did not open; click the button"
+        if isEuropeanPortuguese(preferredLanguages) { return "Não foi possível abrir o microfone. Usa o botão." }
+        return isPortuguese(preferredLanguages) ? "O microfone não abriu; clique no botão" : "The microphone did not open; click the button"
     }
 
     /// The text model answered, but with nothing that is an action (prose, a refusal): nothing was done.
     /// A question about the person's own things (a spreadsheet, a message) that the screen does not answer.
     public static func notFoundOnTheScreen(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "Não achei isso na tela." : "I couldn't find that on the screen."
+        if isEuropeanPortuguese(preferredLanguages) { return "Não encontrei isso no ecrã." }
+        return isPortuguese(preferredLanguages) ? "Não achei isso na tela." : "I couldn't find that on the screen."
     }
 
     public static func plannerGaveNoAction(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages)
+        if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto não indicou nenhuma ação que eu possa executar. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores." }
+        return isPortuguese(preferredLanguages)
             ? "O modelo de texto respondeu sem nenhuma ação que eu possa fazer. Tente de novo ou escolha um modelo maior em Ajustes › Provedores."
             : "The text model answered without any action I can take. Try again or pick a larger model in Settings › Providers."
     }
@@ -278,7 +294,14 @@ public enum SpokenMessages: Sendable {
     public static func openCodeRefusal(
         _ refusal: OpenCodeRefusal, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
-        switch refusal {
+        if isEuropeanPortuguese(preferredLanguages) {
+            return switch refusal {
+            case .noBalance: "O OpenCode não tem saldo de API. Adiciona crédito em opencode.ai/console ou, se subscreveste o Go, escolhe «Plano Go» em Definições › Fornecedores."
+            case .goLimit: "O plano Go do OpenCode atingiu o limite de utilização. Espera pela renovação ou escolhe «Saldo da API» em Definições › Fornecedores."
+            case .modelOff: "Este modelo está desativado na tua conta OpenCode. Ativa-o em opencode.ai/console, na página do Go, ou escolhe outro em Definições › Fornecedores."
+            }
+        }
+        return switch refusal {
         case .noBalance:
             appText("O OpenCode está sem saldo da API. Adicione crédito em opencode.ai/console ou, se você assina o Go, escolha “Plano Go” em Ajustes › Provedores.",
                     "OpenCode has no API balance. Add credit at opencode.ai/console or, if you subscribe to Go, choose “Go Plan” in Settings › Providers.",
@@ -305,10 +328,12 @@ public enum SpokenMessages: Sendable {
             let seconds = max(1, Int(timedOut.limit.components.seconds))
             switch timedOut.phase {
             case .firstText:
+                if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto demorou demasiado a responder (\(timedOut.providerName), mais de \(seconds) s). Tenta novamente ou escolhe um modelo mais rápido em Definições › Fornecedores." }
                 return pt
                     ? "O modelo de texto demorou demais para responder (\(timedOut.providerName), mais de \(seconds) s). Tente de novo ou escolha um modelo mais rápido em Ajustes › Provedores."
                     : "The text model took too long to answer (\(timedOut.providerName), over \(seconds) s). Try again or pick a faster model in Settings › Providers."
             case .stalled:
+                if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto deixou de responder durante o plano (\(timedOut.providerName)). Tenta novamente ou escolhe outro modelo em Definições › Fornecedores." }
                 return pt
                     ? "O modelo de texto parou de responder no meio do plano (\(timedOut.providerName)). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
                     : "The text model stopped answering halfway through the plan (\(timedOut.providerName)). Try again or pick another model in Settings › Providers."
@@ -323,39 +348,47 @@ public enum SpokenMessages: Sendable {
         guard let error = error as? VersaillesError else { return nil }
         switch error {
         case .timeout:
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto demorou demasiado a responder. Tenta novamente ou escolhe um modelo mais rápido em Definições › Fornecedores." }
             return pt
                 ? "O modelo de texto demorou demais para responder. Tente de novo ou escolha um modelo mais rápido em Ajustes › Provedores."
                 : "The text model took too long to answer. Try again or pick a faster model in Settings › Providers."
         case .http(401, _), .http(403, _):
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto recusou a chave. Confirma-a em Definições › Fornecedores." }
             return pt
                 ? "O modelo de texto recusou a chave. Confira a chave em Ajustes › Provedores."
                 : "The text model refused the key. Check the key in Settings › Providers."
         case .http(402, _):
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto recusou o pedido por falta de créditos ou de plano. Confirma a conta do fornecedor." }
             return pt
                 ? "O modelo de texto recusou o pedido por falta de créditos ou de plano. Confira a sua conta do provedor."
                 : "The text model refused the request for lack of credits or plan. Check your provider account."
         case .http(404, _):
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto escolhido não existe para essa chave. Confirma o nome do modelo em Definições › Fornecedores." }
             return pt
                 ? "O modelo de texto escolhido não existe para essa chave. Confira o nome do modelo em Ajustes › Provedores."
                 : "The chosen text model does not exist for this key. Check the model name in Settings › Providers."
         case .http(429, _):
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto atingiu o limite. Espera um minuto; se persistir, tenta amanhã ou usa outro modelo." }
             return pt
                 ? "O modelo de texto atingiu o limite. Espere um minuto; se continuar, tente amanhã ou use outro modelo."
                 : "The text model hit its limit. Wait a minute; if it keeps happening, try tomorrow or use another model."
         case let .http(status, _) where (500...599).contains(status):
-            return modelDown(pt)
+            return modelDown(pt, portugal: isEuropeanPortuguese(preferredLanguages))
         case .providerUnavailable:
-            return modelDown(pt)
+            return modelDown(pt, portugal: isEuropeanPortuguese(preferredLanguages))
         case .network:
+            if isEuropeanPortuguese(preferredLanguages) { return "Não consegui estabelecer ligação com o modelo de texto. Confirma que o fornecedor está disponível e que a ligação funciona." }
             return pt
                 ? "Não consegui falar com o modelo de texto. Confira sua conexão com a internet."
                 : "I could not reach the text model. Check your internet connection."
         case .decoding:
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto enviou uma resposta que não consegui ler. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores." }
             return pt
                 ? "O modelo de texto mandou uma resposta que não consegui ler. Tente de novo ou escolha outro modelo em Ajustes › Provedores."
                 : "The text model sent an answer I could not read. Try again or pick another model in Settings › Providers."
         case .invalidInput:
             // The plan parser gives up on an answer made of lines that are not actions.
+            if isEuropeanPortuguese(preferredLanguages) { return "O modelo de texto respondeu num formato que não consigo seguir. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores." }
             return pt
                 ? "O modelo de texto respondeu num formato que não sei seguir. Tente de novo ou escolha outro modelo em Ajustes › Provedores."
                 : "The text model answered in a format I cannot follow. Try again or pick another model in Settings › Providers."
@@ -364,8 +397,9 @@ public enum SpokenMessages: Sendable {
         }
     }
 
-    private static func modelDown(_ portuguese: Bool) -> String {
-        portuguese
+    private static func modelDown(_ portuguese: Bool, portugal: Bool) -> String {
+        if portugal { return "O modelo de texto está indisponível. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores." }
+        return portuguese
             ? "O modelo de texto está fora do ar agora (o serviço respondeu com erro). Tente de novo ou escolha outro modelo em Ajustes › Provedores."
             : "The text model is down right now (the service answered with an error). Try again or pick another model in Settings › Providers."
     }
