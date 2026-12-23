@@ -66,6 +66,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     private let includeConsoleHostsAsOwn: Bool
+    private let requireWindowScopedSnapshots: Bool
 
     /// Every pid whose windows count as the agent's own UI: this process,
     /// the console host that owns our terminal window (Windows
@@ -78,8 +79,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// own-console protection.
     public let ownProcessIDs: Set<Int32>
 
-    public init(includeConsoleHostsAsOwn: Bool = true) {
+    public init(includeConsoleHostsAsOwn: Bool = true, requireWindowScopedSnapshots: Bool = false) {
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
+        self.requireWindowScopedSnapshots = requireWindowScopedSnapshots
         self.ownProcessIDs = includeConsoleHostsAsOwn
             ? Self.computeOwnProcessIDs()
             : [ProcessInfo.processInfo.processIdentifier]
@@ -169,6 +171,11 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         if let scopedApp = query.app, rootWindow == nil {
             throw VersaillesError.invalidInput("no visible window for pid \(scopedApp.pid)")
         }
+        let windowIdentity = rootWindow.map {
+            WindowCaptureIdentity(pid: $0.pid, token: handleValue($0.handle), frame: $0.frame)
+        }
+        // Never ask for the whole desktop on the protected agent path just because foreground lookup failed.
+        try Self.requireSnapshotWindow(windowIdentity, scoped: requireWindowScopedSnapshots)
         let jsonText: String?
         if let rootWindow {
             jsonText = Self.string(from: versailles_uia_snapshot_for_window(
@@ -231,7 +238,27 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             focusedElement: decoded.focusedId.map(ElementID.init(rawValue:))
         )
         snapshot.offscreenLeftOut = decoded.offscreenLeftOut
+        if requireWindowScopedSnapshots, let identity = windowIdentity {
+            let current = query.app == nil ? foregroundWindow() : collectWindows().first {
+                handleValue($0.handle) == identity.token
+            }
+            guard identity.pid == app.pid, rootPid == Int(identity.pid), let current,
+                  current.isVisible, !IsIconic(current.handle),
+                  identity == WindowCaptureIdentity(pid: current.pid, token: handleValue(current.handle), frame: current.frame) else {
+                throw WindowsCaptureGate.unavailable
+            }
+            snapshot.windowCaptureIdentity = identity
+        }
         return snapshot
+    }
+
+    static func requireSnapshotWindow(_ identity: WindowCaptureIdentity?, scoped: Bool) throws {
+        if scoped {
+            guard let identity, identity.pid > 0, identity.token != 0,
+                  identity.frame.size.width > 0, identity.frame.size.height > 0 else {
+                throw WindowsCaptureGate.unavailable
+            }
+        }
     }
 
     public func element(at point: Point) async throws -> ScreenElement? {

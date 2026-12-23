@@ -163,6 +163,17 @@ public struct AudioPayload: Hashable, Codable, Sendable {
     }
 }
 
+/// Evidence from a window-scoped capture and its live consent generation.
+public struct VerifiedWindowCapture: Hashable, Sendable {
+    public let window: WindowCaptureIdentity
+    public let generation: UInt64
+
+    public init(window: WindowCaptureIdentity, generation: UInt64) {
+        self.window = window
+        self.generation = generation
+    }
+}
+
 /// One captured screen frame, with geometry in points and pixels in the image payload.
 public struct ScreenFrame: Hashable, Codable, Sendable {
     public var id: UInt64
@@ -172,6 +183,12 @@ public struct ScreenFrame: Hashable, Codable, Sendable {
     public var scale: Double
     public var image: ImagePayload
     public var changeRatio: Double?
+    /// Set only by a protected, verified capture source. Never serialise a native window token or a live consent.
+    public var verifiedWindowCapture: VerifiedWindowCapture? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, display, capturedAt, frameInPoints, scale, image, changeRatio
+    }
 
     public init(
         id: UInt64,

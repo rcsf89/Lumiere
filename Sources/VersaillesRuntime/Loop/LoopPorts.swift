@@ -23,6 +23,8 @@ public struct ObservationUpdate: Sendable {
     /// `ScreenFrame.frameInPoints`. `nil` when the image geometry is unknown; the coordinator
     /// must never pair an image with another frame's geometry.
     public var imageFrameInPoints: Rect?
+    /// The non-serialised evidence travels with this exact image until its last dispatch check.
+    public var verifiedWindowCapture: VerifiedWindowCapture?
 
     public init(
         snapshot: AccessibilitySnapshot,
@@ -31,7 +33,8 @@ public struct ObservationUpdate: Sendable {
         elementsInvalidated: Bool = false,
         generation: UInt64? = nil,
         metadata: ObservationMetadata? = nil,
-        imageFrameInPoints: Rect? = nil
+        imageFrameInPoints: Rect? = nil,
+        verifiedWindowCapture: VerifiedWindowCapture? = nil
     ) {
         self.snapshot = snapshot
         self.image = image
@@ -40,6 +43,7 @@ public struct ObservationUpdate: Sendable {
         self.generation = generation
         self.metadata = metadata
         self.imageFrameInPoints = imageFrameInPoints
+        self.verifiedWindowCapture = verifiedWindowCapture
     }
 }
 

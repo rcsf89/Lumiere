@@ -329,11 +329,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
         let gate = WindowsCaptureGate()
-        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn)
+        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn, requireWindowScopedSnapshots: true)
         captureGate = gate
         accessibility = reader
         screen = WindowsScreenSource(protectedFrameProvider: { config in
             try await gate.capture(config, reader: reader)
+        }, protectedDispatchCheck: { capture in
+            gate.maySend(capture, reader: reader)
         })
         input = WindowsInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
         applications = WindowsApplicationController()

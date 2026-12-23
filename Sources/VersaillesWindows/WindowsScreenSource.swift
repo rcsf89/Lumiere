@@ -78,6 +78,10 @@ public struct WindowsWindowObservation: Equatable, Sendable {
     public let token: Int
     public let frame: Rect
 
+    var captureIdentity: WindowCaptureIdentity {
+        WindowCaptureIdentity(pid: pid, token: token, frame: frame)
+    }
+
     func requireSame(as current: Self) throws {
         guard self == current else {
             throw VersaillesError.invalidInput("The selected window changed during observation; the frame was discarded.")
@@ -137,15 +141,24 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     public var secureRectsProvider: (@Sendable () -> [Rect])?
 
     private let protectedFrameProvider: (@Sendable (CaptureConfiguration) async throws -> ScreenFrame)?
+    private let protectedDispatchCheck: (@Sendable (VerifiedWindowCapture) -> Bool)?
+
+    public var requiresVerifiedWindowCapture: Bool { protectedFrameProvider != nil }
+    public func maySendVerifiedWindowCapture(_ capture: VerifiedWindowCapture) -> Bool {
+        protectedDispatchCheck?(capture) == true
+    }
 
     public init(secureRectsProvider: (@Sendable () -> [Rect])? = nil) {
         self.secureRectsProvider = secureRectsProvider
         self.protectedFrameProvider = nil
+        self.protectedDispatchCheck = nil
     }
 
     /// The GUI must never drop into unscoped BitBlt if redaction coverage is unavailable.
-    init(protectedFrameProvider: @escaping @Sendable (CaptureConfiguration) async throws -> ScreenFrame) {
+    init(protectedFrameProvider: @escaping @Sendable (CaptureConfiguration) async throws -> ScreenFrame,
+         protectedDispatchCheck: @escaping @Sendable (VerifiedWindowCapture) -> Bool) {
         self.protectedFrameProvider = protectedFrameProvider
+        self.protectedDispatchCheck = protectedDispatchCheck
     }
 
     public func displays() async throws -> [DisplayInfo] {
@@ -163,6 +176,9 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     public func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame {
         if let protectedFrameProvider {
             var frame = try await protectedFrameProvider(config)
+            guard let capture = frame.verifiedWindowCapture, maySendVerifiedWindowCapture(capture) else {
+                throw WindowsCaptureGate.unavailable
+            }
             frame.id = lock.withLock { let id = nextFrameID; nextFrameID &+= 1; return id }
             return frame
         }

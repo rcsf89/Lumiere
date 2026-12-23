@@ -244,6 +244,17 @@ public struct ScreenElement: Hashable, Codable, Sendable {
     }
 }
 
+/// In-memory identity of the specific native window observed, not just its application.
+public struct WindowCaptureIdentity: Hashable, Sendable {
+    public let pid: Int32
+    public let token: Int
+    public let frame: Rect
+
+    public init(pid: Int32, token: Int, frame: Rect) {
+        (self.pid, self.token, self.frame) = (pid, token, frame)
+    }
+}
+
 /// A point-in-time view of the accessibility tree of one application window.
 public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     public var app: AppRef
@@ -258,6 +269,12 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     /// True when everything the page shows is here (`truncated` says otherwise) and something outside it is not: the
     /// last of a list or of a row of tabs may be another one.
     public var offscreenLeftOut: Bool?
+    /// Live native evidence, never serialised or restored from old snapshots.
+    public var windowCaptureIdentity: WindowCaptureIdentity? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case app, windowTitle, elements, capturedAt, truncated, focusedElement, pageFingerprint, offscreenLeftOut
+    }
 
     public init(
         app: AppRef,

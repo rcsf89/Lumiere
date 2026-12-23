@@ -59,9 +59,15 @@ public protocol ScreenSource: Sendable {
     func prepareCapture(_ config: CaptureConfiguration) async
     /// False while the person has not allowed pictures of the screen: none is asked for, and nothing waits for one.
     var isCaptureAllowed: Bool { get }
+    /// A source with a strict window boundary will not emit an unbound picture.
+    var requiresVerifiedWindowCapture: Bool { get }
+    /// Check the exact native window and capture generation again, after any asynchronous focus checks.
+    func maySendVerifiedWindowCapture(_ capture: VerifiedWindowCapture) -> Bool
 }
 
 extension ScreenSource {
+    public var requiresVerifiedWindowCapture: Bool { false }
+    public func maySendVerifiedWindowCapture(_ capture: VerifiedWindowCapture) -> Bool { false }
     public func prepareCapture(_ config: CaptureConfiguration) async {}
     public var isCaptureAllowed: Bool { true }
 }

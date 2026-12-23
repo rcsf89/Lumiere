@@ -10,6 +10,17 @@ struct WindowsCaptureGateTests {
     private let obs = WindowsWindowObservation(pid: 7, token: 9, frame: Rect(x: 0, y: 0, width: 100, height: 100))
     private let plain = ScreenElement(id: ElementID(rawValue: "root"), role: .window, rawRole: "Window")
 
+    @Test func protectedAgentRequiresOneIdentifiableWindowBeforeCallingNativeReader() throws {
+        #expect(throws: VersaillesError.self) { try WindowsAccessibilityReader.requireSnapshotWindow(nil, scoped: true) }
+        #expect(throws: VersaillesError.self) {
+            try WindowsAccessibilityReader.requireSnapshotWindow(
+                WindowCaptureIdentity(pid: 0, token: 9, frame: obs.frame), scoped: true)
+        }
+        try WindowsAccessibilityReader.requireSnapshotWindow(obs.captureIdentity, scoped: true)
+        // The explicitly separate native/CLI diagnostic reader retains its former interface.
+        try WindowsAccessibilityReader.requireSnapshotWindow(nil, scoped: false)
+    }
+
     @Test func noTicketBeforeStartDuringStopOrAfterReopen() throws {
         let gate = WindowsCaptureGate()
         #expect(throws: VersaillesError.self) { try gate.ticket() }

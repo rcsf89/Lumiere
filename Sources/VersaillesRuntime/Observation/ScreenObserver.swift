@@ -1001,7 +1001,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         }
         forwardingTask.cancel()
         removeInterest(interestID, from: operationID)
-        return try result.get()
+        return withoutUnboundPicture(try result.get())
     }
 
     private func addInterest(_ interestID: UUID, to operationID: UInt64) {
@@ -1046,13 +1046,29 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         var measurement = observation.measurement
         measurement.reusedSnapshot = true
         measurement.reusedAt = clock.now
-        return ScreenObservation(
+        return withoutUnboundPicture(ScreenObservation(
             update: observation.update,
             generation: observation.generation,
             metadata: observation.metadata,
             measurement: measurement,
             imageFrameInPoints: observation.imageFrameInPoints
-        )
+        ))
+    }
+
+    /// The consumer may resume later than the capture operation; cached observations also skip capture.
+    /// Strip the exact image and its geometry again instead of emitting a now-unbound picture.
+    private func withoutUnboundPicture(_ observation: ScreenObservation) -> ScreenObservation {
+        let update = observation.update
+        guard update.image != nil, !verifiedPictureMatches(snapshot: update.snapshot,
+              capture: update.verifiedWindowCapture, geometry: update.imageFrameInPoints) else { return observation }
+        var result = observation
+        result.update.image = nil
+        result.update.imageFrameInPoints = nil
+        result.update.verifiedWindowCapture = nil
+        result.update.changeRatio = nil
+        result.imageFrameInPoints = nil
+        result.measurement.imageIncluded = false
+        return result
     }
 
     private func startSnapshotIfNeeded(kind: ObservationMeasurementKind) {
@@ -1518,6 +1534,16 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
                 secureFocusKnown: Self.focusIsSecure(rawSnapshot, valueClassification)
             )
         }
+        if mayUsePicture {
+            // Foreground inferred before/after an image is not its identity on a window-scoped source.
+            // Compare the actual HWND evidence, and recheck the window and consent after the last await.
+            mayUsePicture = verifiedPictureMatches(snapshot: rawSnapshot, capture: frame?.verifiedWindowCapture,
+                                                  geometry: frame?.frameInPoints)
+            if mayUsePicture, frame?.verifiedWindowCapture != nil {
+                // The verified foreground HWND is newer evidence than the parallel app resolution.
+                frontmost = .external(rawSnapshot.app)
+            }
+        }
         try Task.checkCancellation()
         guard operationEpoch == invalidationEpoch else { throw CancellationError() }
 
@@ -1551,7 +1577,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
             image: image,
             changeRatio: frame?.changeRatio,
             elementsInvalidated: hadPreviousGeneration,
-            imageFrameInPoints: imageFrameInPoints
+            imageFrameInPoints: imageFrameInPoints,
+            verifiedWindowCapture: image == nil ? nil : frame?.verifiedWindowCapture
         )
         let snapshotFinishedAt = clock.now
         var measurement = ObservationMeasurement(
@@ -1595,9 +1622,21 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
 
     public func mayStillSendPicture(of update: ObservationUpdate) async -> Bool {
         guard update.image != nil else { return true }
-        return await pictureShowsOnly(
+        guard await pictureShowsOnly(
             update.snapshot, frameFront: nil, secureFocusKnown: update.metadata?.focusedElementIsSecure == true
-        )
+        ) else { return false }
+        return verifiedPictureMatches(snapshot: update.snapshot, capture: update.verifiedWindowCapture,
+                                      geometry: update.imageFrameInPoints)
+    }
+
+    /// A typed proof cannot be replaced by an inferred PID, even if the latest foreground app agrees
+    /// with the tree. Never allow a revoked or unbound frame from a protected source, including cached updates.
+    private func verifiedPictureMatches(snapshot: AccessibilitySnapshot, capture: VerifiedWindowCapture?, geometry: Rect?) -> Bool {
+        if !screenSource.requiresVerifiedWindowCapture && capture == nil { return true }
+        guard !stopped, !Task.isCancelled, screenSource.isCaptureAllowed, let capture,
+              snapshot.app.pid == capture.window.pid, snapshot.windowCaptureIdentity == capture.window,
+              geometry == capture.window.frame else { return false }
+        return screenSource.maySendVerifiedWindowCapture(capture)
     }
 
     /// Whether what is in front now, and was when the frame arrived (`frameFront`, nil when it was just taken), is

@@ -64,6 +64,19 @@ final class WindowsCaptureGate: @unchecked Sendable {
         return (app, WindowsWindowObservation(pid: win.pid, token: handleValue(win.handle), frame: win.frame))
     }
 
+    /// Last check on the actual captured HWND, not a foreground lookup attributed to an earlier image.
+    func maySend(_ capture: VerifiedWindowCapture, reader: WindowsAccessibilityReader) -> Bool {
+        do {
+            try check(capture.generation)
+            let (_, current) = try Self.target(excluding: reader.ownProcessIDs)
+            guard current.captureIdentity == capture.window else { return false }
+            try WindowsScreenSource().validateWindow(current)
+            guard try Self.target(excluding: reader.ownProcessIDs).1.captureIdentity == capture.window else { return false }
+            try check(capture.generation)
+            return true
+        } catch { return false }
+    }
+
     func capture(_ config: CaptureConfiguration, reader: WindowsAccessibilityReader) async throws -> ScreenFrame {
         let version = try ticket()
         try check(version)
@@ -83,12 +96,16 @@ final class WindowsCaptureGate: @unchecked Sendable {
         func verifiedMasks() async throws -> Set<Rect> {
             let tree = try await reader.snapshot(AccessibilityQuery(app: app, maxElements: 400, maxDepth: 12,
                 interactiveOnly: false, includeOffscreen: true), selectedWindow: obs.token)
+            guard tree.windowCaptureIdentity == obs.captureIdentity else { throw Self.unavailable }
             return try Self.masks(for: tree, covering: obs)
         }
-        return try await verifiedFrame(version, readMasks: verifiedMasks, render: { before in
+        var frame = try await verifiedFrame(version, readMasks: verifiedMasks, render: { before in
             // PrintWindow only, never raw monitor pixels on failure.
             try source.captureWindow(pid: app.pid, maxDimension: config.maxDimension, format: config.format,
                                      maskRects: Array(before), observation: obs)
         }, verifyScope: checkScope)
+        guard frame.frameInPoints == obs.frame else { throw Self.unavailable }
+        frame.verifiedWindowCapture = VerifiedWindowCapture(window: obs.captureIdentity, generation: version)
+        return frame
     }
 }
