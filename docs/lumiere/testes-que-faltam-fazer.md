@@ -25,7 +25,7 @@
 ## Empacotamento e distribuição
 
 - [ ] Validação de caminho de preparação, junções e colisões, DLL desconhecida/ausente, verificação do cabeçalho, inventário SHA-256 e ausência de downloads inesperados.
-- [ ] Instalar/desinstalar num Windows 11 x64 limpo sem toolchain e sem administrador; arranque automático desligado; testar atualização e manter credenciais isoladas. Confirmar assinatura Authenticode antes de qualquer distribuição.
+- [ ] Instalar/desinstalar num Windows 11 x64 limpo sem toolchain e sem administrador; nenhuma escrita/eliminação de entradas de arranque; testar recusa de destino existente e de atualização no local, manter credenciais isoladas. [Atualização e recuperação](qa-recuperacao-atualizacao.md) dependem de validação própria. Confirmar assinatura Authenticode antes de qualquer distribuição.
 - [ ] Sessão de QA prolongada, falhas de rede e de dispositivos, recuperação, uso de CPU/memória, estabilidade e testes do Windows compatível. ARM64 e Windows 10 são específicos e não estão confirmados.
 
 ## Revisão adicional da cápsula (23/12)

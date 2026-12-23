@@ -12,7 +12,7 @@ Expect ($pack -match '--scratch-path \$scratch') 'Run must use its own build are
 Expect ($pack -match 'Unresolved import:') 'Do not assume unknown DLLs are system libraries.'
 Expect ($pack -match 'Get-FileHash.*-Algorithm SHA256') 'Require integrity evidence.'
 Expect ($iss -match '(?im)^PrivilegesRequired=lowest\s*$') 'The installer requires standard-user installation.'
-Expect ($iss -match '(?im)^Name: "autostart";[^\r\n]*Flags: unchecked\s*$') 'Autostart must be opt-in.'
+Expect ($iss -notmatch '(?im)^\[Registry\]\s*$|CurrentVersion\\Run|uninsdeletevalue|^Name: "autostart"') 'Unsigned QA must not modify or remove autostart entries.'
 Expect ($iss -match '(?im)^Filename: "\{app\}[^\r\n]+Flags: unchecked nowait postinstall skipifsilent\s*$') 'Opening the app after installation must be opt-in.'
 Expect ($iss -match '(?im)^#include PayloadInclude\s*$' -and $iss -notmatch '(?im)^Source:[^\r\n]*\*') 'Payload must be explicitly enumerated.'
 Expect ($iss -match '(?im)^Name: "portuguese";.*Portuguese\.isl"\s*$') 'Offer Portuguese (Portugal).'
@@ -29,3 +29,9 @@ $verify = Get-Content -Raw -LiteralPath (Join-Path $root 'verify-windows-candida
 Expect ($verify -match '\$ExpectedInstallerSHA256' -and $verify -match '\$ExpectedManifestSHA256') 'Require independent hash inputs.'
 Expect ($verify -match 'if \(\$InspectAuthenticode\)' -and $verify -match 'Get-AuthenticodeSignature -LiteralPath') 'Signature inspection must be opt-in and read-only.'
 Expect ($verify -notmatch '(?im)\b(?:Invoke-WebRequest|Invoke-RestMethod|Start-Process|Set-AuthenticodeSignature|Import-Certificate)\b') 'Verifier cannot start an installer, download or change trust.'
+
+# Fresh-only QA installer: no in-place update or deletion of foreign paths.
+Expect ($iss -match '(?im)^DefaultDirName=\{localappdata\}\\Programs\\Lumiere-QA\s*$' -and $iss -match '(?im)^DisableDirPage=yes\s*$' -and $iss -match '(?im)^UsePreviousAppDir=no\s*$') 'Destination must be fixed for QA.'
+Expect ($iss -match 'CompareText\(NormalPath\(WizardDirValue\), Target\)' -and $iss -match 'not FreshLeaf\(Target\)' -and $iss -match 'DLLGetLastError') 'Guard arbitrary, existing and ambiguous destinations.'
+Expect ($iss -match 'InitializeUninstall' -and $iss -match 'PlainDirectoryChain\(Target, True\)' -and $iss -match 'Target \+ ''\\payload-manifest\.json''') 'Refuse uninstall on an unrecognised or redirected path.'
+Expect ($iss -notmatch '(?im)^\[(?:UninstallDelete|InstallDelete)\]\s*$|\b(?:DelTree|RegDeleteKeyIncludingSubkeys|RegDeleteValue|DeleteFile)\s*\(') 'No custom deletion of directories, user data or registry values.'
