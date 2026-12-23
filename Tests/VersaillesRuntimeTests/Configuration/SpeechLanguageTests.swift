@@ -41,8 +41,12 @@ struct SpeechLanguageTests {
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         #if os(Windows)
+        defaults.set("portuguese", forKey: "Versailles.speechLanguage")
+        #expect(SpeechLanguage.defaultsKey == "Lumiere.speechLanguage")
         #expect(SpeechLanguage.current(in: defaults) == .portuguesePortugal)
+        #expect(SpeechLanguage.currentLocale(in: defaults) == "pt-PT")
         #else
+        #expect(SpeechLanguage.defaultsKey == "Versailles.speechLanguage")
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
         #endif
         defaults.set(SpeechLanguage.portuguesePortugal.rawValue, forKey: SpeechLanguage.defaultsKey)

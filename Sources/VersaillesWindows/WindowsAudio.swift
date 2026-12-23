@@ -279,7 +279,7 @@ public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unche
                 }
                 if status == 3 {
                     continuation.finish(throwing: VersaillesError.unsupported(
-                        "Não foi possível selecionar uma voz local em português de Portugal. Não foi usada outra voz."
+                        "Não está disponível uma voz local em português de Portugal. Podes continuar por escrito. Não foi usada outra voz."
                     ))
                     return
                 }

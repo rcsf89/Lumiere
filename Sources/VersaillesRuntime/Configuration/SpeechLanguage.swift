@@ -7,7 +7,12 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
     case portuguese // Existing stored preference: Brazilian Portuguese.
     case english
 
+    #if os(Windows)
+    // Lumière is a separate application. Do not silently adopt Versailles' saved accent.
+    public static let defaultsKey = "Lumiere.speechLanguage"
+    #else
     public static let defaultsKey = "Versailles.speechLanguage"
+    #endif
 
     /// Keep the stored variant. A fresh Windows installation starts in European Portuguese.
     public static func current(in defaults: UserDefaults = .standard) -> SpeechLanguage {
