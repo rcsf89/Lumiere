@@ -50,3 +50,14 @@ Não houve compilação, ensaios, execução, instalação, downloads de motores
 - **Recuperação:** instalador QA sem assinatura limitado a pasta própria nova, sem atualização no local, recusa destinos preexistentes/redirecionados e não escreve nem elimina entradas de arranque automático. Preservação de dados, credenciais e recuperação por checkpoints aguardam testes. [Plano de recuperação](qa-recuperacao-atualizacao.md).
 
 O treino e as novas proteções foram desenvolvidos estaticamente. Não houve compilação, instalação, execução do projeto ou testes, criação de VM nem alteração de CI. A criação e validação em Windows isolado constituem etapas separadas de autorização.
+
+## 23/12/2026 — Personalização e preparação do primeiro ensaio
+
+- **Aparência:** menu local com vidro original, vidro mais denso ou fundo opaco. Escolha explícita, persistida separadamente; alto contraste, DWM e transparência do sistema prevalecem. Estrela 07, contorno neutro e escuta só com ondas preservados.
+- **Treino:** três cenários fictícios selecionáveis (escrita, navegação e recusas sensíveis), na janela de treino e no CLI. Exibe veredictos simulados e riscos; não usa modelos, ecrã, microfone ou credenciais, nem executa o plano.
+- **Reconhecimento vocal:** inventário oficial de referência, manifesto com aprovação desativada e verificações de identidade, revisão, arquitectura e hashes dos artefactos. Nenhum peso ou SDK descarregado; Whisper continua desativado por omissão, sem alegar PT-PT real. [Aprovação do candidato](voz-whisper-aprovacao.md).
+- **Privacidade:** os subprocessos Claude no Windows ficam limitados ao fornecedor remoto explicitamente escolhido e à sessão activa, sem pré-aquecimento global. Revogação recusa lançamentos/envios posteriores e solicita término dos processos registados; não controla universalmente descendentes nem recupera dados já enviados.
+- **Reversão:** Windows recusa Desfazer/Refazer automáticos sem prova do estado, efeito e identidade. Não retém payload de reversão no diário. O utilizador continua a poder desfazer manualmente na aplicação; não confundir confirmação de envio com prova de efeito reversível. [Reversão](reversao-windows.md).
+- **Primeira compilação:** roteiro G1, referências oficiais das ferramentas, manifesto de pinagem por aprovar e preflight apenas de leitura. O requisito de Python 3.10 já sem suporte exige resolução prévia; não instalar versão obsoleta por conveniência. [Procedimento G1](qa-g1-primeira-compilacao.md).
+
+A revisão cruzada dos contratos C++/Swift e do preflight foi exclusivamente estática. Nenhuma compilação, execução, instalação, download de modelo ou ativação de CI. A criação da VM, verificação do isolamento, aprovação das ferramentas e a autorização específica de compilação continuam pendentes.

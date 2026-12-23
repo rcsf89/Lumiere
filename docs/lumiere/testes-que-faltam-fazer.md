@@ -54,3 +54,12 @@
 - [ ] Confirmar que cada pedido e primitiva usa a janela aprovada; em navegação explícita testar mudança para outra app e resultado desconhecido. Mudar foco durante uma ação, mudar tamanho, esconder/fechar janela e confirmar recusa segura sem replaneamento inesperado.
 - [ ] Revogar visão e trocar fornecedor/idioma durante observação ou resposta, descartar cache, chaves e resultados antigos; testar concorrência e modelo só de texto. Simular teste de fornecedor pausado na consulta de chave, guardar modo local e confirmar ausência de novo envio/resposta antiga. Observar o tráfego e não presumir capacidade de recuperar dados já enviados.
 - [ ] Instalar somente no destino QA próprio vazio, recusar reparse/destino existente, simular desinstalação e testar limpeza sem tocar entradas de arranque ou dados alheios. Não usar em dados reais. [Recuperação](qa-recuperacao-atualizacao.md).
+
+## Personalização, treino e preparação G1
+
+- [ ] Alternar os três níveis de vidro e reiniciar; confirmar preservação de preferências, alto contraste e redução de movimento, confirmação opaca e estrela imóvel durante escuta.
+- [ ] Abrir os três cenários fictícios de treino; confirmar 0 ações reais em GUI e CLI. Um pedido novo invalida a pré-visualização antiga; a seleção não pode aceitar comandos ou caminhos arbitrários.
+- [ ] Confirmar que Whisper permanece indisponível sem manifesto/pesos/SDK aprovados. Só provisionar após revisão de licenças, hashes e artefacto exato; testar falhas de manifesto e cancelamento, sem abrir microfone se não estiver preparado.
+- [ ] Revogar fornecedor remoto durante preparação ou execução de subprocesso e confirmar ausência de pré-aquecimento e lançamentos tardios. Não supor garantia sobre descendentes e bytes já aceites; observar rede em VM isolada.
+- [ ] Testar recusa de reversão não verificada por comandos, atalhos e controlos UIA. Não prometer inversão de efeitos já aplicados; revisão de um futuro adaptador inverso exige identidade, geração e estado pós-ação verificáveis.
+- [ ] Completar a pinagem independente e executar somente o preflight G1 autorizado, sem descarregar nem compilar; obter aprovação separada para a primeira compilação e resolver compatibilidade Python. [G1](qa-g1-primeira-compilacao.md).
