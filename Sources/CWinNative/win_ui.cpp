@@ -167,7 +167,9 @@ struct UiEngine {
     RECT pillStopRectLocal{};
     int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
     std::atomic<bool> pillVisible{false};
-    int pillAnimPhase = 0;
+    unsigned int pillAnimPhase = 0;
+    bool animatePill = false, contrastPill = false, allowGlass = false;
+    ULONGLONG readUntil = 0; // Protect a new card from stale WM_TIMER messages.
     bool pillHolding = false; // a failure or a notice still being read
 
     // Streaming answer panel (same layered surface and placement as the pill).
@@ -297,6 +299,31 @@ struct UiEngine {
 };
 
 UiEngine* g_engine = nullptr;
+
+void readVisualPreferences(UiEngine* e) {
+    BOOL animate = FALSE, composition = FALSE;
+    HIGHCONTRASTW hc{}; hc.cbSize = sizeof(hc);
+    const bool readContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != FALSE;
+    e->contrastPill = !readContrast || (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    e->animatePill = !e->contrastPill && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate;
+    DWORD setting = 1, bytes = sizeof(setting);
+    const LONG read = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &setting, &bytes);
+    e->allowGlass = !e->contrastPill && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition
+                 && ((read == ERROR_FILE_NOT_FOUND) || (read == ERROR_SUCCESS && setting != 0));
+}
+
+void applySettingsOpacity(UiEngine* e) {
+    // Use real compositor alpha on the window, not a screenshot of the desktop.
+    // Text and input fields stay close to opaque; fail back to a normal HWND.
+    if (!e->settingsHwnd) return;
+    LONG_PTR style = GetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE);
+    if (e->allowGlass) {
+        if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+        if (SetLayeredWindowAttributes(e->settingsHwnd, 0, 222, LWA_ALPHA)) return;
+    }
+    SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+}
 
 HMONITOR activeMonitor(HWND anchor = nullptr) {
     HWND window = anchor ? anchor : GetForegroundWindow();
@@ -491,6 +518,11 @@ struct LayeredSurface {
     HDC screenDC = nullptr;
     HDC memDC = nullptr;
     HBITMAP dib = nullptr;
+    HGDIOBJ originalBitmap = nullptr;
+    LayeredSurface() = default;
+    LayeredSurface(const LayeredSurface&) = delete;
+    LayeredSurface& operator=(const LayeredSurface&) = delete;
+    ~LayeredSurface() { destroy(); }
     void* bits = nullptr;
     int width = 0;
     int height = 0;
@@ -521,11 +553,15 @@ struct LayeredSurface {
         if (!dib) { cleanupDC(); return false; }
         // Zero -> fully transparent.
         memset(bits, 0, static_cast<size_t>(w) * h * 4);
-        SelectObject(memDC, dib);
+        originalBitmap = SelectObject(memDC, dib);
+        if (!originalBitmap || originalBitmap == HGDI_ERROR) {
+            originalBitmap = nullptr; destroy(); return false;
+        }
         return true;
     }
 
     void destroy() {
+        if (memDC && originalBitmap) { SelectObject(memDC, originalBitmap); originalBitmap = nullptr; }
         if (dib) { DeleteObject(dib); dib = nullptr; }
         bits = nullptr;
         if (memDC) { DeleteDC(memDC); memDC = nullptr; }
@@ -1487,28 +1523,16 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 // Status labels
 // ---------------------------------------------------------------------------
 
-COLORREF stateDotColor(int state) {
-    switch (state) {
-    case 1: return coss::kInfoDot;          // listening
-    case 2: return coss::kWarningDot;       // thinking
-    case 3: return coss::kSuccessDot;       // acting
-    case 4: return coss::kDestructiveDot;   // awaiting confirmation
-    case 5: return coss::kSpeaking;         // speaking
-    case 6: return coss::kWarningDot;       // interrupted
-    case 7: return coss::kDestructiveDot;   // error
-    default: return coss::kSubtleFg;        // idle
-    }
-}
-
 const wchar_t* stateLabel(int state) {
     switch (state) {
     case 1: return L"A ouvir";
     case 2: return L"A pensar";
-    case 3: return L"A agir";
+    case 3: return L"A trabalhar";
     case 4: return L"Confirma\u00e7\u00e3o";
     case 5: return L"A falar";
     case 6: return L"Interrompido";
     case 7: return L"Erro";
+    case 8: return L"Conclu\u00eddo";
     default: return L"Pronto";
     }
 }
@@ -1578,27 +1602,27 @@ PillLayout computePillLayout(UiEngine* e, HWND dpiHwnd, Graphics& measureG) {
     }
 
     // Normal pill.
-    REAL padX = px(16), padY = px(12);
-    REAL dotSize = px(10);
-    REAL textX = padX + dotSize + px(10);
+    REAL padX = px(14), padY = px(12);
+    REAL textX = px(54);
     REAL maxTextW = px(430);
     SizeF titleSize = measureText(measureG, title, titleFont, maxTextW);
     SizeF detailSize = detail.empty() ? SizeF(0, 0) : measureText(measureG, detail, detailFont, maxTextW);
     bool canStop = (e->pillState == 1 || e->pillState == 2 || e->pillState == 3 || e->pillState == 5);
-    REAL stopW = canStop ? px(64) : 0;
+    REAL stopW = canStop ? px(36) : (e->pillState == 8 ? px(30) : 0);
+    if (e->pillState == 1) stopW += px(59);
     bool hasDetail = !detail.empty();
     REAL contentW = textX + max(titleSize.Width, detailSize.Width);
     layout.width = static_cast<int>(min(px(560.0f), contentW + padX + stopW + px(16)));
-    layout.width = max(layout.width, static_cast<int>(px(220)));
+    layout.width = max(layout.width, static_cast<int>(px(e->pillState == 1 ? 268 : (e->pillState == 3 ? 254 : 230))));
     REAL textBlockH = hasDetail ? titleSize.Height + px(3) + detailSize.Height
                                 : titleSize.Height;
     layout.height = static_cast<int>(padY * 2 + textBlockH);
-    layout.height = max(layout.height, static_cast<int>(px(44)));
+    layout.height = max(layout.height, static_cast<int>(px(56)));
     if (canStop) {
-        REAL bh = px(26);
-        layout.stopButton = {static_cast<LONG>(layout.width - padX - px(58)),
+        REAL bh = px(30);
+        layout.stopButton = {static_cast<LONG>(layout.width - padX - bh),
                              static_cast<LONG>((layout.height - bh) / 2),
-                             static_cast<LONG>(layout.width - padX - px(8)),
+                             static_cast<LONG>(layout.width - padX),
                              static_cast<LONG>((layout.height + bh) / 2)};
     }
     return layout;
@@ -1628,10 +1652,31 @@ void drawBadge(Graphics& g, const RectF& rc, const std::wstring& text, Font& fon
     g.DrawString(text.c_str(), -1, &font, tr, &sf, &tb);
 }
 
+// Four compass points and four stepped Art Deco wings, reconstructed from symbol 07.
+// No clock input: the mark remains stationary (also while listening).
+void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast) {
+    const COLORREF ink = highContrast ? GetSysColor(COLOR_WINDOWTEXT) : RGB(232,183,91);
+    SolidBrush wing(highContrast ? colorFromRgb(ink) : Color(255,198,150,71)), core(colorFromRgb(ink));
+    for (int q = 0; q < 4; ++q) {
+        const auto saved = g.Save();
+        g.TranslateTransform(x,y); g.RotateTransform(90.0f*q);
+        PointF step[]={{.14f*r,-.17f*r},{.22f*r,-.57f*r},{.34f*r,-.57f*r},{.34f*r,-.42f*r},
+                       {.48f*r,-.42f*r},{.48f*r,-.29f*r},{.63f*r,-.29f*r},{.63f*r,-.21f*r}};
+        g.FillPolygon(&wing,step,8); g.Restore(saved);
+    }
+    PointF star[]={{x,y-r},{x+.15f*r,y-.16f*r},{x+.94f*r,y},{x+.15f*r,y+.16f*r},
+                   {x,y+r},{x-.15f*r,y+.16f*r},{x-.94f*r,y},{x-.15f*r,y-.16f*r}};
+    g.FillPolygon(&core,star,8);
+}
+
 void renderPill(UiEngine* e) {
     if (!e->pillHwnd) return;
 
-    HWND dpiHwnd = e->pillHwnd;
+    const HMONITOR display = e->pillState == 4 && e->confirmMonitor ? e->confirmMonitor : activeMonitor();
+    const HWND foreground = GetForegroundWindow();
+    // Size on the destination monitor immediately, including when reduced motion prevents a second draw.
+    HWND dpiHwnd = foreground && MonitorFromWindow(foreground,MONITOR_DEFAULTTONEAREST) == display
+        ? foreground : e->pillHwnd;
     UINT dpi = dpiForWindow(dpiHwnd);
     auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
 
@@ -1641,7 +1686,6 @@ void renderPill(UiEngine* e) {
     Graphics measureG(scratch.memDC);
     measureG.SetSmoothingMode(SmoothingModeAntiAlias);
     PillLayout layout = computePillLayout(e, dpiHwnd, measureG);
-    scratch.destroy();
 
     int shadowPad = static_cast<int>(px(12));
     int extraBottom = static_cast<int>(px(8));
@@ -1652,13 +1696,16 @@ void renderPill(UiEngine* e) {
 
     LayeredSurface surface;
     if (!surface.create(surfW, surfH)) return;
-    Graphics g(surface.memDC);
+    // Render to the PARGB DIB directly: GDI context painting can discard its alpha byte.
+    Bitmap pixels(surfW, surfH, surfW*4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
+    if (pixels.GetLastStatus() != Ok) return;
+    Graphics g(&pixels);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.SetCompositingQuality(CompositingQualityHighQuality);
 
     RectF card(cardX, cardY, static_cast<REAL>(layout.width), static_cast<REAL>(layout.height));
-    REAL radius = e->pillState == 4 ? px(14) : px(16);
+    REAL radius = e->pillState == 4 ? px(14) : card.Height/2;
     if (e->pillState != 4) {
         // Capsule when the content is single-line-ish.
         radius = min(radius, card.Height / 2);
@@ -1679,22 +1726,19 @@ void renderPill(UiEngine* e) {
     }
 
     // Card surface: #16161A at high alpha + 1px border + top sheen.
-    BYTE cardAlpha = e->pillState == 4 ? 250 : 246;
-    SolidBrush cardBrush(Color(cardAlpha, GetRValue(coss::kPillBg), GetGValue(coss::kPillBg), GetBValue(coss::kPillBg)));
-    g.FillPath(&cardBrush, &cardPath);
-    Pen cardBorder(Color(255, GetRValue(coss::kPillBorder), GetGValue(coss::kPillBorder), GetBValue(coss::kPillBorder)), 1.0f);
-    g.DrawPath(&cardBorder, &cardPath);
-    // Subtle top inner sheen.
-    {
-        GraphicsPath sheenPath;
-        RectF sheenRect = card;
-        sheenRect.Height = card.Height * 0.5f;
-        roundRectPath(sheenPath, sheenRect, radius);
-        // Clip to top half via a second path intersection is overkill; draw a
-        // faint white gradient line instead.
-        Pen sheenPen(coss::kSheen, 1.0f);
-        g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
-        (void)sheenPath;
+    const bool highContrast = e->contrastPill && e->pillState != 4;
+    const COLORREF background = highContrast ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
+    // Maintain contrast for decisions and errors. The neutral veil of normal states
+    // lets the actual wallpaper through; white rim/reflection do not tint it gold.
+    const BYTE alpha = e->allowGlass && e->pillState != 4 && e->pillState != 7 ? 177 : 255;
+    SolidBrush veil(colorFromRgb(background, alpha)); g.FillPath(&veil,&cardPath);
+    Pen rim(highContrast ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) : Color(110,215,221,231),px(1));
+    g.DrawPath(&rim,&cardPath);
+    if (e->allowGlass && e->pillState != 4) {
+        const auto saved = g.Save(); g.SetClip(&cardPath);
+        LinearGradientBrush reflection(RectF(card.X,card.Y,card.Width,card.Height),Color(52,255,255,255),
+                                       Color(0,255,255,255),LinearGradientModeForwardDiagonal);
+        g.FillRectangle(&reflection,card); g.Restore(saved);
     }
 
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
@@ -1818,78 +1862,70 @@ void renderPill(UiEngine* e) {
         drawActionButton(layout.denyButton, L"Recusar", false, 3);
         drawActionButton(layout.approveButton, L"Aprovar", true, 2);
     } else {
-        // ---- Normal pill ----
-        REAL padX = px(16);
-        REAL dotSize = px(10);
-        REAL dotX = card.X + padX;
-        REAL dotY = card.Y + (card.Height - dotSize) / 2;
-        COLORREF dotColor = stateDotColor(e->pillState);
-        // Glow ring for active states.
-        if (e->pillState == 1 || e->pillState == 3 || e->pillState == 5) {
-            Pen glow(Color(60, GetRValue(dotColor), GetGValue(dotColor), GetBValue(dotColor)), px(3));
-            g.DrawEllipse(&glow, dotX - px(3), dotY - px(3), dotSize + px(6), dotSize + px(6));
+        const COLORREF text = highContrast ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFg;
+        const COLORREF light = highContrast ? text : RGB(182,224,246);
+        SolidBrush waves(colorFromRgb(light)), titleBrush(colorFromRgb(text));
+        SolidBrush detailBrush(colorFromRgb(highContrast ? text : coss::kFgSecondary));
+        const REAL mid = card.Y+card.Height/2, starX = card.X+px(27);
+        const float phase = e->animatePill ? static_cast<float>(e->pillAnimPhase % 44)/44.0f : 0.0f;
+        drawLumiereStar(g,starX,mid,px(14),highContrast);
+        if (e->pillState == 2) {
+            const REAL r=px(19);
+            Pen bright(colorFromRgb(light),px(1.6f)), dim(colorFromRgb(light,148),px(1));
+            g.DrawArc(&bright,starX-r,mid-r,2*r,2*r,-122.0f+phase*360,80.0f);
+            g.DrawArc(&dim,starX-r,mid-r,2*r,2*r,64.0f+phase*360,48.0f);
         }
-        SolidBrush dotBrush(Color(255, GetRValue(dotColor), GetGValue(dotColor), GetBValue(dotColor)));
-        g.FillEllipse(&dotBrush, dotX, dotY, dotSize, dotSize);
-
-        std::wstring title = pillStateTitle(e);
-        std::wstring detail = wideFromUtf8(e->pillDetail);
-        REAL textX = card.X + padX + dotSize + px(10);
-        REAL textW = card.Width - (textX - card.X) - padX - (layout.stopButton.right > layout.stopButton.left ? px(72) : 0);
-        StringFormat nf;
-        nf.SetFormatFlags(StringFormatFlagsNoWrap);
-        nf.SetTrimming(StringTrimmingEllipsisCharacter);
-        REAL titleY = card.Y + (detail.empty() ? (card.Height - px(17)) / 2 : px(10));
-        g.DrawString(title.c_str(), -1, &titleFont, PointF(textX, titleY), &nf, &fgBrush);
-        if (!detail.empty()) {
-            REAL detailY = titleY + px(19);
-            g.DrawString(detail.c_str(), -1, &detailFont, PointF(textX, detailY), &nf, &mutedBrush);
-        }
-
-        // Audio waveform bars when listening (left of the Parar button).
+        const bool stop = layout.stopButton.right > layout.stopButton.left;
+        REAL textX=card.X+px(54), right=stop ? card.X+layout.stopButton.left-px(12) : card.GetRight()-px(15);
         if (e->pillState == 1) {
-            float level = e->audioLevel.load();
-            int barCount = 5;
-            REAL barAreaW = px(barCount * 5);
-            REAL barX = layout.stopButton.right > layout.stopButton.left
-                ? static_cast<REAL>(layout.stopButton.left) - px(10) - barAreaW
-                : card.X + card.Width - padX - barAreaW;
-            REAL midY = card.Y + card.Height / 2;
-            SolidBrush barBrush(Color(255, GetRValue(coss::kInfoText), GetGValue(coss::kInfoText), GetBValue(coss::kInfoText)));
-            for (int i = 0; i < barCount; ++i) {
-                float wave = 0.5f + 0.5f * std::sin(e->pillAnimPhase * 0.3f + i * 0.9f);
-                REAL bh = px(3) + (level * 0.7f + wave * 0.3f) * px(12);
-                REAL bx = barX + i * px(5);
-                RectF bar(bx, midY - bh / 2, px(3), bh);
-                GraphicsPath bp;
-                roundRectPath(bp, bar, px(1.5f));
-                g.FillPath(&barBrush, &bp);
+            // Ordered as on the original Mac: mark, measured level, title, stop.
+            const float rms=e->audioLevel.load(); const float shape[]={.48f,.8f,1.f,.72f,.55f,.81f,.46f};
+            for (int i=0;i<7;++i) {
+                const REAL bh=px(3)+px(19)*(e->animatePill ? rms*shape[i] : .26f*shape[i]);
+                RectF bar(textX+px(5*i),mid-bh/2,px(3.2f),bh);
+                GraphicsPath bp; roundRectPath(bp,bar,px(1.5f)); g.FillPath(&waves,&bp);
+            }
+            textX+=px(47);
+        }
+        if (e->pillState == 3) {
+            const REAL band=px(62), a=textX, b=(std::max)(a,card.GetRight()-px(26)-band);
+            const REAL x=a+(b-a)*(.5f-.5f*std::cos(phase*6.2831853f)), y=card.GetBottom()-px(4);
+            for (int i=0;i<16;++i) {
+                const REAL t=(i+.5f)/16.0f;
+                Pen p(colorFromRgb(light,static_cast<BYTE>(45+135*std::sin(t*3.14159265f))),px(1.5f));
+                g.DrawLine(&p,x+band*i/16,y,x+band*(i+1)/16,y);
             }
         }
-
-        // Parar button (coss Outline).
-        if (layout.stopButton.right > layout.stopButton.left) {
-            bool hov = (e->pillHoverButton == 1);
-            RectF br(static_cast<REAL>(layout.stopButton.left) + cardX,
-                     static_cast<REAL>(layout.stopButton.top) + cardY,
-                     static_cast<REAL>(layout.stopButton.right - layout.stopButton.left),
-                     static_cast<REAL>(layout.stopButton.bottom - layout.stopButton.top));
-            GraphicsPath bp;
-            roundRectPath(bp, br, px(7));
-            COLORREF fill = hov ? coss::kOutlineHover : RGB(34, 34, 40); // #222228
-            SolidBrush fb(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
-            g.FillPath(&fb, &bp);
-            Pen pen(Color(255, GetRValue(coss::kInputBorderColor), GetGValue(coss::kInputBorderColor), GetBValue(coss::kInputBorderColor)), 1.0f);
-            g.DrawPath(&pen, &bp);
-            StringFormat bf;
-            bf.SetAlignment(StringAlignmentCenter);
-            bf.SetLineAlignment(StringAlignmentCenter);
-            g.DrawString(L"Parar", -1, &buttonFont, br, &bf, &fgBrush);
+        if (e->pillState == 8) {
+            right-=px(26);
+            const REAL pulse=e->animatePill && e->pillAnimPhase<8 ? std::sin(e->pillAnimPhase*3.14159265f/8) : 0.0f;
+            const REAL inset=px(3)+pulse*px(1.5f);
+            RectF inner(card.X+inset,card.Y+inset,card.Width-2*inset,card.Height-2*inset);
+            GraphicsPath path; roundRectPath(path,inner,inner.Height/2);
+            Pen edge(colorFromRgb(light,135),px(1)); g.DrawPath(&edge,&path);
+            Pen tick(colorFromRgb(text),px(2.4f)); const REAL x=card.GetRight()-px(28);
+            g.DrawLine(&tick,x-px(6),mid,x-px(2),mid+px(4)); g.DrawLine(&tick,x-px(2),mid+px(4),x+px(8),mid-px(6));
+        }
+        const auto title=pillStateTitle(e), detail=wideFromUtf8(e->pillDetail);
+        StringFormat nf; nf.SetFormatFlags(StringFormatFlagsNoWrap); nf.SetTrimming(StringTrimmingEllipsisCharacter);
+        const REAL textW=(std::max)(px(16),right-textX), ty=detail.empty() ? mid-px(10) : card.Y+px(9);
+        g.DrawString(title.c_str(),-1,&titleFont,RectF(textX,ty,textW,px(22)),&nf,&titleBrush);
+        if (!detail.empty()) g.DrawString(detail.c_str(),-1,&detailFont,RectF(textX,ty+px(20),textW,px(20)),&nf,&detailBrush);
+        if (stop) {
+            const REAL x=card.X+layout.stopButton.left, y=card.Y+layout.stopButton.top;
+            const REAL d=static_cast<REAL>(layout.stopButton.right-layout.stopButton.left);
+            SolidBrush back(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNFACE) :
+                (e->pillHoverButton==1 ? RGB(74,76,83) : RGB(51,53,60))));
+            g.FillEllipse(&back,x,y,d,d);
+            SolidBrush ink(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNTEXT) : coss::kFg));
+            RectF sq(x+d/2-px(4),y+d/2-px(4),px(8),px(8)); GraphicsPath sp;
+            roundRectPath(sp,sq,px(1.6f)); g.FillPath(&ink,&sp);
         }
     }
 
+    g.Flush(FlushIntentionSync);
     // A pending decision is pinned to the monitor on which it appeared.
-    RECT workArea = monitorWorkArea(e->pillState == 4 && e->confirmMonitor ? e->confirmMonitor : activeMonitor());
+    RECT workArea = monitorWorkArea(display);
     int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
     int y = workArea.top + static_cast<int>(px(18));
     presentLayered(e->pillHwnd, surface, x, y);
@@ -1926,7 +1962,9 @@ void hidePill(UiEngine* e) {
     }
     e->pillVisible.store(false);
     e->pillHolding = false;
+    e->readUntil = 0;
     e->confirmRemaining = 0;
+    e->confirmId.clear();
     e->confirmMonitor = nullptr;
     e->pillHoverButton = 0;
     e->confirmHint.clear();
@@ -1997,7 +2035,6 @@ void renderAnswer(UiEngine* e) {
     e->answerScroll = min(max(0, e->answerScroll), maxScroll);
     e->answerContentHeight = contentH;
     e->answerViewportHeight = viewportH;
-    scratch.destroy();
 
     int shadowPad = static_cast<int>(px(12));
     int surfW = cardW + shadowPad * 2;
@@ -2749,6 +2786,11 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
 
     SolidBrush bgBrush(Color(255, GetRValue(coss::kBg), GetGValue(coss::kBg), GetBValue(coss::kBg)));
     g.FillRectangle(&bgBrush, 0, 0, L.clientW, L.clientH);
+    if (e->allowGlass) {
+        const RectF header(0.0f,0.0f,static_cast<REAL>(L.clientW),px(60));
+        LinearGradientBrush reflection(header, Color(28,255,255,255),Color(0,255,255,255),LinearGradientModeForwardDiagonal);
+        g.FillRectangle(&reflection,header);
+    }
     if (!fTitle || !fHeading || !fLabel || !fBody || !fSmall) return;
 
     SolidBrush fgBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
@@ -2764,7 +2806,8 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     const wchar_t* subText = e->localOnly
         ? L"Vis\u00e3o: requer um modelo multimodal. O ditado local ainda n\u00e3o est\u00e1 dispon\u00edvel."
         : L"Guarda o modo antes do teste. O fornecedor externo pode receber dados.";
-    g.DrawString(titleText, -1, fTitle.get(), PointF(px(24), px(20)), &leftFmt, &fgBrush);
+    drawLumiereStar(g, px(35), px(31), px(12), e->contrastPill);
+    g.DrawString(titleText, -1, fTitle.get(), PointF(px(57), px(20)), &leftFmt, &fgBrush);
     g.DrawString(subText, -1, fBody.get(), PointF(px(24), px(50)), &leftFmt, &mutedBrush);
 
     auto drawFrame = [&](const RECT& frame, const RECT& panel, const wchar_t* heading, const wchar_t* hint) {
@@ -3161,6 +3204,7 @@ void createSettingsWindow(UiEngine* e) {
         SendMessageW(e->settingsHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(captionIcon));
     }
     applyCossWindowChrome(e->settingsHwnd, true);
+    applySettingsOpacity(e);
 
     relayoutSettings(e);
     UiEngine::SettingsLayout& L = e->settingsLayout;
@@ -3449,12 +3493,16 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             };
             if (inside(e->pillApproveRectLocal)) {
                 fireAction(e, 2, e->confirmId.c_str());
-                postCommand(e, [e] { hidePill(e); });
+                postCommand(e, [e, id=e->confirmId] {
+                    if (e->pillState == 4 && e->confirmId == id) hidePill(e);
+                });
                 return 0;
             }
             if (inside(e->pillDenyRectLocal)) {
                 fireAction(e, 3, e->confirmId.c_str());
-                postCommand(e, [e] { hidePill(e); });
+                postCommand(e, [e, id=e->confirmId] {
+                    if (e->pillState == 4 && e->confirmId == id) hidePill(e);
+                });
                 return 0;
             }
             if (inside(e->pillStopRectLocal)) {
@@ -3473,7 +3521,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         if (wParam == IDT_PILL_READ && e) {
-            hidePill(e);
+            if (e->pillState != 4 && e->readUntil && GetTickCount64() >= e->readUntil) hidePill(e);
             return 0;
         }
         if (wParam == IDT_PILL_ANIM && e) {
@@ -3484,12 +3532,14 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     e->confirmRemaining--;
                     if (e->confirmRemaining <= 0) {
                         fireAction(e, 3, e->confirmId.c_str());
-                        postCommand(e, [e] { hidePill(e); });
+                        postCommand(e, [e, id=e->confirmId] {
+                    if (e->pillState == 4 && e->confirmId == id) hidePill(e);
+                });
                         return 0;
                     }
                 }
             }
-            if (e->pillVisible.load()) renderPill(e);
+            if (e->pillVisible.load() && (e->animatePill || e->pillState == 4)) renderPill(e);
             return 0;
         }
         break;
@@ -3560,6 +3610,22 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     switch (msg) {
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+    case WM_DWMCOMPOSITIONCHANGED:
+        if (e) {
+            readVisualPreferences(e);
+            applySettingsOpacity(e);
+            if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
+            if (e->pillHwnd && e->pillVisible.load()) {
+                const int st=e->pillState;
+                if (st == 4 || (e->animatePill && (st == 1 || st == 2 || st == 3 || st == 8)))
+                    SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
+                else KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+                renderPill(e);
+            }
+        }
+        break;
     case WM_APP_DRAIN: {
         if (!e) break;
         std::vector<std::function<void()>> commands;
@@ -3634,6 +3700,7 @@ void registerOverlayClasses() {
 DWORD WINAPI uiThreadProc(LPVOID param) {
     UiEngine* e = static_cast<UiEngine*>(param);
     g_engine = e;
+    readVisualPreferences(e);
 
     GdiplusStartupInput gdiplusInput{};
     gdiplusInput.GdiplusVersion = 1;
@@ -3795,23 +3862,33 @@ void versailles_win_ui_overlay_show(void* handle, int state_code, const char* ti
     if (!e) return;
     postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
                     detail = std::string(detail_utf8 ? detail_utf8 : "")] {
-        // Only `overlay_confirm` puts a question on the screen, as on the Mac.
-        if (state_code == 4 || (state_code == 0 && e->pillHolding)) return;
+        // A generic status (even success) cannot dismiss a person's pending decision.
+        if (state_code < 0 || state_code > 8 || state_code == 4 ||
+            (e->pillState == 4 && e->pillVisible.load()) || (state_code == 0 && e->pillHolding)) return;
+        // A completion or idle notice must not cover an answer the person is reading.
+        if ((state_code == 0 || state_code == 8) && e->answerComplete && e->answerVisible) return;
+        if (state_code == 8 && ((e->pillState == 8 && e->pillVisible.load()) ||
+            (e->pillHolding && (e->pillState == 6 || e->pillState == 7)))) return;
+        if (e->pillState != state_code || !e->pillVisible.load()) e->pillAnimPhase = 0;
         if (state_code != 3) clearMarks(e);
-        if (state_code != 0) hideAnswer(e);
+        if (state_code != 0 && state_code != 8) hideAnswer(e);
         // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
-        e->pillHolding = !detail.empty() && (state_code == 6 || state_code == 7);
+        e->pillHolding = state_code == 8 || (!detail.empty() && (state_code == 6 || state_code == 7));
         e->pillState = state_code;
         e->pillTitle = title;
         e->pillDetail = detail;
         if (e->pillHwnd) {
+            // Expose the state name but not private request/response text in the window title.
+            SetWindowTextW(e->pillHwnd,stateLabel(state_code));
+            NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,e->pillHwnd,OBJID_WINDOW,CHILDID_SELF);
             renderPill(e);
-            if (e->pillHolding) SetTimer(e->pillHwnd, IDT_PILL_READ, state_code == 7 ? 6000 : 3000, nullptr);
-            else if (state_code == 0) SetTimer(e->pillHwnd, IDT_PILL_READ, 1500, nullptr);
+            UINT holdMs = state_code == 8 ? 1250 : e->pillHolding ? (state_code == 7 ? 6000 : 3000) : (state_code == 0 ? 1500 : 0);
+            e->readUntil = holdMs ? GetTickCount64() + holdMs : 0;
+            if (holdMs) SetTimer(e->pillHwnd, IDT_PILL_READ, holdMs, nullptr);
             else KillTimer(e->pillHwnd, IDT_PILL_READ);
-            // Ensure animation timer runs (confirmation countdown is
-            // driven by the same 100ms tick in pillProc).
-            SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
+            if (e->animatePill && (state_code == 1 || state_code == 2 || state_code == 3 || state_code == 8))
+                SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
+            else KillTimer(e->pillHwnd, IDT_PILL_ANIM);
         }
     });
 }
@@ -3909,8 +3986,14 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
     postCommand(e, [e, id = std::string(request_id_utf8 ? request_id_utf8 : ""),
                     summary = std::string(summary_utf8 ? summary_utf8 : ""),
                     risk = std::string(risk_utf8 ? risk_utf8 : ""), timeout_seconds] {
+        // The API is keyed: a new non-empty ID is required for every real prompt.
+        if (id.empty()) return;
+        e->readUntil = 0;
+        e->pillAnimPhase = 0;
         e->confirmMonitor = activeMonitor();
         e->confirmId = id;
+        SetWindowTextW(e->pillHwnd,L"Confirma\u00e7\u00e3o necess\u00e1ria");
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,e->pillHwnd,OBJID_WINDOW,CHILDID_SELF);
         e->confirmSummary = summary;
         e->confirmRisk = risk;
         e->confirmHint.clear();
@@ -3925,11 +4008,19 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
     });
 }
 
+void versailles_win_ui_overlay_dismiss_confirmation(void* handle, const char* request_id_utf8) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !request_id_utf8 || !*request_id_utf8) return;
+    postCommand(e, [e, id = std::string(request_id_utf8)] {
+        if (e->pillState == 4 && e->pillVisible.load() && e->confirmId == id) hidePill(e);
+    });
+}
+
 void versailles_win_ui_overlay_hide(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] {
-        if (!e->pillHolding) hidePill(e);
+        if (!e->pillHolding && e->pillState != 4) hidePill(e);
         // A whole answer stays for as long as it takes to read, as on the Mac.
         if (!e->answerComplete) hideAnswer(e);
     });

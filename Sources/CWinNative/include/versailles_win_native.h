@@ -137,7 +137,7 @@ typedef void (*versailles_win_ui_action_callback)(
 void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback, void* context);
 void versailles_win_ui_stop(void* handle);
 
-// state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error
+// state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error, 8=confirmed completion (never inferred from idle)
 void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8);
 void versailles_win_ui_overlay_set_audio_level(void* handle, float level);
 // style: 0=outline, 1=fill, 2=pulse
@@ -152,6 +152,8 @@ void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8)
 void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8);
 // All of the answer so far; complete, it closes by itself after the time it takes to read.
 void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
+// Dismiss only the matching outstanding confirmation; a stale response is ignored.
+void versailles_win_ui_overlay_dismiss_confirmation(void* handle, const char* request_id_utf8);
 void versailles_win_ui_overlay_hide(void* handle);
 // The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it
 // right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.
