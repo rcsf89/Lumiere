@@ -751,16 +751,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 providerType = "QuebraGalho (Anthropic)"
             } else if primary.type == .claudeCodeSubscription {
                 providerType = Self.claudeSubscriptionLabel
-            } else if primary.baseURL?.host?.lowercased() == "openrouter.ai",
-                      primary.secretRef.map({ $0.name == Self.secretRefName(forProviderLabel: Self.openRouterLabel) }) ?? true {
-                // A key saved before this preset existed lives under the generic type and stays there.
+            } else if primary.type == .openAICompatible,
+                      primary.baseURL?.host?.lowercased() == "openrouter.ai" {
                 providerType = Self.openRouterLabel
             } else {
                 providerType = primary.type.rawValue
             }
             baseURL = primary.baseURL?.absoluteString ?? ""
             model = primary.model
-            if let ref = primary.secretRef {
+            if configuration.mayUseSavedKey(primary), let ref = primary.secretRef {
                 hasApiKey = (try? await secrets.secret(for: ref)) != nil
             }
             if let service = Self.sharedKeyService(forProviderLabel: providerType) {
@@ -884,46 +883,48 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
             return
         }
-        if !model.isEmpty {
-            let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
-            let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !apiKey.isEmpty {
-                try? await secrets.setSecret(Secret(apiKey), for: ref)
+        guard var provider = buildConfiguredProvider(from: object),
+              ConfigurationValidator.validate(provider) == nil else {
+            uiHost?.settingsSetTestResult(message: "Endereço ou configuração do fornecedor inválidos.", ok: false)
+            return
+        }
+        let previous = configuration
+        let keyText = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Never consult the vault by the form's label or trust its hasApiKey flag.
+        // An existing reference belongs to its saved provider AND origin.
+        let knownRef = Self.savedReference(for: provider, in: previous)
+        if !keyText.isEmpty {
+            guard provider.type != .claudeCodeSubscription, provider.baseURL?.scheme?.lowercased() == "https" else {
+                uiHost?.settingsSetTestResult(message: "Só é possível associar uma chave a um endereço HTTPS explícito.", ok: false)
+                return
             }
-            // An empty field may reuse only a key previously saved for this provider in Lumière.
-            let storedKey = (try? await secrets.secret(for: ref)) != nil
-            let hasKey = !apiKey.isEmpty || Self.boolValue(object, "hasApiKey") || storedKey
-            if let (provider, _) = buildConfiguredProvider(from: object, hasKey: hasKey) {
-                // Replace whichever managed generator entry was active so
-                // switching presets in Settings never leaves two primaries.
-                configuration.providers.removeAll {
-                    ["primary", "quebragalho", "quebragalho-anthropic", "opencode", "ollama", "lmstudio"].contains($0.id.rawValue)
-                        || $0.type == .claudeCodeSubscription
+            // Write-once, non-secret slot id. A failed save or change of origin
+            // cannot rebind the secret used by the still-running configuration.
+            provider.secretRef = Self.freshCredentialReference()
+        } else {
+            guard knownRef != nil || !Self.hasSavedBinding(for: provider, in: previous) else {
+                uiHost?.settingsSetTestResult(message: Self.changedOriginNotice, ok: false)
+                return
+            }
+            provider.secretRef = knownRef
+        }
+        configuration.providers.removeAll {
+            ["primary", "quebragalho", "quebragalho-anthropic", "opencode", "ollama", "lmstudio"].contains($0.id.rawValue)
+                || $0.type == .claudeCodeSubscription
+        }
+        configuration.providers.append(provider)
+        if object["shareForDecision"] != nil {
+            configuration.providers.removeAll { ["quebragalho-decision", "opencode-decision"].contains($0.id.rawValue) }
+            if Self.boolValue(object, "shareForDecision"), let service = Self.sharedKeyService(forProviderLabel: label) {
+                var decision = configuration.entry(turningOn: .decision, of: service, plan: provider.openCodePlan)
+                guard provider.sharesOrigin(with: decision) else {
+                    uiHost?.settingsSetTestResult(message: "A decisão usa outra origem. A chave não foi partilhada.", ok: false)
+                    return
                 }
-                configuration.providers.append(provider)
-                // Shared-key decision entry: only updated when the JSON carries `shareForDecision`.
-                if object["shareForDecision"] != nil {
-                    configuration.providers.removeAll {
-                        ["quebragalho-decision", "opencode-decision"].contains($0.id.rawValue)
-                    }
-                    if Self.boolValue(object, "shareForDecision"),
-                       let service = Self.sharedKeyService(forProviderLabel: label) {
-                        let plan: OpenCodePlan? = label == Self.openCodeGoLabel ? .go
-                            : label == Self.openCodeLabel ? .balance : nil
-                        var decisionEntry = configuration.entry(
-                            turningOn: .decision,
-                            of: service,
-                            workingKey: hasKey ? ref : nil,
-                            plan: plan
-                        )
-                        // When QuebraGalho (Anthropic) holds its own key ref, keep the paired decision entry on that ref.
-                        decisionEntry.secretRef = hasKey ? ref : nil
-                        configuration.providers.append(decisionEntry)
-                    }
-                }
+                decision.secretRef = provider.secretRef
+                configuration.providers.append(decision)
             }
         }
-        // Speech-to-text: enabled with a model reuses the primary credential.
         let sttEnabled = Self.boolValue(object, "sttEnabled")
         let sttModel = Self.stringValue(object, "sttModel").trimmingCharacters(in: .whitespacesAndNewlines)
         // The Claude plan has no address and no key to lend to speech: a recognizer already set up stays as it is.
@@ -932,23 +933,41 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             configuration.providers.removeAll { $0.type == .openAISpeech && $0.effectiveKind == .speechToText }
         }
         if sttEnabled, !sttModel.isEmpty, !keepsSpeech {
-            let refName = Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType"))
-            let sttStoredKey = (try? await secrets.secret(for: SecretRef(name: refName))) != nil
-            let hasKey = !Self.stringValue(object, "apiKey").isEmpty
-                || Self.boolValue(object, "hasApiKey") || sttStoredKey
+            // Derive speech from the resolved generator, never from a second form address.
+            guard let base = provider.baseURL, base.scheme?.lowercased() == "https" else {
+                uiHost?.settingsSetTestResult(message: "A transcrição remota exige um destino HTTPS explícito.", ok: false)
+                return
+            }
             configuration.providers.append(ConfiguredProvider(
                 id: ProviderID(rawValue: "primary-stt"),
                 type: .openAISpeech,
                 capabilities: [.speechToText, .audioInput],
                 priority: 1,
                 enabled: true,
-                baseURL: URL(string: Self.stringValue(object, "baseURL")),
+                baseURL: base,
                 model: sttModel,
-                secretRef: hasKey ? SecretRef(name: refName) : nil,
+                secretRef: provider.secretRef,
                 options: ["kind": "speechToText"]
             ))
         }
+        guard (try? ConfigurationValidator.validate(configuration)) != nil else {
+            uiHost?.settingsSetTestResult(message: "A configuração do fornecedor é inválida. A chave não foi alterada.", ok: false)
+            return
+        }
+        if !keyText.isEmpty, let ref = provider.secretRef {
+            do {
+                guard !previous.providers.contains(where: { $0.secretRef == ref }), try await secrets.secret(for: ref) == nil else {
+                    uiHost?.settingsSetTestResult(message: "Não foi criada uma referência livre para a chave. Tente novamente.", ok: false)
+                    return
+                }
+                try await secrets.setSecret(Secret(keyText), for: ref)
+            } catch {
+                uiHost?.settingsSetTestResult(message: "Não foi possível guardar a chave no Gestor de Credenciais.", ok: false)
+                return
+            }
+        }
         do { try configurationStore.save(configuration) } catch {
+            if !keyText.isEmpty, let ref = provider.secretRef { try? await secrets.removeSecret(for: ref) }
             uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
             return
         }
@@ -991,13 +1010,32 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
             return
         }
-        let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
+        guard let saved = try? configurationStore.load(), saved.sessionProviderPolicy == .configured,
+              var entry = buildConfiguredProvider(from: object),
+              ConfigurationValidator.validate(entry) == nil else { return }
         let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
-        let storedKey = (try? await secrets.secret(for: ref)) != nil
-        let hasKey = !apiKey.isEmpty || storedKey
-        guard let (entry, _) = buildConfiguredProvider(from: object, hasKey: hasKey) else { return }
-        let draft = apiKey.isEmpty ? nil : (ref, Secret(apiKey))
-        let store = DraftSecretStore(draft: draft, fallback: secrets)
+        var draft: (ref: SecretRef, secret: Secret)?
+        if !apiKey.isEmpty {
+            guard entry.type != .claudeCodeSubscription, entry.baseURL?.scheme?.lowercased() == "https" else {
+                uiHost?.settingsSetTestResult(message: "Um teste com chave exige um destino HTTPS explícito.", ok: false)
+                return
+            }
+            let ref = SecretRef(name: "windows-draft")
+            entry.secretRef = ref
+            draft = (ref, Secret(apiKey))
+        } else if let ref = Self.savedReference(for: entry, in: saved) {
+            guard let key = try? await secrets.secret(for: ref) else {
+                uiHost?.settingsSetTestResult(message: "A chave guardada não está disponível.", ok: false)
+                return
+            }
+            entry.secretRef = ref
+            draft = (ref, key)
+        } else if Self.hasSavedBinding(for: entry, in: saved) {
+            uiHost?.settingsSetTestResult(message: Self.changedOriginNotice, ok: false)
+            return
+        }
+        // A test cannot read unrelated vault entries or write/remove credentials.
+        let store = DraftSecretStore(draft: draft)
         let tester = ProviderConnectionTester(secretStore: store, transport: URLSessionTransport())
         let report = await tester.test(entry)
         uiHost?.settingsSetTestResult(message: report.messagePtBR, ok: report.isSuccess)
@@ -1051,54 +1089,67 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return SessionProviderPolicy.localOnly.select(entry)
     }
 
+    private static let changedOriginNotice = "O destino da chave mudou. Introduza uma chave para o novo endereço ou mantenha o anterior."
+
+    private static func matchingProvider(_ saved: ConfiguredProvider, _ candidate: ConfiguredProvider) -> Bool {
+        saved.id == candidate.id && (saved.type == candidate.type || (saved.openCodePlan != nil && candidate.openCodePlan != nil))
+    }
+
+    static func hasSavedBinding(for candidate: ConfiguredProvider, in configuration: ProvidersConfiguration) -> Bool {
+        configuration.providers.contains { matchingProvider($0, candidate) && $0.secretRef != nil }
+    }
+
+    static func savedReference(for candidate: ConfiguredProvider, in configuration: ProvidersConfiguration) -> SecretRef? {
+        guard candidate.baseURL?.scheme?.lowercased() == "https" else { return nil }
+        for owner in configuration.providers where matchingProvider(owner, candidate) && owner.sharesOrigin(with: candidate) {
+            var resolved = candidate
+            resolved.secretRef = owner.secretRef
+            // Includes disabled owners: an ambiguous binding must not send a key.
+            if configuration.mayUseSavedKey(resolved) { return resolved.secretRef }
+        }
+        return nil
+    }
+
+    /// Non-secret slot identifier, not key material. Kept short for the strict schema.
+    private static func freshCredentialReference() -> SecretRef {
+        SecretRef(name: "w" + String(UInt64.random(in: 100_000_000_000_000_000...999_999_999_999_999_999)))
+    }
+
     private static func isSelectableProvider(_ label: String) -> Bool {
         ["QuebraGalho", "QuebraGalho (Anthropic)", openCodeLabel, openCodeGoLabel, openRouterLabel,
          claudeSubscriptionLabel, "openAICompatible", "anthropic", "gemini", "jev"].contains(label)
     }
 
-    private static func secretRefName(forProviderLabel label: String) -> String {
-        switch label {
-        case "QuebraGalho": return "provider.quebragalho.apiKey"
-        case "QuebraGalho (Anthropic)": return "provider.quebragalho-anthropic.apiKey"
-        case openCodeLabel, openCodeGoLabel: return "provider.opencode.apiKey"
-        case openRouterLabel: return "provider.openrouter.apiKey"
-        default:
-            let type = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
-            return "provider.\(type.rawValue.lowercased()).apikey"
-        }
-    }
-
-    /// Builds the generator provider described by the settings JSON, plus the
-    /// secret reference its API key lives under. Returns nil when the model
-    /// field is empty. `hasKey` reports that a credential already exists (a
-    /// just-saved typed key or one previously stored in Lumière), keeping
-    /// `secretRef` attached; without it the entry stays keyless.
-    private func buildConfiguredProvider(from object: [String: Any], hasKey: Bool) -> (ConfiguredProvider, SecretRef)? {
+    /// Constructs the selected service without authorising any stored credential.
+    private func buildConfiguredProvider(from object: [String: Any]) -> ConfiguredProvider? {
         let label = Self.stringValue(object, "providerType")
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isSelectableProvider(label), !model.isEmpty else { return nil }
         let baseURLText = Self.stringValue(object, "baseURL").trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedBaseURL = baseURLText.isEmpty ? nil : URL(string: baseURLText)
-        let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
+        if !baseURLText.isEmpty {
+            guard let parsedBaseURL, ConfigurationValidator.normalizeBaseURL(parsedBaseURL) != nil,
+                  ConfigurationValidator.validateBaseURL(parsedBaseURL, for: .openAICompatible) == nil else { return nil }
+        }
 
         switch label {
         case "QuebraGalho":
             var provider = ConfiguredProvider.quebraGalho(model: model, priority: 85, enabled: true)
             if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
-            provider.secretRef = hasKey ? ref : nil
-            return (provider, ref)
+            provider.secretRef = nil
+            return provider
         case "QuebraGalho (Anthropic)":
             var provider = ConfiguredProvider.quebraGalhoAnthropic(model: model, priority: 84, enabled: true)
             if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
-            provider.secretRef = hasKey ? ref : nil
-            return (provider, ref)
+            provider.secretRef = nil
+            return provider
         case Self.openCodeLabel, Self.openCodeGoLabel:
             let plan: OpenCodePlan = label == Self.openCodeGoLabel ? .go : .balance
             var provider = ConfiguredProvider.openCode(model: model, priority: 85).paid(by: plan).fitted()
-            provider.secretRef = hasKey ? ref : nil
-            return (provider, ref)
+            provider.secretRef = nil
+            return provider
         case Self.claudeSubscriptionLabel:
-            return (.claudeCodeSubscription(model: model, priority: 85), ref)
+            return .claudeCodeSubscription(model: model, priority: 85)
         default:
             let providerType = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
             let provider = ConfiguredProvider(
@@ -1109,29 +1160,27 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 enabled: true,
                 baseURL: parsedBaseURL,
                 model: model,
-                secretRef: hasKey ? ref : nil
+                secretRef: nil
             )
-            return (provider, ref)
+            return provider
         }
     }
 
-    /// Read-through store that serves one unsaved draft key for its ref and
-    /// delegates everything else to the real secret store.
+    /// Isolated, read-only view of the one key authorised for this test.
     private struct DraftSecretStore: SecretStore {
         let draft: (ref: SecretRef, secret: Secret)?
-        let fallback: any SecretStore
 
         func secret(for ref: SecretRef) async throws -> Secret? {
             if let draft, draft.ref == ref { return draft.secret }
-            return try await fallback.secret(for: ref)
+            return nil
         }
 
         func setSecret(_ secret: Secret, for ref: SecretRef) async throws {
-            try await fallback.setSecret(secret, for: ref)
+            throw VersaillesError.unsupported("Um teste não pode guardar credenciais.")
         }
 
         func removeSecret(for ref: SecretRef) async throws {
-            try await fallback.removeSecret(for: ref)
+            throw VersaillesError.unsupported("Um teste não pode apagar credenciais.")
         }
     }
 

@@ -189,6 +189,15 @@ public struct ProviderFactory: Sendable {
                 continue
             }
 
+            #if os(Windows)
+            if entry.secretRef != nil, !configuration.mayUseSavedKey(entry) {
+                issues.append(ProviderBuildIssue(
+                    providerID: reportID, type: entry.type, kind: .invalidConfiguration,
+                    secretRef: nil, message: "Credential is not bound exclusively to this provider origin"
+                ))
+                continue
+            }
+            #endif
             let resolvedSecret: Secret?
             do {
                 resolvedSecret = try await resolveSecret(for: entry)

@@ -338,8 +338,9 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(provider != nil)
         #expect(provider?.type == .openAICompatible)
         #expect(provider?.baseURL?.absoluteString == "https://api.quebragalho.dev/v1")
-        #expect(provider?.secretRef?.name == "provider.quebragalho.apiKey")
-        #expect(try await secrets.secret(for: SecretRef(name: "provider.quebragalho.apiKey"))?.reveal() == "qg-test-key")
+        let ref = try #require(provider?.secretRef)
+        #expect(ConfigurationValidator.isValidSecretRef(ref))
+        #expect(try await secrets.secret(for: ref)?.reveal() == "qg-test-key")
         // No leftover generic "primary" entry next to the preset.
         #expect(configuration.providers.first { $0.id.rawValue == "primary" } == nil)
 
@@ -370,7 +371,7 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(provider != nil)
         #expect(provider?.type == .anthropic)
         #expect(provider?.baseURL?.absoluteString == "https://api.quebragalho.dev")
-        #expect(provider?.secretRef?.name == "provider.quebragalho-anthropic.apiKey")
+        #expect(provider?.secretRef != nil)
 
         let state = settingsObject(await assembly.settingsStateJSON())
         #expect(state["providerType"] as? String == "QuebraGalho (Anthropic)")
@@ -394,8 +395,9 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(text?.openCodePlan == .balance)
         #expect(text?.type == .anthropic)
         #expect(decision?.openCodePlan == .balance)
-        #expect(decision?.secretRef?.name == "provider.opencode.apiKey")
-        #expect(try await secrets.secret(for: SecretRef(name: "provider.opencode.apiKey"))?.reveal() == "oc-test-key")
+        let ref = try #require(text?.secretRef)
+        #expect(decision?.secretRef == ref)
+        #expect(try await secrets.secret(for: ref)?.reveal() == "oc-test-key")
 
         // Switch to Go plan with a non-Claude model: `fitted()` moves text to chat completions.
         await assembly.applySettings(json: settingsJSON(
@@ -426,6 +428,56 @@ struct WindowsSessionAssemblySettingsTests {
         ))
         configuration = try store.load()
         #expect(configuration.providers.first { $0.id.rawValue == "opencode-decision" } == nil)
+    }
+
+    @Test("changing the saved origin needs a new key and never rebinds the older credential")
+    func originChangeRequiresFreshKey() async throws {
+        let (assembly, store, secrets, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = "https://first.example/v1", second = "https://second.example/v1"
+        await assembly.applySettings(json: settingsJSON(providerType: "openAICompatible", baseURL: first, model: "fixture", apiKey: "first-value"))
+        let oldConfig = try store.load()
+        let old = try #require(oldConfig.providers.first)
+        let oldRef = try #require(old.secretRef)
+        var changed = old
+        changed.baseURL = URL(string: second)
+        #expect(WindowsSessionAssembly.savedReference(for: changed, in: oldConfig) == nil)
+        #expect(WindowsSessionAssembly.savedReference(for: old, in: oldConfig) == oldRef)
+        await assembly.applySettings(json: settingsJSON(providerType: "openAICompatible", baseURL: second, model: "fixture"))
+        #expect(try store.load() == oldConfig)
+        await assembly.applySettings(json: settingsJSON(providerType: "openAICompatible", baseURL: second, model: "fixture", apiKey: "second-value"))
+        let newRef = try #require(try store.load().providers.first?.secretRef)
+        #expect(newRef != oldRef)
+        #expect(try await secrets.secret(for: newRef)?.reveal() == "second-value")
+        #expect(try await secrets.secret(for: oldRef)?.reveal() != "second-value")
+    }
+
+    @Test("a disabled second origin makes a saved ref ambiguous; a form flag is not its owner")
+    func confusedSavedBindingIsRefused() {
+        let original = ConfiguredProvider.openAI()
+        var other = original
+        other.id = ProviderID(rawValue: "other")
+        other.enabled = false
+        other.baseURL = URL(string: "https://different.example/v1")
+        let config = ProvidersConfiguration(providers: [original, other])
+        #expect(WindowsSessionAssembly.savedReference(for: original, in: config) == nil)
+        var unknown = original
+        unknown.id = ProviderID(rawValue: "unknown")
+        #expect(WindowsSessionAssembly.savedReference(for: unknown, in: config) == nil)
+    }
+
+    @Test("sharing a credential with a different preset destination is rejected before storing anything")
+    func rejectsCrossOriginDecision() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.applySettings(json: settingsJSON(providerType: "QuebraGalho", baseURL: "https://elsewhere.example/v1",
+                                    model: "fixture", apiKey: "fixture-key", shareForDecision: true))
+        #expect(try store.loadIfPresent() == nil)
+    }
+
+    @Test("upstream transcript preferences cannot enable plaintext Windows transcript logging")
+    func guiTranscriptLoggingIsDisabled() {
+        #expect(!ShortcutTrace.transcripts.enabled)
     }
 
     @Test("applySettings persists personal words via shared PersonalWords store")

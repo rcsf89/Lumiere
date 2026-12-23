@@ -10,11 +10,9 @@ import VersaillesRuntime
 enum ShortcutTrace {
     static func log(_ message: String, level: LogLevel = .info, category: String = "") { WindowsTrace.log(message) }
 
-    /// Off unless `Versailles.debug.logTranscripts` is set on this computer.
-    static let transcripts = TranscriptDebugLog(
-        isEnabled: { UserDefaults.standard.bool(forKey: TranscriptDebugLog.defaultsKey) },
-        write: { WindowsTrace.log($0) }
-    )
+    /// Windows has no consent UI for transcript logging. An upstream debug
+    /// preference must not cause typed or recognised text to be copied to stderr.
+    static let transcripts = TranscriptDebugLog.disabled
 }
 
 /// The part of Apple's lock that the shared files use.
