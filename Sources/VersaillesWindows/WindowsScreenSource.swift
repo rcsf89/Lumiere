@@ -51,6 +51,14 @@ public enum WindowsCaptureScope {
         return value
     }
 
+    /// The agent also sends UI Automation text. There is no monitor-scoped UIA tree yet.
+    /// Screenshot-only calls may select a monitor; a run must never silently include UIA from another one.
+    public static func validateAgentDisplay(_ display: DisplayID?) throws {
+        guard display == nil else {
+            throw VersaillesError.invalidInput("run cannot constrain accessibility text to a display. Use screenshot --display for an image or run --app-pid for an individual window.")
+        }
+    }
+
     /// Convert screenshot pixels to desktop coordinates. Rounding the downscaled height can make
     /// the two axes slightly different. The caller must reject points outside the encoded image.
     public static func desktopPoint(_ point: Point, rect: Rect, pixelWidth: Int, pixelHeight: Int) -> Point {
@@ -61,6 +69,19 @@ public enum WindowsCaptureScope {
     public static func containsPixel(_ point: Point, width: Int, height: Int) -> Bool {
         width > 0 && height > 0 && point.x.isFinite && point.y.isFinite
             && point.x >= 0 && point.y >= 0 && point.x < Double(width) && point.y < Double(height)
+    }
+}
+
+/// Identity and desktop geometry observed before reading any redaction rectangles.
+public struct WindowsWindowObservation: Equatable, Sendable {
+    public let pid: Int32
+    public let token: Int
+    public let frame: Rect
+
+    func requireSame(as current: Self) throws {
+        guard self == current else {
+            throw VersaillesError.invalidInput("The selected window changed during observation; the frame was discarded.")
+        }
     }
 }
 
@@ -274,9 +295,11 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
 
     /// Captures only one window's rectangle. Scoped (--app-pid) runs use
     /// this so a provider never receives the rest of the monitor.
-    public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png, maskRects: [Rect] = []) throws -> ScreenFrame {
+    public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png, maskRects: [Rect] = [],
+                              observation: WindowsWindowObservation? = nil) throws -> ScreenFrame {
         let window = try scopedWindow(pid: pid)
-        let token = handleValue(window.handle)
+        let atCapture = WindowsWindowObservation(pid: pid, token: handleValue(window.handle), frame: window.frame)
+        if let observation { try observation.requireSame(as: atCapture) }
         let monitors = collectDisplays()
         let center = window.frame.center
         guard let monitor = monitors.first(where: {
@@ -291,10 +314,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             displayID: monitor.id,
             window: window.handle
         )
-        let current = try scopedWindow(pid: pid)
-        guard handleValue(current.handle) == token, current.frame == window.frame else {
-            throw VersaillesError.invalidInput("The selected window moved or was replaced during capture.")
-        }
+        try validateWindow(atCapture)
         if !maskRects.isEmpty {
             Self.maskRects(maskRects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
         }
@@ -317,8 +337,15 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         return window
     }
 
-    /// The CLI passes this same validated handle to its scoped accessibility observation.
-    public func selectedWindowToken(pid: Int32) throws -> Int { handleValue(try scopedWindow(pid: pid).handle) }
+    /// Bind one observation before UIA/masking; keep it through capture, saving and dispatch.
+    public func beginWindowObservation(pid: Int32) throws -> WindowsWindowObservation {
+        let window = try scopedWindow(pid: pid)
+        return WindowsWindowObservation(pid: pid, token: handleValue(window.handle), frame: window.frame)
+    }
+
+    public func validateWindow(_ observation: WindowsWindowObservation) throws {
+        try observation.requireSame(as: beginWindowObservation(pid: observation.pid))
+    }
 
     private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayID: DisplayID, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
         let width = Int(width32)

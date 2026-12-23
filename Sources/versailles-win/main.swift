@@ -74,7 +74,7 @@ func printUsage() {
       --base-url URL                explicit HTTPS service, or HTTP on loopback only
       --api-key-env NAME            use only this named key; optional for a local model
       --steps N                     max steps (default 10)
-      --display N                   current display ID from `probe`; selects image only (default: primary)
+      --display N                   only for screenshot; run refuses it until accessibility is monitor-scoped
       --app-pid N                   scope image and observations to one unambiguous window of that process
       --start-delay SECONDS         wait before step 1 (front the target window meanwhile)
       --max-dimension N             longest screenshot side in pixels (default 1568)
@@ -261,7 +261,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         preferencesStore: InMemoryConfirmationPreferencesStore(.default)
     )
     var config = try makeCaptureConfiguration(flags)
-    if config.display != nil && scopedApp != nil { throw CLIError(description: "Select one scope: --display or --app-pid") }
+    try WindowsCaptureScope.validateAgentDisplay(config.display)
 
     // --overlay: native pill/highlight/pointer + on-card confirmations.
     // --runtime was handled above; here the manual vision loop gets the same
@@ -379,15 +379,14 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         await overlay?.show(state: .thinking, detail: "step \(step)")
         // Mask secure fields (password boxes) out of the frame before any
         // provider can see them; refreshed from the live tree each step.
-        let selectedWindow: Int?
+        let observation: WindowsWindowObservation?
         if let scopedApp {
-            selectedWindow = try screen.selectedWindowToken(pid: scopedApp.pid)
-            let fields = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 400, maxDepth: 12,
-                interactiveOnly: false, includeOffscreen: false), selectedWindow: selectedWindow)
-            guard !fields.truncated else { throw CLIError(description: "Incomplete window redaction data; capture stopped") }
-            secureRects.update(fields.elements.compactMap { $0.subrole == "AXSecureTextField" ? $0.frame : nil })
+            let bound = try screen.beginWindowObservation(pid: scopedApp.pid)
+            observation = bound
+            let masks = try await scopedMasks(reader: reader, screen: screen, app: scopedApp, observation: bound)
+            secureRects.update(masks)
         } else {
-            selectedWindow = nil
+            observation = nil
             secureRects.update(await reader.secureFieldRects(in: nil))
         }
         // Scoped runs capture only the target window: a provider must
@@ -395,19 +394,23 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         // Failure here aborts before any provider call (no full-screen fallback).
         let frame: ScreenFrame
         if let scopedApp {
-            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension, format: captureFormat, maskRects: secureRects.rects)
+            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension, format: captureFormat, maskRects: secureRects.rects, observation: observation)
         } else {
             frame = try await screen.capture(config)
-        }
-        if let framesDir = flagValue("--save-frames", in: flags) {
-            let path = (framesDir as NSString).appendingPathComponent(String(format: "step-%02d.png", step))
-            try? frame.image.data.write(to: URL(fileURLWithPath: path))
         }
         generation += 1
         let snapshot: AccessibilitySnapshot
         do {
-            snapshot = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false), selectedWindow: selectedWindow)
-            if let scopedApp { _ = try screen.selectedWindowToken(pid: scopedApp.pid) }
+            snapshot = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false), selectedWindow: observation?.token)
+            if let scopedApp, let observation {
+                // UI may also move a password field *inside* an unchanged window. Never disclose a
+                // frame built using a different set of masks, even when output is only --save-frames.
+                let currentMasks = try await scopedMasks(reader: reader, screen: screen, app: scopedApp, observation: observation)
+                guard Set(currentMasks) == Set(secureRects.rects) else {
+                    throw CLIError(description: "Window redaction changed; frame discarded")
+                }
+                try screen.validateWindow(observation)
+            }
             observationFailures = 0
         } catch {
             // Observation failure is not an empty screen: never build a
@@ -423,6 +426,10 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             continue
         }
 
+        if let framesDir = flagValue("--save-frames", in: flags) {
+            let path = (framesDir as NSString).appendingPathComponent(String(format: "step-%02d.png", step))
+            try? frame.image.data.write(to: URL(fileURLWithPath: path))
+        }
         let line: String
         if let generator {
             let system = systemPrompt(frame: frame)
@@ -558,9 +565,10 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         if let elementFrame = resolved?.frame {
             await overlay?.highlight(elementFrame, style: .outline)
         }
-        if let scopedApp { _ = try screen.selectedWindowToken(pid: scopedApp.pid) }
+        if let observation { try screen.validateWindow(observation) }
         await pointerTravelIfPointTarget(action, guide: pointerGuide)
         do {
+            if let observation { try screen.validateWindow(observation) }
             let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp, input: input, controller: controller, reader: reader)
             print("step \(step): \(cleaned) -> \(result)")
             history.append("step \(step): \(cleaned) -> \(result)")
@@ -574,6 +582,25 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     }
     print("stopped after \(maxSteps) steps without done")
     return 1
+}
+
+/// Window-relative observation uses global UIA rectangles, so both geometry and mask shape
+/// must be validated on each side of the capture. Incomplete evidence must not produce an image.
+func scopedMasks(reader: WindowsAccessibilityReader, screen: WindowsScreenSource, app: AppRef,
+                 observation: WindowsWindowObservation) async throws -> [Rect] {
+    try screen.validateWindow(observation)
+    let tree = try await reader.snapshot(AccessibilityQuery(app: app, maxElements: 400, maxDepth: 12,
+        interactiveOnly: false, includeOffscreen: false), selectedWindow: observation.token)
+    try screen.validateWindow(observation)
+    guard !tree.truncated else { throw CLIError(description: "Incomplete window redaction data; frame discarded") }
+    return try tree.elements.filter { $0.subrole == "AXSecureTextField" }.map { element in
+        guard let rect = element.frame, rect.minX.isFinite, rect.minY.isFinite,
+              rect.maxX.isFinite, rect.maxY.isFinite, rect.size.width > 0, rect.size.height > 0,
+              let masked = rect.intersection(observation.frame) else {
+            throw CLIError(description: "A secure field has no usable on-window bounds; frame discarded")
+        }
+        return masked
+    }
 }
 
 func systemPrompt(frame: ScreenFrame) -> String {

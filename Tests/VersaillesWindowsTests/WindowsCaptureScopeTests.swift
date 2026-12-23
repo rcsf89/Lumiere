@@ -24,6 +24,34 @@ struct WindowsCaptureScopeTests {
         #expect(throws: VersaillesError.self) { try WindowsScopeSelection.monitor(nil, in: []) }
     }
 
+    @Test("An agent cannot ask for monitor-scoped pixels and accidentally send another monitor's UIA text")
+    func agentMonitorRefusal() throws {
+        for id: UInt32 in [0, 1, 41, UInt32.max] {
+            #expect(throws: VersaillesError.self) { try WindowsCaptureScope.validateAgentDisplay(DisplayID(rawValue: id)) }
+        }
+        try WindowsCaptureScope.validateAgentDisplay(nil)
+        // The separate, pixel-only capture path may select its actual target.
+        let shown = monitor(41, left: -1920)
+        #expect(try WindowsScopeSelection.monitor(shown.id, in: [shown]) == shown)
+    }
+
+    @Test("A window's identity, position and size must match across UIA, redaction and capture")
+    func observationGeometry() throws {
+        let rect = Rect(x: -400, y: 80, width: 700, height: 500)
+        let before = WindowsWindowObservation(pid: 20, token: 47, frame: rect)
+        try before.requireSame(as: WindowsWindowObservation(pid: 20, token: 47, frame: rect))
+        for changed in [
+            WindowsWindowObservation(pid: 21, token: 47, frame: rect),
+            WindowsWindowObservation(pid: 20, token: 91, frame: rect),
+            WindowsWindowObservation(pid: 20, token: 47, frame: Rect(x: -399, y: 80, width: 700, height: 500)),
+            WindowsWindowObservation(pid: 20, token: 47, frame: Rect(x: -400, y: 81, width: 700, height: 500)),
+            WindowsWindowObservation(pid: 20, token: 47, frame: Rect(x: -400, y: 80, width: 701, height: 500)),
+            WindowsWindowObservation(pid: 20, token: 47, frame: Rect(x: -400, y: 80, width: 700, height: 501)),
+        ] {
+            #expect(throws: VersaillesError.self) { try before.requireSame(as: changed) }
+        }
+    }
+
     @Test("Only a unique unchanged window can be bound or recaptured")
     func uniqueWindow() throws {
         let pinned = try WindowsScopeSelection.window([47], pinned: nil)
