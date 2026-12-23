@@ -63,3 +63,10 @@
 - [ ] Revogar fornecedor remoto durante preparação ou execução de subprocesso e confirmar ausência de pré-aquecimento e lançamentos tardios. Não supor garantia sobre descendentes e bytes já aceites; observar rede em VM isolada.
 - [ ] Testar recusa de reversão não verificada por comandos, atalhos e controlos UIA. Não prometer inversão de efeitos já aplicados; revisão de um futuro adaptador inverso exige identidade, geração e estado pós-ação verificáveis.
 - [ ] Completar a pinagem independente e executar somente o preflight G1 autorizado, sem descarregar nem compilar; obter aprovação separada para a primeira compilação e resolver compatibilidade Python. [G1](qa-g1-primeira-compilacao.md).
+
+
+### Regressão da primeira VM (4974633)
+
+- Compilação do alvo Windows: concluída na VM, 376 s; o primeiro empacotamento recusou a versão dupla de MSVCP140.dll. Verificar a instalação de ensaio corrigida e hashes do payload. O CRT escolhido deve ser Microsoft x64 v14, consistente e não inferior ao Swift; DLL desconhecida ou divergência não CRT continua a falhar.
+- Abertura da caixa de escrita com Ctrl+Alt+Espaço: confirmada pelo Rui. Testar clique no campo, teclado, Enter, Escape, volta ao foco da aplicação anterior e confirmação de que não escreve noutra janela. Testar vidro original/denso/opaco, alto contraste e DPI.
+- Nenhuma tarefa real/modelo ou teste de segurança em execução está validado nesta data.

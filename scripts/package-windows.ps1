@@ -170,6 +170,35 @@ $osDlls = @('advapi32','authz','avrt','bcrypt','cabinet','cfgmgr32','combase','c
  'powrprof','propsys','psapi','rpcrt4','runtimeobject','secur32','setupapi','shcore','shell32','shlwapi','sspicli',
  'ucrtbase','uiautomationcore','urlmon','user32','userenv','usp10','uxtheme','version','windowscodecs',
  'winhttp','wininet','winmm','winnsi','winspool','winsqlite3','wintrust','wlanapi','ws2_32','wsock32','wtsapi32')
+# The Microsoft CRT is binary compatible across the v14 toolsets when the
+# redistributable is at least as new as the toolchain that built the binary.
+# Swift 6.4.4 and VS 2022 can contain different genuine copies. Select one
+# coherent official x64 VS redistributable set; never mix CRT families or
+# relax conflict checks for arbitrary DLLs.
+$crtNames = @('concrt140.dll','msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll',
+ 'msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll',
+ 'vcruntime140_1.dll','vcruntime140_threads.dll')
+function Get-ValidatedCrtVersion([string]$Path) {
+    Require-PlainFile $Path
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+        $signature.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') {
+        throw 'Expected a valid Microsoft signature for the VC runtime.'
+    }
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid VC runtime DOS header.' }
+        $reader.BaseStream.Position = 0x3c
+        $offset = $reader.ReadInt32()
+        if ($offset -lt 64 -or $offset -gt ($reader.BaseStream.Length - 24)) { throw 'Invalid VC runtime PE offset.' }
+        $reader.BaseStream.Position = $offset
+        if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'VC runtime must be x64.' }
+    } finally { $reader.Dispose() }
+    $version = (Get-Item -LiteralPath $Path).VersionInfo
+    if ($version.FileMajorPart -ne 14) { throw 'Expected Microsoft VC runtime v14.' }
+    return [version]::new($version.FileMajorPart,$version.FileMinorPart,$version.FileBuildPart,$version.FilePrivatePart)
+}
+$canonicalCrtVersion = Get-ValidatedCrtVersion (Join-Path $crt[0] 'msvcp140.dll')
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $queue = [Collections.Generic.Queue[string]]::new()
 $queue.Enqueue($exe)
@@ -190,15 +219,26 @@ while ($queue.Count) {
             if ([IO.File]::Exists($candidate)) { $candidate }
         })
         if ($candidates.Count -eq 0) { throw "Unresolved import: $dll; no installer was prepared." }
-        if ($candidates.Count -gt 1) {
+        $selected = $candidates[0]
+        if ($crtNames -contains $dll) {
+            $selected = Join-Path $crt[0] $dll
+            if (-not [IO.File]::Exists($selected)) { throw "Missing canonical VC runtime member: $dll." }
+            $selectedVersion = Get-ValidatedCrtVersion $selected
+            if ($selectedVersion -ne $canonicalCrtVersion) { throw "Mixed VC runtime versions: $dll." }
+            $swiftCandidate = Join-Path $runtime $dll
+            if ([IO.File]::Exists($swiftCandidate)) {
+                $swiftVersion = Get-ValidatedCrtVersion $swiftCandidate
+                if ($selectedVersion -lt $swiftVersion) { throw "VC runtime older than Swift dependency: $dll." }
+            }
+        } elseif ($candidates.Count -gt 1) {
             $hashes = @(foreach ($candidate in $candidates) {
                 Require-PlainFile $candidate
                 (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
             })
             if (@($hashes | Select-Object -Unique).Count -ne 1) { throw "Conflicting versions of $dll." }
         }
-        Stage-File $candidates[0] $dll
-        $queue.Enqueue($candidates[0])
+        Stage-File $selected $dll
+        $queue.Enqueue($selected)
     }
 }
 $rows = @(foreach ($name in ($files | Sort-Object)) {

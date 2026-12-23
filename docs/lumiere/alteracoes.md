@@ -61,3 +61,11 @@ O treino e as novas proteções foram desenvolvidos estaticamente. Não houve co
 - **Primeira compilação:** roteiro G1, referências oficiais das ferramentas, manifesto de pinagem por aprovar e preflight apenas de leitura. O requisito de Python 3.10 já sem suporte exige resolução prévia; não instalar versão obsoleta por conveniência. [Procedimento G1](qa-g1-primeira-compilacao.md).
 
 A revisão cruzada dos contratos C++/Swift e do preflight foi exclusivamente estática. Nenhuma compilação, execução, instalação, download de modelo ou ativação de CI. A criação da VM, verificação do isolamento, aprovação das ferramentas e a autorização específica de compilação continuam pendentes.
+
+
+### Primeiro ensaio Windows isolado — caixa de escrita e CRT
+
+- A primeira compilação 4974633 concluiu (376 s). O executável abriu a barra de introdução; o Rui relatou bloqueio ao escrever. A janela de introdução usava `WS_EX_NOACTIVATE`; passa a aceitar activação e foco apenas quando está efectivamente em primeiro plano. A cápsula passiva permanece inalterada.
+- Caixa de escrita compacta em vidro neutro translúcido, com estrela dourada, cantos arredondados, reflexo discreto e opacidade adaptável. O modo opaco e o alto contraste continuam disponíveis. Aspecto/foco precisam de validação real na VM.
+- O empacotador detectou CRT oficial Microsoft 14.42.34433.0 incluído no Swift e 14.44.35211.0 do VS Build Tools. Ambas as assinaturas validadas na VM. Para a família permitida do CRT v14, seleccionar exclusivamente o conjunto x64 Microsoft do VS, verificar assinatura, arquitectura, versão coerente e não inferior à cópia Swift; manter a recusa de conflitos para outras DLL. Referência: https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017?view=msvc-170.
+- A primeira versão portátil foi preparada exclusivamente no Windows virtual sem rede; o instalador e a correcção de foco permanecem por testar até nova compilação.

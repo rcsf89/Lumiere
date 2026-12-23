@@ -2525,9 +2525,9 @@ struct InvocationLayout {
 
 InvocationLayout computeInvocationLayout(HWND hwnd) {
     InvocationLayout L;
-    L.w = S(hwnd, 580);
-    L.h = S(hwnd, 104);
-    L.upperH = S(hwnd, 64);
+    L.w = S(hwnd, 548);
+    L.h = S(hwnd, 76);
+    L.upperH = S(hwnd, 48);
     L.footerH = L.h - L.upperH;
     int pad = S(hwnd, 12);
     int gap = S(hwnd, 8);
@@ -2537,7 +2537,7 @@ InvocationLayout computeInvocationLayout(HWND hwnd) {
                  L.w - pad, (L.upperH + btnH) / 2};
     L.btnVoice = {L.btnSend.left - gap - S(hwnd, 82), (L.upperH - btnH) / 2,
                   L.btnSend.left - gap, (L.upperH + btnH) / 2};
-    L.edit = {pad + S(hwnd, 26), (L.upperH - editH) / 2, L.btnVoice.left - pad, (L.upperH + editH) / 2};
+    L.edit = {pad + S(hwnd, 36), (L.upperH - editH) / 2, L.btnVoice.left - pad, (L.upperH + editH) / 2};
     return L;
 }
 
@@ -2566,6 +2566,31 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
         }
     }
     return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+// Unlike the ambient status pill, the invocation bar is explicitly interactive.
+// A real edit control needs a normally activatable top-level window.
+void applyInvocationAppearance(UiEngine* e) {
+    if (!e || !e->invocationHwnd) return;
+    HWND hwnd = e->invocationHwnd;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (e->allowGlass && !e->contrastPill) {
+        if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+        const BYTE alpha = e->glassDensity == GlassDensity::dense ? 240 : 218;
+        if (!SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+    } else if (style & WS_EX_LAYERED) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+    }
+    RECT rc{};
+    if (!e->contrastPill && GetClientRect(hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+        const int radius = S(hwnd, 26) * 2;
+        HRGN region = CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, radius, radius);
+        if (region && !SetWindowRgn(hwnd, region, TRUE)) DeleteObject(region);
+    } else {
+        SetWindowRgn(hwnd, nullptr, TRUE);
+    }
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 void positionInvocationBar(HWND hwnd) {
@@ -2597,10 +2622,13 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
     if (!e->invocationHwnd) return;
     SetWindowTextW(e->invocationEdit, L"");
     positionInvocationBar(e->invocationHwnd);
-    ShowWindow(e->invocationHwnd, SW_SHOWNOACTIVATE);
+    applyInvocationAppearance(e);
+    ShowWindow(e->invocationHwnd, SW_SHOW);
     e->invocationShown = true;
     SetForegroundWindow(e->invocationHwnd);
-    SetFocus(focusVoice && e->invocationVoiceBtn ? e->invocationVoiceBtn : e->invocationEdit);
+    // If Windows rejects explicit activation, leave it clickable; never force focus into another app.
+    if (GetForegroundWindow() == e->invocationHwnd)
+        SetFocus(focusVoice && e->invocationVoiceBtn ? e->invocationVoiceBtn : e->invocationEdit);
 }
 
 void hideInvocationBar(UiEngine* e) {
@@ -2676,7 +2704,7 @@ void createInvocationBar(UiEngine* e) {
 
     InvocationLayout L = computeInvocationLayout(nullptr);
     e->invocationHwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         L"VersaillesInvocationBar", L"Lumi\u00e8re",
         WS_POPUP,
         0, 0, L.w, L.h,
@@ -2755,20 +2783,23 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             g.SetSmoothingMode(SmoothingModeAntiAlias);
             g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             InvocationLayout L = computeInvocationLayout(hwnd);
-            // Upper input area + lower footer + hairline + outer border.
-            SolidBrush upper(Color(255, GetRValue(coss::kInvocationInput), GetGValue(coss::kInvocationInput), GetBValue(coss::kInvocationInput)));
-            g.FillRectangle(&upper, 0, 0, w, L.upperH);
-            SolidBrush footer(Color(255, GetRValue(coss::kInvocationFooter), GetGValue(coss::kInvocationFooter), GetBValue(coss::kInvocationFooter)));
-            g.FillRectangle(&footer, 0, L.upperH, w, L.footerH);
-            Pen sep(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-            g.DrawLine(&sep, 0.0f, static_cast<REAL>(L.upperH) + 0.5f, static_cast<REAL>(w), static_cast<REAL>(L.upperH) + 0.5f);
-            Pen outer(coss::kInputBorder, 1.0f);
-            g.DrawRectangle(&outer, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
-            // Accent status dot.
-            REAL dot = S(hwnd, 8);
-            REAL dx = S(hwnd, 14), dy = L.upperH / 2.0f - dot / 2;
-            SolidBrush dotBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-            g.FillEllipse(&dotBrush, dx, dy, dot, dot);
+            // One neutral smoked-glass capsule, not a separate rectangular command palette.
+            const bool contrast = eng && eng->contrastPill;
+            const COLORREF fill = contrast ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput;
+            SolidBrush body(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
+            g.FillRectangle(&body, 0, 0, w, h);
+            if (eng && eng->allowGlass && !contrast) {
+                RectF sheenRect(0.0f, 0.0f, static_cast<REAL>(w), static_cast<REAL>(L.upperH));
+                const BYTE sheen = eng->glassDensity == GlassDensity::dense ? 14 : 32;
+                LinearGradientBrush reflection(sheenRect, Color(sheen,255,255,255),Color(0,255,255,255),LinearGradientModeForwardDiagonal);
+                g.FillRectangle(&reflection,sheenRect);
+            }
+            const RectF outline(1.0f,1.0f,static_cast<REAL>(w)-2.0f,static_cast<REAL>(h)-2.0f);
+            GraphicsPath frame;
+            if (!contrast) roundRectPath(frame, outline, S(hwnd, 26)); else frame.AddRectangle(outline);
+            Pen outer(contrast ? Color(255, GetRValue(GetSysColor(COLOR_WINDOWTEXT)), GetGValue(GetSysColor(COLOR_WINDOWTEXT)), GetBValue(GetSysColor(COLOR_WINDOWTEXT))) : Color(105,225,230,235), 1.0f);
+            g.DrawPath(&outer,&frame);
+            drawLumiereStar(g, static_cast<REAL>(S(hwnd, 25)), L.upperH / 2.0f, static_cast<REAL>(S(hwnd, 12)), contrast);
             // Footer hints.
             if (eng) drawInvocationChrome(eng, hwnd, g, L);
             g.Flush(FlushIntentionSync);
@@ -2778,10 +2809,11 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, coss::kFg);
-        SetBkColor(hdc, coss::kInvocationInput);
+        const bool contrast = eng && eng->contrastPill;
+        SetTextColor(hdc, contrast ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFg);
+        SetBkColor(hdc, contrast ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput);
         static HBRUSH inputBrush = CreateSolidBrush(coss::kInvocationInput);
-        return reinterpret_cast<LRESULT>(inputBrush);
+        return reinterpret_cast<LRESULT>(contrast ? GetSysColorBrush(COLOR_WINDOW) : inputBrush);
     }
     if (msg == WM_ERASEBKGND) {
         return 1;
@@ -3837,6 +3869,7 @@ void changeGlassDensity(UiEngine* e,GlassDensity density) {
     e->glassDensity=density;
     refreshEffectiveGlass(e);
     applySettingsOpacity(e);
+    if (e->invocationShown) applyInvocationAppearance(e);
     if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
     if (e->pillHwnd && e->pillVisible.load()) renderPill(e);
     if (e->answerVisible) renderAnswer(e);
@@ -4530,6 +4563,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (e) {
             readVisualPreferences(e);
             applySettingsOpacity(e);
+            if (e->invocationShown) applyInvocationAppearance(e);
             if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
             if (e->pillHwnd && e->pillVisible.load()) {
                 const int st=e->pillState;
