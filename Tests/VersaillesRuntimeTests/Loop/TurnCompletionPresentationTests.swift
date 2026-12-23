@@ -85,4 +85,30 @@ struct TurnCompletionPresentationTests {
         await harness.coordinator.stop()
     }
 
+    @Test("An interrupted presentation returning after a new listening window cannot stop its voice")
+    func staleInterruptionDoesNotReachNewGeneration() async {
+        let hold = LoopLatch()
+        let harness = LoopTestHarness(router: FakeTurnRouter { _, _ in .ignore },
+                                      overlay: LoopFakeOverlay(holdInterruption: hold))
+
+        // Start at generation zero; the interrupted presenter owns the transition to generation one.
+        let interrupted = Task {
+            await harness.coordinator.triggerPostExecutionInterrupt(source: .safety, generation: 0)
+        }
+        let entered = await hold.waitUntilEntered()
+        #expect(entered)
+        if entered {
+            await harness.coordinator.beginListening()
+            #expect(await harness.coordinator.state == .listening)
+        }
+        await hold.open()
+        await interrupted.value
+        if entered {
+            #expect(await harness.voice.stopSpeakingCount == 0)
+            #expect(await harness.coordinator.state == .listening)
+            #expect(await harness.overlay.states.last?.0 == .listening)
+        }
+        await harness.coordinator.stop()
+    }
+
 }

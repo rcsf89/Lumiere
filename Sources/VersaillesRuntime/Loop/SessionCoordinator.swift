@@ -6171,11 +6171,13 @@ public actor SessionCoordinator {
         if newState == .idle { currentRequestText = nil }
         stateSequence &+= 1
         let sequence = stateSequence
+        let presentationGeneration = activeTurnGeneration
         await dependencies.eventBus.publish(.stateChanged(newState))
+        guard activeTurnGeneration == presentationGeneration, stateSequence == sequence else { return }
         if newState == .interrupted { drawing?.cancel() }
         if !drawsBehind { await drawing?.value }
-        // Only push overlay update if a newer state transition did not supersede this one.
-        if stateSequence == sequence {
+        // A new generation can supersede this presentation even before publishing its first state.
+        if activeTurnGeneration == presentationGeneration, stateSequence == sequence {
             lastOverlayDetail = detail
             let overlay = dependencies.overlay
             if drawsBehind {
@@ -6229,16 +6231,22 @@ public actor SessionCoordinator {
         await dependencies.overlay.show(state: .acting, detail: detail)
     }
 
-    private func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
-        guard activeTurnGeneration == generation else { return }
+    // Internal so the generation handoff can be tested independently of executor/watchdog scheduling.
+    func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
+        guard !hasStopped, activeTurnGeneration == generation else { return }
         activeTurnGeneration &+= 1
+        let interruptedGeneration = activeTurnGeneration
         endVerification()
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
         diagnose("interrupted source=\(source.rawValue) reason=duringAction")
         await dependencies.eventBus.publish(.interrupted(source))
-        await transition(to: .interrupted, detail: Self.interruptDetail(for: source))
+        guard !hasStopped, canContinueGeneration(interruptedGeneration) else { return }
+        await transition(to: .interrupted, detail: Self.interruptDetail(for: source),
+                         expectedGeneration: interruptedGeneration)
+        guard !hasStopped, canContinueGeneration(interruptedGeneration) else { return }
         await dependencies.voice.stopSpeaking()
+        guard !hasStopped, canContinueGeneration(interruptedGeneration) else { return }
         scheduleInterruptedReset()
     }
 
@@ -6247,6 +6255,7 @@ public actor SessionCoordinator {
         let resetClock = timeSource
         let resetDeadline = resetClock.now().advanced(by: hold ?? configuration.interruptedDisplayDuration)
         let expectedSequence = stateSequence
+        let expectedGeneration = activeTurnGeneration
         interruptedResetTask = Task { [weak self] in
             do {
                 try await resetClock.sleep(resetDeadline)
@@ -6254,13 +6263,14 @@ public actor SessionCoordinator {
                 return
             }
             guard !Task.isCancelled else { return }
-            await self?.finishInterruptedWindow(expectedSequence: expectedSequence)
+            await self?.finishInterruptedWindow(expectedSequence: expectedSequence, expectedGeneration: expectedGeneration)
         }
     }
 
-    private func finishInterruptedWindow(expectedSequence: UInt64) async {
-        guard state == .interrupted, stateSequence == expectedSequence else { return }
-        await transition(to: .idle, detail: nil)
+    private func finishInterruptedWindow(expectedSequence: UInt64, expectedGeneration: UInt64) async {
+        guard !hasStopped, activeTurnGeneration == expectedGeneration,
+              state == .interrupted, stateSequence == expectedSequence else { return }
+        await transition(to: .idle, detail: nil, expectedGeneration: expectedGeneration)
     }
 
     private func cancelActiveTurnAndWait() async {

@@ -579,9 +579,11 @@ actor LoopFakeOverlay: Overlay {
     private(set) var answers: [(text: String, isComplete: Bool)] = []
 
     private var confirmationBehavior: ConfirmationBehavior
+    private let holdInterruption: LoopLatch?
 
-    init(confirmationBehavior: ConfirmationBehavior = .hang) {
+    init(confirmationBehavior: ConfirmationBehavior = .hang, holdInterruption: LoopLatch? = nil) {
         self.confirmationBehavior = confirmationBehavior
+        self.holdInterruption = holdInterruption
     }
 
     func setConfirmationBehavior(_ behavior: ConfirmationBehavior) {
@@ -590,6 +592,7 @@ actor LoopFakeOverlay: Overlay {
 
     func show(state: AgentState, detail: String?) async {
         states.append((state, detail))
+        if state == .interrupted { await holdInterruption?.enterAndWait() }
     }
 
     func showAnswer(_ text: String, isComplete: Bool) async {
