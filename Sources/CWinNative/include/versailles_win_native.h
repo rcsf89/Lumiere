@@ -99,6 +99,22 @@ int versailles_win_sapi_synthesize(
     int* out_sample_rate
 );
 
+// --- Optional, reviewed offline Portuguese speech --------------------------
+// No implementation/weights are bundled by default. A future reviewed build
+// must statically link the selected CPU-only Whisper and pin model bytes + SHA256.
+// 0=ok; 1=not built; 2=invalid input; 3=model rejected; 4=cancelled;
+// 5=engine failure; 6=uncertain audio; 7=deadline.
+int lumiere_win_whisper_compiled(void);
+int lumiere_win_whisper_open(const uint8_t* bytes, size_t count, void** out_model);
+void lumiere_win_whisper_close(void* model);
+void* lumiere_win_whisper_cancel_token(void);
+void lumiere_win_whisper_cancel(void* token);
+void lumiere_win_whisper_cancel_token_free(void* token);
+// No filename, endpoint, credential, prompt or locale parameters. PCM16 mono,
+// little-endian 16 kHz, <=30 s. UTF-8 output released with versailles_win_free.
+int lumiere_win_whisper_decode(void* model, const uint8_t* pcm, size_t count,
+                               void* cancel_token, char** out_text);
+
 // --- Shell and system sound -------------------------------------------------
 // Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
 // The program a .lnk opens; NULL when it also passes arguments to it.
