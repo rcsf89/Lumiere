@@ -580,7 +580,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         } else {
             speechToText = await registry.speechToTextProvider() ?? UnavailableSpeechToTextProvider()
         }
-        if useLocalSapi {
+        let useAzureSpeech = configuration.sessionProviderPolicy == .configured && WindowsAzureSpeechPreference.isEnabled()
+        if useAzureSpeech {
+            let azureRegion = WindowsAzureSpeechPreference.region()
+            let azureVoice = WindowsAzureSpeechPreference.voice()
+            let azureKey = try? await secrets.secret(for: WindowsAzureSpeechPreference.secretRef)
+            if AzureSpeechPortugalConfiguration.isValidRegion(azureRegion), let azureKey {
+                let transport = WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil))
+                textToSpeech = AzureSpeechPortugalTTSProvider(
+                    configuration: AzureSpeechPortugalConfiguration(
+                        region: azureRegion,
+                        apiKey: azureKey,
+                        defaultNeuralVoice: azureVoice
+                    ),
+                    transport: transport
+                )
+            } else {
+                // Explicit Azure choice without valid key/region fails closed; never falls back to PT-BR.
+                textToSpeech = nil
+            }
+        } else if useLocalSapi {
             textToSpeech = WindowsSapiTextToSpeechProvider(portugalVoiceID: localVoiceID)
         } else {
             // An explicitly configured remote speech provider is a separate
@@ -952,6 +971,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 }
             }
         }
+        let azureHasKey = (try? await secrets.secret(for: WindowsAzureSpeechPreference.secretRef)) != nil
         var object: [String: Any] = [
             "providerType": providerType,
             "sessionProviderPolicy": configuration.sessionProviderPolicy.rawValue,
@@ -974,6 +994,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "sapiPortugalRemoteSelected": remoteVoiceSelected,
             "sapiPortugalVoices": portugalVoiceInventory.entries.map { ["id": $0.id, "name": $0.name] },
             "sapiPortugalInventoryComplete": portugalVoiceInventory.isComplete,
+            "azureSpeechEnabled": configuration.sessionProviderPolicy == .configured && WindowsAzureSpeechPreference.isEnabled(),
+            "azureSpeechRegion": WindowsAzureSpeechPreference.region(),
+            "azureSpeechVoice": WindowsAzureSpeechPreference.voice().rawValue,
+            "azureSpeechHasKey": azureHasKey,
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
             "lowersSound": ListeningVolume.rule()(),
         ]
@@ -1073,6 +1097,39 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard let policy = Self.draftPolicy(object) else {
             uiHost?.settingsSetTestResult(message: "Modo de fornecedor desconhecido. Nada foi alterado nos fornecedores.", ok: false)
             return
+        }
+        if object["azureSpeechEnabled"] != nil || object["azureSpeechRegion"] != nil
+            || object["azureSpeechVoice"] != nil || object["azureSpeechKey"] != nil {
+            let wantsAzure = policy == .configured && Self.boolValue(object, "azureSpeechEnabled")
+            let rawRegion = Self.stringValue(object, "azureSpeechRegion").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawVoice = Self.stringValue(object, "azureSpeechVoice").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawKey = Self.stringValue(object, "azureSpeechKey").trimmingCharacters(in: .whitespacesAndNewlines)
+            if wantsAzure {
+                let effectiveRegion = rawRegion.isEmpty ? WindowsAzureSpeechPreference.region() : rawRegion
+                guard AzureSpeechPortugalConfiguration.isValidRegion(effectiveRegion) else {
+                    uiHost?.settingsSetTestResult(message: "Região Azure Speech inválida (usa ex. 'francecentral' ou 'swedencentral').", ok: false)
+                    return
+                }
+                let effectiveVoice = AzureNeuralVoice.resolve(rawVoice) ?? WindowsAzureSpeechPreference.voice()
+                let existingKey = try? await secrets.secret(for: WindowsAzureSpeechPreference.secretRef)
+                guard !rawKey.isEmpty || existingKey != nil else {
+                    uiHost?.settingsSetTestResult(message: "Introduz a chave do Azure AI Speech (Plano F0) antes de activar a voz neural.", ok: false)
+                    return
+                }
+                if !rawKey.isEmpty {
+                    do {
+                        try await secrets.setSecret(Secret(rawKey), for: WindowsAzureSpeechPreference.secretRef)
+                    } catch {
+                        uiHost?.settingsSetTestResult(message: "Não foi possível guardar a chave Azure Speech no Gestor de Credenciais.", ok: false)
+                        return
+                    }
+                }
+                WindowsAzureSpeechPreference.save(enabled: true, region: effectiveRegion, voice: effectiveVoice)
+            } else {
+                let savedRegion = AzureSpeechPortugalConfiguration.isValidRegion(rawRegion) ? rawRegion : WindowsAzureSpeechPreference.region()
+                let savedVoice = AzureNeuralVoice.resolve(rawVoice) ?? WindowsAzureSpeechPreference.voice()
+                WindowsAzureSpeechPreference.save(enabled: false, region: savedRegion, voice: savedVoice)
+            }
         }
         configuration.sessionProviderPolicy = policy
         if label == "none" || Self.isLocalPreset(label) {
@@ -1573,5 +1630,38 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         default:
             return [.textInput, .imageInput, .textGeneration, .streamingOutput]
         }
+    }
+}
+
+/// User-local opt-in preferences for Azure AI Speech Neural TTS.
+/// The subscription key is stored exclusively in Windows Credential Manager (`dev.lumiere.secrets`),
+/// never in `providers.json` or source control.
+public enum WindowsAzureSpeechPreference {
+    public static let enabledKey = "Lumiere.azureSpeechEnabled"
+    public static let regionKey = "Lumiere.azureSpeechRegion"
+    public static let voiceKey = "Lumiere.azureSpeechVoice"
+    public static let secretRef = SecretRef(name: "azure-speech-tts-key")
+
+    public static func isEnabled() -> Bool {
+        UserDefaults.standard.bool(forKey: enabledKey)
+    }
+
+    public static func region() -> String {
+        let stored = UserDefaults.standard.string(forKey: regionKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return AzureSpeechPortugalConfiguration.isValidRegion(stored) ? stored : "francecentral"
+    }
+
+    public static func voice() -> AzureNeuralVoice {
+        let stored = UserDefaults.standard.string(forKey: voiceKey)
+        return AzureNeuralVoice.resolve(stored) ?? .ptPTRaquel
+    }
+
+    public static func save(enabled: Bool, region: String, voice: AzureNeuralVoice) {
+        UserDefaults.standard.set(enabled, forKey: enabledKey)
+        if AzureSpeechPortugalConfiguration.isValidRegion(region) {
+            UserDefaults.standard.set(region.lowercased(), forKey: regionKey)
+        }
+        UserDefaults.standard.set(voice.rawValue, forKey: voiceKey)
     }
 }
