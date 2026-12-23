@@ -70,10 +70,9 @@ func printUsage() {
       versailles-win speak "<text>" [--locale pt-BR]
 
     Run options:
-      --model MODEL                 vision model id (or env VERSAILLES_WIN_MODEL)
-      --base-url URL                OpenAI-compatible base (default https://api.openai.com/v1,
-                                    or env VERSAILLES_WIN_BASE_URL)
-      --api-key-env NAME            env var holding the API key (default OPENAI_API_KEY)
+      --model MODEL                 explicit vision model (no environment fallback)
+      --base-url URL                explicit HTTPS service, or HTTP on loopback only
+      --api-key-env NAME            use only this named key; optional for a local model
       --steps N                     max steps (default 10)
       --display N                   current display ID from `probe`; selects image only (default: primary)
       --app-pid N                   scope image and observations to one unambiguous window of that process
@@ -328,23 +327,14 @@ func runAgent(_ arguments: [String]) async throws -> Int {
 
     let generator: OpenAICompatibleGenerator?
     if responses == nil && scriptedActions == nil {
-        let baseURLString = flagValue("--base-url", in: flags)
-            ?? ProcessInfo.processInfo.environment["VERSAILLES_WIN_BASE_URL"]
-            ?? "https://api.openai.com/v1"
-        guard let baseURL = URL(string: baseURLString) else {
-            throw CLIError(description: "invalid --base-url: \(baseURLString)")
-        }
-        guard let model = flagValue("--model", in: flags)
-            ?? ProcessInfo.processInfo.environment["VERSAILLES_WIN_MODEL"] else {
-            throw CLIError(description: "no model: pass --model or set VERSAILLES_WIN_MODEL")
-        }
-        let keyEnv = flagValue("--api-key-env", in: flags) ?? "OPENAI_API_KEY"
-        let isLocal = baseURL.host == "localhost" || baseURL.host == "127.0.0.1"
-        let apiKey = ProcessInfo.processInfo.environment[keyEnv].map(Secret.init)
-        if apiKey == nil && !isLocal {
-            throw CLIError(description: "no API key in env \(keyEnv) (and base URL is not local)")
-        }
-        generator = OpenAICompatibleGenerator(configuration: .init(baseURL: baseURL, model: model, apiKey: apiKey))
+        let selection = try WindowsVisionConnection(
+            endpoint: flagValue("--base-url", in: flags), model: flagValue("--model", in: flags),
+            keyVariable: flagValue("--api-key-env", in: flags),
+            readKey: { ProcessInfo.processInfo.environment[$0] }
+        )
+        generator = OpenAICompatibleGenerator(configuration: .init(
+            baseURL: selection.endpoint, model: selection.model, apiKey: selection.key
+        ))
     } else {
         generator = nil
     }
