@@ -132,6 +132,7 @@ struct ApprovedFocusTests {
             approvedTarget: approved
         )
 
+        #expect(result.interruptSource == .safety)
         #expect(result.targetChanged)
         #expect(input.recordedPrimitives().isEmpty)
     }
@@ -198,6 +199,7 @@ struct ApprovedFocusTests {
         #expect(typed(input.base) == String(text.prefix(60)))
         #expect(result.failureReason?.contains("Keyboard focus left") == true)
         // Part of the text is on screen: deciding the request again would write it twice.
+        #expect(result.interruptSource == .safety)
         #expect(result.effectApplied)
         #expect(!result.targetChanged)
     }
@@ -285,6 +287,7 @@ struct ApprovedPlaceTests {
 
         #expect(result.targetChanged)
         #expect(result.failureReason == "Approved element is covered at the click position: e1")
+        #expect(result.interruptSource == nil) // a covered or stale control is not proven focus loss
         #expect(input.recordedPrimitives().isEmpty)
     }
 
@@ -768,6 +771,21 @@ struct ApplicationShortcutTests {
 
         #expect(result.outcome == .success)
         #expect(input.recordedPrimitives() == [.press(try KeyCombo(key: "w", modifiers: [.command]))])
+    }
+
+    @Test func scrollCannotAdoptAnotherForegroundApplication() async {
+        let reader = liveReader(focusedKey: "Assunto")
+        let approvedApp = LoopTestFixtures.sampleApp
+        reader.withState { $0.front = AppRef(bundleID: "com.example.other", name: "Outro", pid: 77) }
+        let input = FakeInputDriver()
+        let step = LoopTestFixtures.step(.scroll(target: .focused, dx: 0, dy: 120))
+        let result = await makeExecutor(reader, input: input).executeStep(
+            step, approvedTarget: nil, approvedDropTarget: nil, approvedApplication: approvedApp,
+            openURLWith: nil, scrollPoint: subjectFrame.center)
+        #expect(result.interruptSource == .safety)
+        #expect(result.failureReason?.contains("no longer in front") == true)
+        #expect(!result.effectApplied)
+        #expect(input.recordedPrimitives().isEmpty)
     }
 
     @Test func shortcutIsNotSentToAnotherApplication() async throws {

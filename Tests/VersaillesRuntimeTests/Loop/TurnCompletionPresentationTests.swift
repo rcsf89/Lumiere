@@ -65,4 +65,24 @@ struct TurnCompletionPresentationTests {
         #expect(await harness.overlay.completionCount == 0)
         await harness.coordinator.stop()
     }
+    @Test("Losing the approved scope terminates before a second planner action or another round")
+    func safetyStopAfterScopeLoss() async {
+        let first = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let next = LoopTestFixtures.step(.openApplication(name: "Mail"), origin: .fastPath)
+        let router = FakeTurnRouter(
+            routeHandler: { _, _ in .planner(stream: makePlannedStream([.action(first), .action(next)])) },
+            continueHandler: { _, _ in makePlannedStream([.action(next), .control(.done)]) })
+        let executor = FakeStepExecutor(customHandler: { step in
+            ActionExecutionResult(step: step, outcome: .failed(reason: "scope lost"), duration: .zero,
+                                  interruptSource: .safety, effectApplied: true)
+        })
+        let harness = LoopTestHarness(router: router, executor: executor)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre as aplicações"))
+        #expect(await executor.executedSteps.map(\.id) == [first.id])
+        #expect(await router.continuationContexts.isEmpty)
+        #expect(await harness.overlay.states.contains { $0.0 == .interrupted })
+        #expect(await harness.overlay.completionCount == 0)
+        await harness.coordinator.stop()
+    }
+
 }

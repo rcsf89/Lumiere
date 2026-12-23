@@ -640,6 +640,7 @@ public struct ActionExecutor: Sendable {
         }
 
         var outcome: ActionOutcome
+        var lostApprovedScope = false
         do {
             try await withTaskCancellationHandler {
                 await interruptSession.state.beginStep(id: stepID) {
@@ -655,6 +656,14 @@ public struct ActionExecutor: Sendable {
             outcome = .cancelled
         } catch VersaillesError.cancelled {
             outcome = .cancelled
+        } catch let error as TargetResolutionError {
+            // Moving onto a different approved field/application is not a stale tree snapshot:
+            // a new action requires a new request. No assumption about who moved the focus.
+            switch error {
+            case .focusMoved, .appLeftFront: lostApprovedScope = true
+            default: break
+            }
+            outcome = Task.isCancelled ? .cancelled : .failed(reason: Self.describe(error))
         } catch {
             outcome = Task.isCancelled ? .cancelled : .failed(reason: Self.describe(error))
         }
@@ -675,10 +684,11 @@ public struct ActionExecutor: Sendable {
             await pointerGuide?.finish()
         }
 
-        let interruptSource = await interruptSession.state.endStep(id: stepID)
-        if interruptSource != nil {
-            outcome = .cancelled
-        }
+        let observedInterrupt = await interruptSession.state.endStep(id: stepID)
+        if observedInterrupt != nil { outcome = .cancelled }
+        // Keep the specific failed outcome and any partial effect in the journal. A real user interrupt
+        // takes precedence, but both it and this typed safety signal are terminal for the coordinator.
+        let interruptSource: InterruptSource? = observedInterrupt ?? (lostApprovedScope ? .safety : nil)
 
         let metadata = await tracker.snapshot()
         return await finish(

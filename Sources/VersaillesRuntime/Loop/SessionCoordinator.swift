@@ -4448,7 +4448,8 @@ public actor SessionCoordinator {
             )
         }
         isExecutingStep = false
-        if !executionResult.hiddenBehind.isEmpty, case .click(.element, _, _) = step.action, let hidden = approvedTarget {
+        if executionResult.interruptSource == nil, !executionResult.hiddenBehind.isEmpty,
+           case .click(.element, _, _) = step.action, let hidden = approvedTarget {
             if let clicked = await clickFromUnder(
                 executionResult.hiddenBehind, step: step, target: hidden, application: gateContext.focusedApp,
                 turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
