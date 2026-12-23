@@ -157,6 +157,7 @@ struct UiEngine {
     std::string confirmHint;
     std::string confirmInvitation;
     int confirmRemaining = 0;
+    HMONITOR confirmMonitor = nullptr; // Do not move a live decision under the pointer.
     std::atomic<float> audioLevel{0.0f};
     std::mutex pillRectMutex;
     RECT pillScreenRect{};
@@ -211,6 +212,9 @@ struct UiEngine {
 
     // Settings window
     HWND settingsHwnd = nullptr;
+    HWND settingsSpeechLabel = nullptr;
+    HWND settingsSpeechLanguage = nullptr;
+    HWND settingsTestButton = nullptr;
     HWND settingsProvider = nullptr;   // coss::Select trigger (owner-drawn)
     HWND settingsBaseURL = nullptr;    // EDIT child
     HWND settingsModel = nullptr;      // EDIT child
@@ -271,6 +275,7 @@ struct UiEngine {
         RECT rowPersonalWords{}, boxPersonalWords{};
         RECT rowSilent{}, swSilent{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
+        RECT speechLanguageLabel{}, speechLanguageList{};
         RECT rowLowersSound{}, swLowersSound{};
         RECT btnTest{}, btnClose{}, btnSave{};
     };
@@ -290,6 +295,24 @@ struct UiEngine {
 };
 
 UiEngine* g_engine = nullptr;
+
+HMONITOR activeMonitor(HWND anchor = nullptr) {
+    HWND window = anchor ? anchor : GetForegroundWindow();
+    if (window) return MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    POINT pointer{};
+    if (GetCursorPos(&pointer)) return MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST);
+    return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+}
+
+RECT monitorWorkArea(HMONITOR monitor) {
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (monitor && GetMonitorInfoW(monitor, &info)) return info.rcWork;
+    RECT work{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0))
+        work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    return work;
+}
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -1048,7 +1071,9 @@ void paintInputBoxes(UiEngine* e, HWND parent, Graphics& g) {
 // Select dropdown (coss::Select)
 // ---------------------------------------------------------------------------
 
+// Keep wire names stable across interface languages. Index zero is always inert.
 const wchar_t* kProviderItems[] = {
+    L"Sem fornecedor",
     L"QuebraGalho",
     L"QuebraGalho (Anthropic)",
     L"OpenCode",
@@ -1060,14 +1085,28 @@ const wchar_t* kProviderItems[] = {
     L"OpenRouter",
     L"Claude (assinatura)",
 };
-constexpr int kProviderCount = 10;
+constexpr int kProviderCount = static_cast<int>(sizeof(kProviderItems) / sizeof(kProviderItems[0]));
+
+struct SpeechChoice { const char* wire; const wchar_t* label; };
+constexpr SpeechChoice kSpeechChoices[] = {
+    {"portuguesePortugal", L"Portugu\u00eas (Portugal)"},
+    {"english", L"Ingl\u00eas"},
+    {"portuguese", L"Portugu\u00eas (Brasil)"},
+    {"automatic", L"Autom\u00e1tico (sistema)"},
+};
+constexpr int kSpeechChoiceCount = static_cast<int>(sizeof(kSpeechChoices) / sizeof(kSpeechChoices[0]));
+int speechChoiceIndex(const std::string& value) {
+    for (int i = 0; i < kSpeechChoiceCount; ++i) if (value == kSpeechChoices[i].wire) return i;
+    return 0;
+}
 
 std::string providerLabelUtf8(int index) {
-    if (index < 0 || index >= kProviderCount) return {};
+    if (index <= 0 || index >= kProviderCount) return "none";
     return utf8FromWide(kProviderItems[index]);
 }
 
 int providerIndexForLabel(const std::string& utf8) {
+    if (utf8 == "none") return 0;
     std::wstring wanted = wideFromUtf8(utf8);
     for (int i = 0; i < kProviderCount; ++i) {
         if (_wcsicmp(kProviderItems[i], wanted.c_str()) == 0) return i;
@@ -1158,11 +1197,19 @@ void updateProviderFields(UiEngine* e) {
     if (!e) return;
     std::string label = (e->selectedProvider >= 0 && e->selectedProvider < kProviderCount)
         ? providerLabelUtf8(e->selectedProvider) : "";
+    bool none = label.empty() || label == "none";
     bool subscription = label == "Claude (assinatura)";
+    if (none) {
+        setEditTextUtf8(e->settingsApiKey, "");
+        setEditTextUtf8(e->settingsBaseURL, "");
+        setEditTextUtf8(e->settingsModel, "");
+    }
+    EnableWindow(e->settingsModel, !none);
+    EnableWindow(e->settingsTestButton, !none);
     bool openCode = label == "OpenCode" || label == "OpenCode (Plano Go)";
     bool sharedKey = openCode || label == "QuebraGalho" || label == "QuebraGalho (Anthropic)";
-    EnableWindow(e->settingsBaseURL, (subscription || openCode) ? FALSE : TRUE);
-    EnableWindow(e->settingsApiKey, subscription ? FALSE : TRUE);
+    EnableWindow(e->settingsBaseURL, (none || subscription || openCode) ? FALSE : TRUE);
+    EnableWindow(e->settingsApiKey, (none || subscription) ? FALSE : TRUE);
     if (e->settingsShareDecision) {
         EnableWindow(e->settingsShareDecision, sharedKey ? TRUE : FALSE);
         if (!sharedKey) e->controls[e->settingsShareDecision].on = false;
@@ -1188,6 +1235,15 @@ void closeSelectPopup(UiEngine* e) {
 
 void applyProviderSelection(UiEngine* e, int index) {
     if (index < 0 || index >= kProviderCount) return;
+    // Only keep custom values within the same selection. Do not silently pair a
+    // newly typed provider key with another provider's previously edited URL.
+    if (index != e->selectedProvider) {
+        setEditTextUtf8(e->settingsApiKey, "");
+        setEditTextUtf8(e->settingsBaseURL, "");
+        setEditTextUtf8(e->settingsModel, "");
+        e->settingsStatusText.clear();
+        e->settingsStatusOk = -1;
+    }
     e->selectedProvider = index;
     syncSelectTriggerText(e);
     applyProviderPreset(e, providerLabelUtf8(index));
@@ -1221,9 +1277,8 @@ void openSelectPopup(UiEngine* e) {
     int h = pad * 2 + itemH * kProviderCount;
     int x = anchor.left;
     int y = anchor.bottom + S(e->settingsHwnd, 4);
-    // Clamp inside the primary work area.
-    RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    // Keep the popup beside its parent, including on monitors left of the primary.
+    RECT work = monitorWorkArea(activeMonitor(e->settingsProvider));
     if (x + w > work.right) x = work.right - w;
     if (x < work.left) x = work.left;
     if (y + h > work.bottom) y = anchor.top - h - S(e->settingsHwnd, 4);
@@ -1415,11 +1470,11 @@ COLORREF stateDotColor(int state) {
 
 const wchar_t* stateLabel(int state) {
     switch (state) {
-    case 1: return L"Ouvindo";
-    case 2: return L"Pensando";
-    case 3: return L"Agindo";
+    case 1: return L"A ouvir";
+    case 2: return L"A pensar";
+    case 3: return L"A agir";
     case 4: return L"Confirma\u00e7\u00e3o";
-    case 5: return L"Falando";
+    case 5: return L"A falar";
     case 6: return L"Interrompido";
     case 7: return L"Erro";
     default: return L"Pronto";
@@ -1801,9 +1856,8 @@ void renderPill(UiEngine* e) {
         }
     }
 
-    // Position: top-center of the primary work area.
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    // A pending decision is pinned to the monitor on which it appeared.
+    RECT workArea = monitorWorkArea(e->pillState == 4 && e->confirmMonitor ? e->confirmMonitor : activeMonitor());
     int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
     int y = workArea.top + static_cast<int>(px(18));
     presentLayered(e->pillHwnd, surface, x, y);
@@ -1841,6 +1895,7 @@ void hidePill(UiEngine* e) {
     e->pillVisible.store(false);
     e->pillHolding = false;
     e->confirmRemaining = 0;
+    e->confirmMonitor = nullptr;
     e->pillHoverButton = 0;
     e->confirmHint.clear();
     e->confirmInvitation.clear();
@@ -1900,8 +1955,7 @@ void renderAnswer(UiEngine* e) {
     SizeF wrappedSize = measureText(measureG, text, answerFont, textW);
     int contentH = max(static_cast<int>(ceil(wrappedSize.Height)), static_cast<int>(px(20)));
 
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    RECT workArea = monitorWorkArea(activeMonitor());
     int maxCardH = (workArea.bottom - workArea.top) * 3 / 5;
     maxCardH = max(maxCardH, static_cast<int>(px(44)));
     int cardH = min(contentH + static_cast<int>(padY * 2), maxCardH);
@@ -2117,8 +2171,7 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
 void positionInvocationBar(HWND hwnd) {
     UiEngine* e = g_engine;
     InvocationLayout L = computeInvocationLayout(hwnd);
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    RECT workArea = monitorWorkArea(activeMonitor());
     int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
     int y = workArea.bottom - L.h - S(hwnd, 32);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, L.w, L.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2145,8 +2198,8 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
     positionInvocationBar(e->invocationHwnd);
     ShowWindow(e->invocationHwnd, SW_SHOWNOACTIVATE);
     e->invocationShown = true;
-    SetFocus(e->invocationEdit);
-    (void)focusVoice;
+    SetForegroundWindow(e->invocationHwnd);
+    SetFocus(focusVoice && e->invocationVoiceBtn ? e->invocationVoiceBtn : e->invocationEdit);
 }
 
 void hideInvocationBar(UiEngine* e) {
@@ -2170,7 +2223,9 @@ void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationL
 
     // Footer: status text.
     std::wstring status = e->invocationStatusText.empty()
-        ? L"Pronto \u2014 Ctrl+Alt+Space"
+        ? (e->registeredHotkeyVk == 0 ? L"Atalho indispon\u00edvel: usa o \u00edcone junto ao rel\u00f3gio"
+           : (e->registeredHotkeyVk == VK_SPACE && e->registeredHotkeyMods == (MOD_CONTROL | MOD_ALT)
+              ? L"Pronto: Ctrl+Alt+Espa\u00e7o" : L"Pronto: atalho personalizado"))
         : wideFromUtf8(e->invocationStatusText);
     StringFormat sf;
     sf.SetLineAlignment(StringAlignmentCenter);
@@ -2221,7 +2276,7 @@ void createInvocationBar(UiEngine* e) {
     InvocationLayout L = computeInvocationLayout(nullptr);
     e->invocationHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        L"VersaillesInvocationBar", L"Versailles",
+        L"VersaillesInvocationBar", L"Lumi\u00e8re",
         WS_POPUP,
         0, 0, L.w, L.h,
         nullptr, nullptr, wc.hInstance, nullptr
@@ -2247,7 +2302,7 @@ void createInvocationBar(UiEngine* e) {
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
 #ifdef EM_SETCUEBANNER
     SendMessageW(e->invocationEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(L"Descreva uma tarefa para o Versailles..."));
+                 reinterpret_cast<LPARAM>(L"O que queres fazer com o Lumi\u00e8re?"));
 #endif
     SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
@@ -2369,7 +2424,10 @@ std::string settingsFormJSON(UiEngine* e) {
         auto it = e->controls.find(hwnd);
         return it != e->controls.end() && it->second.on;
     };
+    LRESULT language = e->settingsSpeechLanguage ? SendMessageW(e->settingsSpeechLanguage, CB_GETCURSEL, 0, 0) : CB_ERR;
+    if (language < 0 || language >= kSpeechChoiceCount) language = 0;
     std::string json = "{";
+    json += "\"speechLanguage\":\"" + std::string(kSpeechChoices[language].wire) + "\",";
     json += "\"providerType\":\"" + jsonEscape(providerLabelUtf8(e->selectedProvider)) + "\",";
     json += "\"baseURL\":\"" + jsonEscape(editTextUtf8(e->settingsBaseURL)) + "\",";
     json += "\"model\":\"" + jsonEscape(editTextUtf8(e->settingsModel)) + "\",";
@@ -2399,13 +2457,15 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     if (e->settingsApiKey) {
 #ifdef EM_SETCUEBANNER
         SendMessageW(e->settingsApiKey, EM_SETCUEBANNER, TRUE,
-                     reinterpret_cast<LPARAM>(hasKey ? L"Chave salva (vazio mant\u00e9m)" : L"API Key"));
+                     reinterpret_cast<LPARAM>(hasKey ? L"Chave guardada (deixa em branco para a manter)" : L"Chave da API"));
 #endif
     }
-    int idx = providerIndexForLabel(jsonGetString(json, "providerType", "QuebraGalho"));
-    if (idx >= 0) {
-        e->selectedProvider = idx;
-        syncSelectTriggerText(e);
+    int idx = providerIndexForLabel(jsonGetString(json, "providerType", "none"));
+    e->selectedProvider = idx >= 0 ? idx : 0;
+    syncSelectTriggerText(e);
+    if (e->settingsSpeechLanguage) {
+        int language = speechChoiceIndex(jsonGetString(json, "speechLanguage", "portuguesePortugal"));
+        SendMessageW(e->settingsSpeechLanguage, CB_SETCURSEL, language, 0);
     }
     auto setSwitch = [&](HWND hwnd, bool on) {
         if (hwnd && e) {
@@ -2416,7 +2476,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setSwitch(e->settingsShareDecision, jsonGetBool(json, "shareForDecision", false));
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
-    setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", true));
+    setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", false));
     setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
     updateProviderFields(e);
     if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
@@ -2538,7 +2598,12 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     placeSwitch(L.rowSilent, L.swSilent, p2x, p2x + half);
     placeSwitch(L.rowLowersSound, L.swLowersSound, p2x + p2w - half, p2x + p2w);
     cy += rowH2 + px(6);
-    placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + p2w);
+    placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + half);
+    const int speechLeft = p2x + p2w - half;
+    const int listLeft = speechLeft + px(56);
+    L.speechLanguageLabel = {speechLeft, cy + px(6), listLeft, cy + rowH2};
+    // COMBOBOX height includes its open list; the closed field keeps its native height.
+    L.speechLanguageList = {listLeft, cy + px(2), p2x + p2w, cy + px(150)};
 
     y = L.frame2.bottom + frameGap;
 
@@ -2578,7 +2643,7 @@ void relayoutSettings(UiEngine* e) {
     HWND fontChildren[] = {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
-        e->settingsSttEnabled, e->settingsSilent,
+        e->settingsSpeechLabel, e->settingsSpeechLanguage, e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
@@ -2603,6 +2668,8 @@ void relayoutSettings(UiEngine* e) {
                             SWP_NOZORDER | SWP_NOACTIVATE);
     };
     move(e->settingsProvider, L.selProvider);
+    move(e->settingsSpeechLabel, L.speechLanguageLabel);
+    move(e->settingsSpeechLanguage, L.speechLanguageList);
     for (auto& box : e->inputBoxes) {
         if (box.parent == hwnd) {
             box.box = (box.edit == e->settingsBaseURL) ? L.boxBaseURL
@@ -2653,8 +2720,8 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     leftFmt.SetLineAlignment(StringAlignmentCenter);
 
     // ---- Header ----
-    const wchar_t* titleText = e->settingsOnboarding ? L"Bem-vindo ao Versailles" : L"Configura\u00e7\u00f5es";
-    const wchar_t* subText = L"Conecte um provedor de IA e ajuste o comportamento do agente.";
+    const wchar_t* titleText = e->settingsOnboarding ? L"Bem-vindo ao Lumi\u00e8re" : L"Defini\u00e7\u00f5es";
+    const wchar_t* subText = L"Escolhe um fornecedor de IA e as op\u00e7\u00f5es do assistente.";
     g.DrawString(titleText, -1, fTitle.get(), PointF(px(24), px(20)), &leftFmt, &fgBrush);
     g.DrawString(subText, -1, fBody.get(), PointF(px(24), px(50)), &leftFmt, &mutedBrush);
 
@@ -2693,7 +2760,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
         }
     };
 
-    drawFrame(L.frame1, L.panel1, L"Provedor de IA", L"Salvo no Credential Manager");
+    drawFrame(L.frame1, L.panel1, L"Fornecedor de IA", L"Chaves: Gestor de Credenciais do Windows");
     drawFrame(L.frame2, L.panel2, L"Voz e comportamento", nullptr);
 
     // ---- Frame 3: Sistema (compact panel) ----
@@ -2745,7 +2812,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                     if (vb != std::wstring::npos) val = val.substr(vb, ve - vb + 1);
                     for (auto& c : val) c = static_cast<wchar_t>(towlower(c));
                     std::wstring label;
-                    if (key == L"screenRecording") label = L"Tela";
+                    if (key == L"screenRecording") label = L"Ecr\u00e3";
                     else if (key == L"accessibility") label = L"Acessibilidade";
                     else if (key == L"microphone") label = L"Microfone";
                     else if (key == L"speechRecognition") label = L"Voz";
@@ -2804,10 +2871,10 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      RectF(static_cast<REAL>(rc.left), static_cast<REAL>(rc.top),
                            static_cast<REAL>(rc.right - rc.left), static_cast<REAL>(rc.bottom - rc.top)), &lf, &lb);
     };
-    drawFieldLabel(L.lblProvider, L"Provedor");
-    drawFieldLabel(L.lblBaseURL, L"Base URL");
+    drawFieldLabel(L.lblProvider, L"Fornecedor");
+    drawFieldLabel(L.lblBaseURL, L"Endere\u00e7o base");
     drawFieldLabel(L.lblModel, L"Modelo");
-    drawFieldLabel(L.lblApiKey, L"API Key");
+    drawFieldLabel(L.lblApiKey, L"Chave da API");
     g.DrawString(L"Usar a mesma chave tamb\u00e9m para decidir (QuebraGalho / OpenCode)", -1, fSmall.get(),
                  RectF(static_cast<REAL>(L.rowShareDecision.left), static_cast<REAL>(L.rowShareDecision.top),
                        static_cast<REAL>(L.swShareDecision.left - L.rowShareDecision.left - px(10)),
@@ -2823,12 +2890,12 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(19))), &leftFmt,
                      &mutedBrush);
     };
-    drawRowLabel(L.rowStt, L"Reconhecimento de voz", L"Habilita microfone na barra de invoca\u00e7\u00e3o");
-    drawRowLabel(L.rowPersonalWords, L"Palavras que voc\u00ea usa", L"Nomes separados por v\u00edrgula");
-    drawRowLabel(L.rowSilent, L"Modo silencioso", L"Desativa respostas faladas por voz");
-    drawRowLabel(L.rowLowersSound, L"Abaixar o som", L"Enquanto voc\u00ea fala");
-    drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico dos navegadores",
-                 L"Abre sites pelo nome; lido s\u00f3 neste computador");
+    drawRowLabel(L.rowStt, L"Reconhecimento de voz", L"Usa o microfone na barra de comandos");
+    drawRowLabel(L.rowPersonalWords, L"Vocabul\u00e1rio pessoal", L"Separa os nomes com v\u00edrgulas");
+    drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
+    drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
+    drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico do navegador",
+                 L"Procurar sites pelo nome");
 
     // Separators inside frame 2 panel.
     {
@@ -2887,6 +2954,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         if (id == ID_SET_TEST) {
+            if (e->selectedProvider <= 0 || e->selectedProvider >= kProviderCount) return 0;
             std::string json = settingsFormJSON(e);
             fireAction(e, 11, json.c_str());
             return 0;
@@ -2970,6 +3038,9 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_DESTROY) {
         if (e) {
             e->settingsHwnd = nullptr;
+            e->settingsSpeechLabel = nullptr;
+            e->settingsSpeechLanguage = nullptr;
+            e->settingsTestButton = nullptr;
             e->settingsProvider = nullptr;
             e->settingsBaseURL = nullptr;
             e->settingsModel = nullptr;
@@ -3015,7 +3086,7 @@ void createSettingsWindow(UiEngine* e) {
     // Initial size; relayoutSettings resizes to the exact client height.
     e->settingsHwnd = CreateWindowExW(
         WS_EX_APPWINDOW,
-        L"VersaillesSettings", L"Versailles - Configura\u00e7\u00f5es",
+        L"VersaillesSettings", L"Lumi\u00e8re | Defini\u00e7\u00f5es",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, S(nullptr, 640), S(nullptr, 780),
         nullptr, nullptr, wc.hInstance, nullptr
@@ -3049,7 +3120,7 @@ void createSettingsWindow(UiEngine* e) {
     e->settingsModel = createCossInput(hwnd, ID_SET_MODEL, L.boxModel, false,
                                        e->setFontEdit, inst, L"nome-do-modelo");
     e->settingsApiKey = createCossInput(hwnd, ID_SET_APIKEY, L.boxApiKey, true,
-                                        e->setFontEdit, inst, L"API Key");
+                                        e->setFontEdit, inst, L"Chave da API");
     e->settingsShareDecision = createCossButton(hwnd, L"Usar tamb\u00e9m para decidir", ID_SET_SHARE_DECISION,
                                                 L.swShareDecision.left, L.swShareDecision.top,
                                                 L.swShareDecision.right - L.swShareDecision.left,
@@ -3058,32 +3129,44 @@ void createSettingsWindow(UiEngine* e) {
     e->settingsSttModel = createCossInput(hwnd, ID_SET_STT_MODEL, L.boxSttModel, false,
                                           e->setFontEdit, inst, L"whisper-1");
     e->settingsPersonalWords = createCossInput(hwnd, ID_SET_PERSONAL_WORDS, L.boxPersonalWords, false,
-                                               e->setFontEdit, inst, L"GitHub, Versailles");
+                                               e->setFontEdit, inst, L"GitHub, Lumi\u00e8re");
 
     // Switches.
-    e->settingsSttEnabled = createCossButton(hwnd, L"", ID_SET_STT_ENABLED,
+    e->settingsSttEnabled = createCossButton(hwnd, L"Reconhecimento de voz", ID_SET_STT_ENABLED,
                                              L.swStt.left, L.swStt.top,
                                              L.swStt.right - L.swStt.left,
                                              L.swStt.bottom - L.swStt.top,
                                              kBtnSwitch, e->setFontEdit, inst);
-    e->settingsSilent = createCossButton(hwnd, L"", ID_SET_SILENT,
+    e->settingsSilent = createCossButton(hwnd, L"Modo silencioso", ID_SET_SILENT,
                                          L.swSilent.left, L.swSilent.top,
                                          L.swSilent.right - L.swSilent.left,
                                          L.swSilent.bottom - L.swSilent.top,
                                          kBtnSwitch, e->setFontEdit, inst);
-    e->settingsBrowserHistory = createCossButton(hwnd, L"Hist\u00f3rico dos navegadores", ID_SET_BROWSER_HISTORY,
+    e->settingsBrowserHistory = createCossButton(hwnd, L"Hist\u00f3rico do navegador", ID_SET_BROWSER_HISTORY,
                                                  L.swBrowserHistory.left, L.swBrowserHistory.top,
                                                  L.swBrowserHistory.right - L.swBrowserHistory.left,
                                                  L.swBrowserHistory.bottom - L.swBrowserHistory.top,
                                                  kBtnSwitch, e->setFontEdit, inst);
-    e->settingsLowersSound = createCossButton(hwnd, L"Abaixar o som", ID_SET_LOWERS_SOUND,
+    e->settingsLowersSound = createCossButton(hwnd, L"Baixar o volume", ID_SET_LOWERS_SOUND,
                                               L.swLowersSound.left, L.swLowersSound.top,
                                               L.swLowersSound.right - L.swLowersSound.left,
                                               L.swLowersSound.bottom - L.swLowersSound.top,
                                               kBtnSwitch, e->setFontEdit, inst);
 
+    // Native label/combo pair: keyboard navigation and a readable labelled value for assistive tools.
+    e->settingsSpeechLabel = CreateWindowExW(0, L"STATIC", L"&Idioma:",
+        WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
+    e->settingsSpeechLanguage = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(3016), inst, nullptr);
+    if (e->settingsSpeechLanguage) {
+        for (const auto& language : kSpeechChoices)
+            SendMessageW(e->settingsSpeechLanguage, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language.label));
+        SendMessageW(e->settingsSpeechLanguage, CB_SETCURSEL, 0, 0);
+    }
+
     // Footer buttons.
-    createCossButton(hwnd, L"Testar conex\u00e3o", ID_SET_TEST,
+    e->settingsTestButton = createCossButton(hwnd, L"Testar liga\u00e7\u00e3o", ID_SET_TEST,
                      L.btnTest.left, L.btnTest.top,
                      L.btnTest.right - L.btnTest.left, L.btnTest.bottom - L.btnTest.top,
                      kBtnOutline, e->setFontEdit, inst);
@@ -3091,7 +3174,7 @@ void createSettingsWindow(UiEngine* e) {
                      L.btnClose.left, L.btnClose.top,
                      L.btnClose.right - L.btnClose.left, L.btnClose.bottom - L.btnClose.top,
                      kBtnGhost, e->setFontEdit, inst);
-    createCossButton(hwnd, L"Salvar", ID_SET_SAVE,
+    createCossButton(hwnd, L"Guardar", ID_SET_SAVE,
                      L.btnSave.left, L.btnSave.top,
                      L.btnSave.right - L.btnSave.left, L.btnSave.bottom - L.btnSave.top,
                      kBtnPrimary, e->setFontEdit, inst);
@@ -3099,6 +3182,7 @@ void createSettingsWindow(UiEngine* e) {
     // Position children once more (relayout ran before children existed).
     relayoutSettings(e);
     syncSelectTriggerText(e);
+    updateProviderFields(e);
     e->settingsOnboarding = false;
 }
 
@@ -3126,7 +3210,7 @@ HICON createTrayIcon() {
                              DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
     HGDIOBJ oldFont = SelectObject(mem, font);
     RECT tr{0, 1, size, size};
-    DrawTextW(mem, L"V", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(mem, L"L", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(mem, oldFont);
     DeleteObject(font);
@@ -3171,6 +3255,7 @@ constexpr UINT ID_TRAY_CONFIG = 1003;
 constexpr UINT ID_TRAY_ONBOARDING = 1004;
 constexpr UINT ID_TRAY_PARAR = 1005;
 constexpr UINT ID_TRAY_SAIR = 1006;
+constexpr UINT ID_TRAY_RECUSAR = 1007;
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
@@ -3182,7 +3267,7 @@ void addTrayIcon(UiEngine* e) {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = e->trayIconHandle;
-    wcscpy_s(nid.szTip, L"Versailles");
+    wcscpy_s(nid.szTip, e->registeredHotkeyVk ? L"Lumi\u00e8re" : L"Lumi\u00e8re: atalho indispon\u00edvel. Abre aqui.");
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         e->trayAdded = true;
     }
@@ -3200,13 +3285,18 @@ void removeTrayIcon(UiEngine* e) {
 
 void showTrayMenu(UiEngine* e) {
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir Versailles");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, L"Falar agora");
+    const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
+    if (!pending.empty())
+        AppendMenuW(menu, MF_STRING, ID_TRAY_RECUSAR, L"&Recusar a a\u00e7\u00e3o pendente");
+    if (e->registeredHotkeyVk == 0)
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Atalho global indispon\u00edvel");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir o Lumi\u00e8re");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, L"Abrir os controlos de voz");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Configura\u00e7\u00f5es...");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Assistente inicial...");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Defini\u00e7\u00f5es\u2026");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Configura\u00e7\u00e3o inicial\u2026");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar agente");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar o assistente");
     AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, L"Sair");
 
     POINT pt{};
@@ -3216,6 +3306,13 @@ void showTrayMenu(UiEngine* e) {
     DestroyMenu(menu);
 
     switch (cmd) {
+    case ID_TRAY_RECUSAR:
+        // The native menu has its own message loop. Never resolve a newer request.
+        if (!pending.empty() && e->pillVisible.load() && e->pillState == 4 && e->confirmId == pending) {
+            hidePill(e);
+            fireAction(e, 3, pending.c_str());
+        }
+        break;
     case ID_TRAY_ABRIR: showInvocationBar(e, 0); break;
     case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
     case ID_TRAY_CONFIG: fireAction(e, 7, ""); break;
@@ -3535,11 +3632,11 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     }
 
     if (e->enableShell) {
+        if (RegisterHotKey(e->hostHwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE)) {
+            e->registeredHotkeyMods = MOD_CONTROL | MOD_ALT;
+            e->registeredHotkeyVk = VK_SPACE;
+        }
         addTrayIcon(e);
-        // Default hotkey Ctrl+Alt+Space.
-        RegisterHotKey(e->hostHwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_SPACE);
-        e->registeredHotkeyMods = MOD_CONTROL | MOD_ALT;
-        e->registeredHotkeyVk = VK_SPACE;
         createInvocationBar(e);
         createSettingsWindow(e);
     }
@@ -3548,6 +3645,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     MSG msg{};
     while (!e->stopRequested.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (e->settingsHwnd && (msg.hwnd == e->settingsHwnd || IsChild(e->settingsHwnd, msg.hwnd))
+            && IsDialogMessageW(e->settingsHwnd, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -3736,6 +3835,7 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
     postCommand(e, [e, id = std::string(request_id_utf8 ? request_id_utf8 : ""),
                     summary = std::string(summary_utf8 ? summary_utf8 : ""),
                     risk = std::string(risk_utf8 ? risk_utf8 : ""), timeout_seconds] {
+        e->confirmMonitor = activeMonitor();
         e->confirmId = id;
         e->confirmSummary = summary;
         e->confirmRisk = risk;
@@ -3813,10 +3913,9 @@ void versailles_win_ui_show_settings(void* handle, const char* initial_state_jso
         }
         e->settingsOnboarding = onboarding_mode != 0;
         populateSettingsForm(e, json);
-        // Center on the primary work area each time it is shown.
+        // Centre on the monitor of the foreground application.
         if (e->settingsHwnd) {
-            RECT work{};
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+            RECT work = monitorWorkArea(activeMonitor());
             RECT wr{};
             GetWindowRect(e->settingsHwnd, &wr);
             int w = wr.right - wr.left, h = wr.bottom - wr.top;
@@ -3848,23 +3947,39 @@ void versailles_win_ui_settings_set_test_result(void* handle, const char* messag
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e || !e->hostHwnd) return 0;
-    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    int result = 0;
-    postCommand(e, [e, modifiers, vk, done, &result] {
-        if (e->registeredHotkeyVk) {
-            UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
-            e->registeredHotkeyVk = 0;
-        }
-        if (vk != 0 && RegisterHotKey(e->hostHwnd, HOTKEY_ID, modifiers, vk)) {
+    auto apply = [e, modifiers, vk]() -> int {
+        const UINT oldMods = e->registeredHotkeyMods, oldVk = e->registeredHotkeyVk;
+        if (oldVk && oldVk == vk && oldMods == modifiers) return 1;
+        if (oldVk && !UnregisterHotKey(e->hostHwnd, HOTKEY_ID)) return 0;
+        e->registeredHotkeyVk = e->registeredHotkeyMods = 0;
+        if (vk && RegisterHotKey(e->hostHwnd, HOTKEY_ID, modifiers | MOD_NOREPEAT, vk)) {
             e->registeredHotkeyMods = modifiers;
             e->registeredHotkeyVk = vk;
-            result = 1;
+            return 1;
         }
-        SetEvent(done);
+        // Zero means explicit disable; otherwise restore the previous working shortcut if available.
+        if (vk && oldVk && RegisterHotKey(e->hostHwnd, HOTKEY_ID, oldMods | MOD_NOREPEAT, oldVk)) {
+            e->registeredHotkeyMods = oldMods;
+            e->registeredHotkeyVk = oldVk;
+        }
+        return 0;
+    };
+    if (GetCurrentThreadId() == e->threadId) return apply();
+    struct Completion {
+        HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        std::atomic<int> result{0};
+        std::atomic<bool> abandoned{false};
+        ~Completion() { if (done) CloseHandle(done); }
+    };
+    auto state = std::make_shared<Completion>();
+    if (!state->done) return 0;
+    postCommand(e, [state, apply] {
+        if (!state->abandoned.load()) state->result.store(apply());
+        SetEvent(state->done);
     });
-    WaitForSingleObject(done, 3000);
-    CloseHandle(done);
-    return result;
+    if (WaitForSingleObject(state->done, 3000) == WAIT_OBJECT_0) return state->result.load();
+    state->abandoned.store(true);
+    return 0;
 }
 
 } // extern "C"
