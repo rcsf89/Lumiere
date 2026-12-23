@@ -1,75 +1,74 @@
-; Inno Setup 6 script for Versailles (Windows x64, per-user install).
-; Built via scripts\package-windows.ps1.
-
+﻿; Lumière: unsigned, local QA package. No download, privileged installation or auto-update.
+; Source only. Direct invocation must supply the fresh run directory and exact file list.
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #error Please use the reviewed packaging script with an explicit version
 #endif
 #ifndef StageDir
-  #define StageDir "..\.build\dist\Versailles"
+  #error StageDir missing
 #endif
 #ifndef OutDir
-  #define OutDir "..\.build\dist"
+  #error OutDir missing
+#endif
+#ifndef PayloadInclude
+  #error Explicit payload list missing
 #endif
 #ifndef RepoRoot
-  #define RepoRoot ".."
+  #error RepoRoot missing
 #endif
 
-#define MyAppName "Versailles"
-#define MyAppPublisher "Versailles"
-#define MyAppURL "https://github.com/graseeel/Versailles"
-#define MyAppExeName "Versailles.exe"
+#define MyAppName "Lumière"
+#define MyAppExeName "Lumiere.exe"
 
 [Setup]
-AppId={{9F4C2D8E-4E7B-4B9E-A5C7-7D4F12B3E109}
+; Distinct per-user installation. Never upgrade/uninstall the upstream application.
+AppId={{74E26A99-7579-406C-9182-42CF8C9EC918}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion}
-AppPublisher={#MyAppPublisher}
-AppPublisherURL={#MyAppURL}
-AppSupportURL={#MyAppURL}
-AppUpdatesURL={#MyAppURL}/releases
+AppVerName={#MyAppName} {#MyAppVersion} (QA)
+AppPublisher=Lumière (projeto experimental)
+; Runtime still uses the upstream process mutex; keep these names in lock-step.
 AppMutex=Local\VersaillesWinAppSingleInstance
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={localappdata}\Programs\Lumiere
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
-OutputBaseFilename=Versailles-Setup-{#MyAppVersion}
+OutputBaseFilename=Lumiere-Setup-{#MyAppVersion}-x64-unsigned-dev
 SetupIconFile={#RepoRoot}\Resources\AppIcon\AppIcon.ico
 UninstallDisplayIcon={app}\AppIcon.ico
-UninstallDisplayName={#MyAppName}
+UninstallDisplayName={#MyAppName} (QA)
 LicenseFile={#RepoRoot}\LICENSE
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=no
 RestartApplications=no
 
 [Languages]
-Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "portuguese"; MessagesFile: "compiler:Languages\Portuguese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-brazilianportuguese.AutoStartTask=Iniciar o Versailles automaticamente com o Windows
-english.AutoStartTask=Start Versailles automatically with Windows
-brazilianportuguese.LaunchAfterInstall=Iniciar o Versailles
-english.LaunchAfterInstall=Launch Versailles
+portuguese.AutoStartTask=Iniciar o Lumière ao entrar no Windows
+english.AutoStartTask=Start Lumière when I sign in to Windows
+portuguese.LaunchAfterInstall=Abrir o Lumière
+english.LaunchAfterInstall=Open Lumière
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#include PayloadInclude
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\AppIcon.ico"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\AppIcon.ico"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Lumiere"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchAfterInstall}"; Flags: unchecked nowait postinstall skipifsilent
