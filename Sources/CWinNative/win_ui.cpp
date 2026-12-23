@@ -242,6 +242,10 @@ struct UiEngine {
     HWND settingsHwnd = nullptr;
     HWND settingsSpeechLabel = nullptr;
     HWND settingsSpeechLanguage = nullptr;
+    HWND settingsSapiVoiceLabel = nullptr, settingsSapiVoice = nullptr;
+    struct SapiChoice { std::string id; bool local = false; };
+    std::vector<SapiChoice> settingsSapiChoices;
+    bool settingsSapiChanged = false;
     HWND settingsTestButton = nullptr;
     HWND settingsPolicyLabel = nullptr, settingsPolicyCombo = nullptr;
     bool localOnly = true; // No remote option until explicitly selected.
@@ -305,7 +309,7 @@ struct UiEngine {
         RECT rowPersonalWords{}, boxPersonalWords{};
         RECT rowSilent{}, swSilent{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
-        RECT speechLanguageLabel{}, speechLanguageList{};
+        RECT speechLanguageLabel{}, speechLanguageList{}, sapiVoiceLabel{}, sapiVoiceList{};
         RECT rowLowersSound{}, swLowersSound{};
         RECT btnTest{}, btnClose{}, btnSave{};
     };
@@ -550,6 +554,127 @@ bool jsonGetBool(const std::string& json, const std::string& key, bool fallback)
     if (json.compare(pos, 4, "true") == 0) return true;
     if (json.compare(pos, 5, "false") == 0) return false;
     return fallback;
+}
+
+// SAPI metadata is the only settings array. A top-level field scan and a
+// bounded, strict string/object decoder avoid treating a voice name as a key.
+void skipJsonSpace(const std::string& json,size_t& pos) {
+    while (pos < json.size() && (json[pos]==' ' || json[pos]=='\t' || json[pos]=='\r' || json[pos]=='\n')) ++pos;
+}
+
+size_t topJsonMember(const std::string& json,const std::string& key) {
+    int depth = 0;
+    for (size_t i=0;i<json.size();) {
+        char c=json[i++];
+        if (c=='{' || c=='[') { ++depth; continue; }
+        if (c=='}' || c==']') { if (--depth<0) return std::string::npos; continue; }
+        if (c!='"') continue;
+        const size_t start=i;
+        bool closed=false;
+        while(i<json.size()) {
+            if(json[i]=='\\') { if(++i==json.size()) return std::string::npos; ++i; }
+            else if(json[i++]=='"') { closed=true; break; }
+        }
+        if(!closed) return std::string::npos;
+        const size_t end=i-1;
+        if(depth!=1 || end-start!=key.size() || json.compare(start,end-start,key)!=0) continue;
+        size_t pos=i; skipJsonSpace(json,pos);
+        if(pos<json.size() && json[pos]==':') { ++pos; skipJsonSpace(json,pos); return pos; }
+    }
+    return std::string::npos;
+}
+
+bool takeJsonChar(const std::string& json,size_t& pos,char expected) {
+    if(pos==std::string::npos) return false;
+    skipJsonSpace(json,pos);
+    if(pos>=json.size() || json[pos]!=expected) return false;
+    ++pos; return true;
+}
+
+bool readJsonHex4(const std::string& json,size_t& pos,unsigned& code) {
+    if(pos>json.size() || json.size()-pos<4) return false;
+    code=0;
+    for(int i=0;i<4;++i) {
+        char c=json[pos++]; code <<= 4;
+        if(c>='0' && c<='9') code+=c-'0';
+        else if(c>='a' && c<='f') code+=c-'a'+10;
+        else if(c>='A' && c<='F') code+=c-'A'+10;
+        else return false;
+    }
+    return true;
+}
+
+void appendJsonScalar(std::string& out,unsigned code) {
+    if(code<0x80) out+=static_cast<char>(code);
+    else if(code<0x800) { out+=static_cast<char>(0xc0|(code>>6)); out+=static_cast<char>(0x80|(code&63)); }
+    else if(code<0x10000) { out+=static_cast<char>(0xe0|(code>>12)); out+=static_cast<char>(0x80|((code>>6)&63)); out+=static_cast<char>(0x80|(code&63)); }
+    else { out+=static_cast<char>(0xf0|(code>>18)); out+=static_cast<char>(0x80|((code>>12)&63));
+           out+=static_cast<char>(0x80|((code>>6)&63)); out+=static_cast<char>(0x80|(code&63)); }
+}
+
+bool readVoiceJsonString(const std::string& json,size_t& pos,std::string& out,size_t limit) {
+    out.clear();
+    if(!takeJsonChar(json,pos,'"')) return false;
+    while(pos<json.size()) {
+        unsigned char c=static_cast<unsigned char>(json[pos++]);
+        if(c=='"') {
+            if(out.empty()) return true;
+            for(unsigned char b:out) if(b<0x20 || b==0x7f) return false;
+            return MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,out.data(),static_cast<int>(out.size()),nullptr,0)>0;
+        }
+        if(c<0x20) return false;
+        if(c!='\\') out+=static_cast<char>(c);
+        else {
+            if(pos>=json.size()) return false;
+            const char esc=json[pos++];
+            if(esc=='"' || esc=='\\' || esc=='/') out+=esc;
+            else if(esc=='u') {
+                unsigned code=0;
+                if(!readJsonHex4(json,pos,code)) return false;
+                if(code>=0xd800 && code<=0xdbff) {
+                    unsigned low=0;
+                    if(json.size()-pos<2 || json[pos]!='\\' || json[pos+1]!='u') return false;
+                    pos+=2;
+                    if(!readJsonHex4(json,pos,low) || low<0xdc00 || low>0xdfff) return false;
+                    code=0x10000+((code-0xd800)<<10)+(low-0xdc00);
+                } else if(code>=0xdc00 && code<=0xdfff) return false;
+                appendJsonScalar(out,code);
+            } else return false; // Names/IDs cannot contain escaped control characters.
+        }
+        if(out.size()>limit) return false;
+    }
+    return false;
+}
+
+struct SapiVoiceMetadata { std::string id,name; };
+bool parseSapiMetadata(const std::string& json,std::vector<SapiVoiceMetadata>& output) {
+    output.clear();
+    size_t pos=topJsonMember(json,"sapiPortugalVoices");
+    if(!takeJsonChar(json,pos,'[')) return false;
+    skipJsonSpace(json,pos);
+    if(pos<json.size() && json[pos]==']') return true;
+    std::vector<SapiVoiceMetadata> list;
+    while(list.size()<256) {
+        if(!takeJsonChar(json,pos,'{')) return false;
+        SapiVoiceMetadata item;
+        for(int i=0;i<2;++i) {
+            if(i && !takeJsonChar(json,pos,',')) return false;
+            std::string field;
+            if(!readVoiceJsonString(json,pos,field,16) || !takeJsonChar(json,pos,':')) return false;
+            if(field=="id" && item.id.empty()) {
+                if(!readVoiceJsonString(json,pos,item.id,2048) || item.id.empty()) return false;
+            } else if(field=="name" && item.name.empty()) {
+                if(!readVoiceJsonString(json,pos,item.name,512) || item.name.empty()) return false;
+            } else return false;
+        }
+        if(!takeJsonChar(json,pos,'}') || item.id.empty() || item.name.empty()) return false;
+        for(const auto& old:list) if(old.id==item.id) return false;
+        list.push_back(std::move(item));
+        skipJsonSpace(json,pos);
+        if(pos<json.size() && json[pos]==']') { output=std::move(list); return true; }
+        if(!takeJsonChar(json,pos,',')) return false;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -2647,6 +2772,7 @@ constexpr int ID_SET_STT_MODEL = 3006;
 constexpr int ID_SET_SILENT = 3007;
 constexpr int ID_SET_STATUS = 3008;
 constexpr int ID_SET_POLICY = 3017;
+constexpr int ID_SET_SAPI_VOICE = 3018;
 constexpr int ID_SET_TEST = 3009;
 constexpr int ID_SET_SAVE = 3010;
 constexpr int ID_SET_CLOSE = 3011;
@@ -2654,6 +2780,60 @@ constexpr int ID_SET_BROWSER_HISTORY = 3012;
 constexpr int ID_SET_LOWERS_SOUND = 3013;
 constexpr int ID_SET_SHARE_DECISION = 3014;
 constexpr int ID_SET_PERSONAL_WORDS = 3015;
+
+void populateSapiChoice(UiEngine* e,const std::string& json) {
+    HWND combo=e->settingsSapiVoice;
+    e->settingsSapiChanged=false;
+    e->settingsSapiChoices.clear();
+    if(!combo) return;
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    auto add=[&](const std::wstring& label,std::string id,bool local) {
+        const LRESULT index=SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+        if(index<0 || static_cast<size_t>(index)!=e->settingsSapiChoices.size()) return false;
+        e->settingsSapiChoices.push_back({std::move(id),local}); return true;
+    };
+    auto unavailable=[&]() {
+        SendMessageW(combo,CB_RESETCONTENT,0,0); e->settingsSapiChoices.clear();
+        add(L"Configura\u00e7\u00e3o indispon\u00edvel",{},false);
+        SendMessageW(combo,CB_SETCURSEL,0,0); EnableWindow(combo,FALSE);
+    };
+    if(json.size()>2*1024*1024) { unavailable(); return; }
+    std::string stored; size_t pos=topJsonMember(json,"sapiPortugalVoiceID");
+    if(!readVoiceJsonString(json,pos,stored,2048)) { unavailable(); return; }
+    const size_t remotePos=topJsonMember(json,"sapiPortugalRemoteSelected");
+    const bool remote=remotePos!=std::string::npos && json.compare(remotePos,4,"true")==0;
+    std::vector<SapiVoiceMetadata> voices;
+    const bool known=parseSapiMetadata(json,voices);
+    int selected=-1;
+    if(remote) {
+        if(!add(L"Voz remota j\u00e1 configurada",{},false)) { unavailable(); return; }
+        selected=0;
+    }
+    const std::wstring automatic = !known ? L"Autom\u00e1tica PT-PT (lista indispon\u00edvel)" :
+        voices.empty() ? L"Autom\u00e1tica PT-PT (sem voz listada)" : L"Autom\u00e1tica PT-PT";
+    const int automaticIndex=static_cast<int>(e->settingsSapiChoices.size());
+    if(!add(automatic,{},true)) { unavailable(); return; }
+    if(!remote && stored.empty()) selected=automaticIndex;
+    bool found=false;
+    for(const auto& voice:voices) if(voice.id==stored) { found=true; break; }
+    if(!remote && !stored.empty() && !found) {
+        selected=static_cast<int>(e->settingsSapiChoices.size());
+        if(!add(L"Voz anterior indispon\u00edvel",std::string(stored),false)) { unavailable(); return; }
+    }
+    for(const auto& voice:voices) {
+        const int index=static_cast<int>(e->settingsSapiChoices.size());
+        std::wstring name=wideFromUtf8(voice.name);
+        unsigned duplicateCount=0, ordinal=0;
+        for(const auto& other:voices) if(other.name==voice.name) {
+            ++duplicateCount; if(other.id==voice.id) ordinal=duplicateCount;
+        }
+        if(duplicateCount>1) name+=L" ("+std::to_wstring(ordinal)+L")";
+        if(!add(name,std::string(voice.id),true)) { unavailable(); return; }
+        if(!remote && stored==voice.id) selected=index;
+    }
+    if(selected<0 || SendMessageW(combo,CB_SETCURSEL,selected,0)==CB_ERR) { unavailable(); return; }
+    EnableWindow(combo,e->settingsSapiChoices.size()>1);
+}
 
 std::string settingsFormJSON(UiEngine* e) {
     auto checkedOf = [&](HWND hwnd) -> bool {
@@ -2666,6 +2846,12 @@ std::string settingsFormJSON(UiEngine* e) {
     std::string json = "{";
     json += "\"sessionProviderPolicy\":\"" + std::string(e->localOnly ? "localOnly" : "configured") + "\",";
     json += "\"speechLanguage\":\"" + std::string(kSpeechChoices[language].wire) + "\",";
+    // Merely opening/saving settings must not change a saved local or remote voice.
+    if (e->settingsSapiChanged && e->settingsSapiVoice) {
+        const auto choice=SendMessageW(e->settingsSapiVoice,CB_GETCURSEL,0,0);
+        if(choice>=0 && static_cast<size_t>(choice)<e->settingsSapiChoices.size() && e->settingsSapiChoices[choice].local)
+            json += "\"sapiPortugalVoiceID\":\"" + jsonEscape(e->settingsSapiChoices[choice].id) + "\",";
+    }
     json += "\"providerType\":\"" + jsonEscape(providerLabelUtf8(e->selectedProvider)) + "\",";
     json += "\"baseURL\":\"" + jsonEscape(editTextUtf8(e->settingsBaseURL)) + "\",";
     json += "\"model\":\"" + jsonEscape(editTextUtf8(e->settingsModel)) + "\",";
@@ -2709,6 +2895,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int language = speechChoiceIndex(jsonGetString(json, "speechLanguage", "portuguesePortugal"));
         SendMessageW(e->settingsSpeechLanguage, CB_SETCURSEL, language, 0);
     }
+    populateSapiChoice(e,json);
     auto setSwitch = [&](HWND hwnd, bool on) {
         if (hwnd && e) {
             e->controls[hwnd].on = on;
@@ -2811,6 +2998,9 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     L.frame2.bottom = y + headerH + panel2H + framePad * 2;
     L.panel2.left = padX + framePad; L.panel2.top = panelTop2; L.panel2.right = contentRight - framePad;
     L.panel2.bottom = panelTop2 + panel2H;
+    const int sapiLabelX=L.frame2.left+px(170), sapiListX=L.frame2.left+px(334);
+    L.sapiVoiceLabel={sapiLabelX,L.frame2.top+px(5),sapiListX,L.frame2.top+headerH};
+    L.sapiVoiceList={sapiListX,L.frame2.top+px(2),L.frame2.right-px(9),L.frame2.top+px(180)};
 
     int p2x = L.panel2.left + panelPadX;
     int p2w = L.panel2.right - L.panel2.left - panelPadX * 2;
@@ -2885,7 +3075,8 @@ void relayoutSettings(UiEngine* e) {
     HWND fontChildren[] = {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
-        e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage, e->settingsSttEnabled, e->settingsSilent,
+        e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage,
+        e->settingsSapiVoiceLabel,e->settingsSapiVoice,e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
@@ -2914,6 +3105,9 @@ void relayoutSettings(UiEngine* e) {
     move(e->settingsPolicyCombo, RECT{L.clientW - S(hwnd, 214), S(hwnd, 17), L.clientW - S(hwnd, 23), S(hwnd, 123)});
     move(e->settingsSpeechLabel, L.speechLanguageLabel);
     move(e->settingsSpeechLanguage, L.speechLanguageList);
+    move(e->settingsSapiVoiceLabel,L.sapiVoiceLabel);
+    move(e->settingsSapiVoice,L.sapiVoiceList);
+    if(e->settingsSapiVoice) SendMessageW(e->settingsSapiVoice,CB_SETDROPPEDWIDTH,S(hwnd,360),0);
     for (auto& box : e->inputBoxes) {
         if (box.parent == hwnd) {
             box.box = (box.edit == e->settingsBaseURL) ? L.boxBaseURL
@@ -3211,6 +3405,11 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->controls[e->settingsShareDecision].on = false;
             invalidateControl(e, e->settingsShareDecision);
         }
+        if (id == ID_SET_SAPI_VOICE && HIWORD(wParam) == CBN_SELCHANGE &&
+            reinterpret_cast<HWND>(lParam) == e->settingsSapiVoice) {
+            e->settingsSapiChanged=true;
+            return 0;
+        }
         if (id == ID_SET_POLICY && HIWORD(wParam) == CBN_SELCHANGE) {
             e->localOnly = SendMessageW(e->settingsPolicyCombo, CB_GETCURSEL, 0, 0) != 1;
             closeSelectPopup(e);
@@ -3315,6 +3514,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsPolicyLabel = e->settingsPolicyCombo = nullptr;
             e->settingsSpeechLabel = nullptr;
             e->settingsSpeechLanguage = nullptr;
+            e->settingsSapiVoiceLabel=e->settingsSapiVoice=nullptr;
+            e->settingsSapiChoices.clear(); e->settingsSapiChanged=false;
             e->settingsTestButton = nullptr;
             e->settingsProvider = nullptr;
             e->settingsBaseURL = nullptr;
@@ -3450,6 +3651,19 @@ void createSettingsWindow(UiEngine* e) {
         for (const auto& language : kSpeechChoices)
             SendMessageW(e->settingsSpeechLanguage, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language.label));
         SendMessageW(e->settingsSpeechLanguage, CB_SETCURSEL, 0, 0);
+    }
+
+    // SAPI is output only and this choice only applies to European Portuguese.
+    // The native label and combo remain separate from the recognition switch.
+    e->settingsSapiVoiceLabel=CreateWindowExW(0,L"STATIC",L"Resposta PT-PT (SAPI):",
+        WS_CHILD | WS_VISIBLE,0,0,0,0,hwnd,nullptr,inst,nullptr);
+    e->settingsSapiVoice=CreateWindowExW(0,L"COMBOBOX",L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        0,0,0,0,hwnd,reinterpret_cast<HMENU>(ID_SET_SAPI_VOICE),inst,nullptr);
+    if(e->settingsSapiVoice) {
+        SendMessageW(e->settingsSapiVoice,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Configura\u00e7\u00e3o indispon\u00edvel"));
+        SendMessageW(e->settingsSapiVoice,CB_SETCURSEL,0,0);
+        EnableWindow(e->settingsSapiVoice,FALSE);
     }
 
     // Footer buttons.

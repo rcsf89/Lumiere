@@ -63,3 +63,22 @@ Na bandeja, «Treino - demonstração sem efeitos» pede explicitamente a pré-v
 A opção fica indisponível durante um estado real ocupado ou uma confirmação enfileirada. A resposta tardia é descartada se o pedido de treino tiver sido invalidado ou ultrapassar o prazo local de dez segundos. A janela não é apresentada por cima de uma confirmação e fecha antes de uma nova ação real, ativação da barra de comandos, resposta ao vivo ou confirmação. Quando a operação está indisponível, o menu indica o motivo e pode surgir um pequeno aviso da bandeja; as notificações dependem das preferências do Windows. A estrela 07 é o ícone da janela, sem animações ou alteração do vidro da Ilha Dinâmica.
 
 Validação futura (não executada): abrir a demonstração com a rede desligada e sem fornecedor; leitura por Narrador, Tab, Esc e Fechar; pedidos repetidos e resposta tardia; tentativa de abrir durante preparação de voz, execução e confirmação na fila; abrir tarefa real sem reativar a demonstração; verificar que nunca existe callback de aprovação, entrada física/injetada, leitura do ecrã, microfone, ligação a modelo ou persistência de autorização a partir da janela.
+
+## Voz de resposta PT-PT local (SAPI)
+
+As definições mostram uma lista nativa de **vozes de resposta** SAPI para Português de Portugal, separada do reconhecimento de voz. O seletor fica no cabeçalho de «Voz e comportamento», sem aumentar a altura da janela. A lista vem dos metadados instalados que o runtime validou (LANGID 0816); não equivale a uma audição ou confirmação de qualidade, e não ativa ditado local nem pré-escuta. A opção automática seleciona uma voz PT-PT segundo o runtime, não uma voz brasileira.
+
+A abertura e gravação normal das definições não altera a preferência de voz. Se faltar uma voz anteriormente escolhida, o seletor mostra «Voz anterior indisponível»; se existir uma configuração remota anterior elegível, mostra «Voz remota já configurada». Estes marcadores conservam a escolha por omissão de campo na gravação. Só a alteração explícita para «Automática PT-PT» ou para um token local da lista inclui `sapiPortugalVoiceID` (vazio para automática). O identificador, não o nome visual, deve ser validado novamente pelo runtime; não é guardada a lista de nomes das vozes. A ausência de metadados é indicada como indisponibilidade, não como audição testada. Nomes iguais são distinguidos por numeração; nomes Unicode e IDs com escapes são tratados por um leitor delimitado, com limites de comprimento/quantidade e rejeição de metadados inconsistentes.
+
+### Casos de integração a confirmar sem efeitos reais
+
+| Estado entregue à GUI | Seleção inicial | JSON após guardar outra definição | Após escolher uma opção local |
+| --- | --- | --- | --- |
+| ID vazio, lista PT-PT `[a,b]`, sem remota | Automática PT-PT | Omitir `sapiPortugalVoiceID` | ID exato de `a`/`b` |
+| ID `b` guardado, lista `[a,b]` | Nome de `b` | Omitir campo | Automática emite `""`; `a` emite `a` |
+| ID `anterior`, lista `[a]` | Voz anterior indisponível | Omitir campo, preservar anterior | ID `a` ou `""`, explicitamente |
+| Remota previamente configurada, lista `[a]` | Voz remota já configurada | Omitir campo, não mudar a remota | ID `a` ou `""`, opção local explícita |
+| Lista vazia ou incompleta/duplicada/fora dos limites, ID anterior | Aviso/voz anterior indisponível | Omitir campo | Apenas automática, se o utilizador a escolher; runtime valida disponibilidade |
+| JSON sem campo do ID, controlo não criado ou seleção inválida | Configuração indisponível | Omitir campo | Sem seleção válida, nada é alterado |
+
+Validar ainda em Windows isolado: teclado e Narrador, nomes longos/iguais e caracteres Unicode, alteração de idioma, abrir/gravar sem tocar no seletor, remover voz instalada entre abertura e gravação, Cancelar e reabrir, 100/150/200% de DPI. Não foram efetuadas audições, enumerações de voz no computador do Rui, compilação ou testes executáveis nesta etapa.
