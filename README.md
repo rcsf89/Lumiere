@@ -7,6 +7,9 @@ Assistente pessoal para Windows, derivado do projeto aberto Versailles e da sua 
 - [Plano de construção](docs/lumiere/plano-construcao.md)
 - [Relatório de comparação e segurança](docs/lumiere/relatorio-comparacao.md)
 - [Distribuição Windows e QA](docs/lumiere-distribuicao-windows.md)
+- [Modelos locais](docs/lumiere-modelos-locais.md)
+- [Alterações](docs/lumiere/alteracoes.md)
+- [Testes que faltam fazer](docs/lumiere/testes-que-faltam-fazer.md)
 - Origens: [graseeel/Versailles](https://github.com/graseeel/Versailles) e [danjour/Versailles](https://github.com/danjour/Versailles/pull/406); licença e créditos preservados em LICENSE e NOTICE.
 
 ---
