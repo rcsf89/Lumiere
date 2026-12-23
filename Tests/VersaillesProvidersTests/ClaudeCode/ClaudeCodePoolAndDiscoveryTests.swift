@@ -120,8 +120,10 @@ struct ClaudeCodeProcessPoolTests {
         let launcher = FakeClaudeLauncher()
         let pool = ClaudeCodeProcessPool(launcher: launcher, keepsWarm: false)
         let (handle, _) = try await pool.checkout(launch())
+        #expect(await pool.lastLaunch == nil, "a non-warming pool need not retain the last system prompt")
         await pool.finished(handle, launch: launch())
         #expect(launcher.running.isEmpty)
+        #expect(await pool.lastLaunch == nil)
     }
 
     @Test("closeAll stops the waiting process")

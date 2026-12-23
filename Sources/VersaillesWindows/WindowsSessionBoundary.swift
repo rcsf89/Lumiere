@@ -10,6 +10,8 @@ final class WindowsSessionBoundary: @unchecked Sendable {
     private enum State { case building, active(vision: Bool), revoked }
     private let lock = NSLock()
     private var state: State = .building
+    /// Raw handles only (no reference cycle to the boundary-wrapped handle).
+    private var claudeProcesses: [ObjectIdentifier: any ClaudeCodeProcessHandle] = [:]
     let generation: UInt64
     let captureGate = WindowsCaptureGate()
 
@@ -25,10 +27,39 @@ final class WindowsSessionBoundary: @unchecked Sendable {
     }
 
     func revoke() {
-        lock.withLock {
+        let processes = lock.withLock { () -> [any ClaudeCodeProcessHandle] in
             state = .revoked
             captureGate.invalidate()
+            let retired = Array(claudeProcesses.values)
+            claudeProcesses.removeAll()
+            return retired
         }
+        // Request termination, without waiting for the external process to exit.
+        // Old handles cannot send again once the boundary is revoked.
+        for process in processes { process.terminate() }
+    }
+
+    /// The launch can race a settings change: never return a handle that
+    /// started but could not be registered on the still-active boundary.
+    func registerClaudeProcess(_ process: any ClaudeCodeProcessHandle) throws {
+        let registered = lock.withLock {
+            guard case .active = state else { return false }
+            claudeProcesses[ObjectIdentifier(process)] = process
+            return true
+        }
+        guard registered else { throw CancellationError() }
+    }
+
+    func forgetClaudeProcess(_ process: any ClaudeCodeProcessHandle) {
+        lock.withLock { _ = claudeProcesses.removeValue(forKey: ObjectIdentifier(process)) }
+    }
+
+    func claudePool(policy: SessionProviderPolicy,
+                    launcher: any ClaudeCodeLauncher = FoundationClaudeCodeLauncher()) -> ClaudeCodeProcessPool {
+        // Windows does not retain a warm remote process or its previous prompt
+        // across requests/settings. The shared upstream pool is not used.
+        ClaudeCodeProcessPool(launcher: WindowsSessionClaudeLauncher(boundary: self,
+            allowed: policy == .configured, base: launcher), keepsWarm: false)
     }
 
     var isActive: Bool {
@@ -169,4 +200,67 @@ struct WindowsSettingsCommandRunner: ClaudeCodeCommandRunner {
         guard boundary.isActive, !Task.isCancelled else { return nil }
         return result
     }
+}
+
+/// Claude Code is not an HTTP provider. Bound its separate process launch
+/// and pipe writes to the same one-way Windows session lifetime.
+struct WindowsSessionClaudeLauncher: ClaudeCodeLauncher {
+    let boundary: WindowsSessionBoundary
+    let allowed: Bool
+    let base: any ClaudeCodeLauncher
+
+    func launch(_ launch: ClaudeCodeLaunch) throws -> any ClaudeCodeProcessHandle {
+        guard allowed else { throw CancellationError() }
+        try boundary.checkActive()
+        let raw = try base.launch(launch)
+        do {
+            try boundary.registerClaudeProcess(raw)
+            try boundary.checkActive()
+            return WindowsSessionClaudeHandle(boundary: boundary, base: raw)
+        } catch {
+            raw.terminate()
+            boundary.forgetClaudeProcess(raw)
+            throw error
+        }
+    }
+}
+
+final class WindowsSessionClaudeHandle: ClaudeCodeProcessHandle, Sendable {
+    private let boundary: WindowsSessionBoundary
+    private let base: any ClaudeCodeProcessHandle
+
+    init(boundary: WindowsSessionBoundary, base: any ClaudeCodeProcessHandle) {
+        self.boundary = boundary
+        self.base = base
+    }
+
+    var processIdentifier: Int32 { base.processIdentifier }
+    var isRunning: Bool { boundary.isActive && base.isRunning }
+
+    var lines: AsyncStream<String> {
+        AsyncStream { continuation in
+            let task = Task { [boundary, base] in
+                guard boundary.isActive, !Task.isCancelled else { continuation.finish(); return }
+                for await line in base.lines {
+                    guard boundary.isActive, !Task.isCancelled else { break }
+                    continuation.yield(line)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func send(_ line: String) throws {
+        try boundary.checkActive()
+        try base.send(line)
+        try boundary.checkActive()
+    }
+
+    func terminate() {
+        base.terminate()
+        boundary.forgetClaudeProcess(base)
+    }
+
+    deinit { terminate() }
 }

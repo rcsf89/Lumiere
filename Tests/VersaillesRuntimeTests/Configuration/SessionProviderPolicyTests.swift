@@ -48,6 +48,9 @@ struct SessionProviderPolicyTests {
         #expect(policy.select(.ollama(model: "remote:cloud", enabled: true)) == nil)
         #expect(policy.select(.ollama(model: "remote-cloud", enabled: true)) == nil)
         #expect(policy.select(.openAI()) == nil)
+        let claude = ConfiguredProvider.claudeCodeSubscription()
+        #expect(policy.select(claude) == nil)
+        #expect(SessionProviderPolicy.configured.select(claude) == claude)
         #expect(SessionProviderPolicy.configured.select(.openAI()) == .openAI())
     }
 

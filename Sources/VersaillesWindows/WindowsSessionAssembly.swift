@@ -571,6 +571,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let factory = ProviderFactory(
             secretStore: WindowsSessionSecrets(boundary: boundary, store: secrets),
             transport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil)),
+            claudeCodePool: boundary.claudePool(policy: snapshot.sessionProviderPolicy),
             localTransport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport.forLoopbackModels())
         )
         var configuration = snapshot

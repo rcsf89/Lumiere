@@ -65,7 +65,8 @@ public actor ClaudeCodeProcessPool {
     /// A process for one request: the warm one when it matches and is alive, otherwise a new one.
     public func checkout(_ launch: ClaudeCodeLaunch) throws -> (handle: any ClaudeCodeProcessHandle, warm: Bool) {
         touch()
-        lastLaunch = launch
+        // A non-warming pool has no reason to retain a previous request's system prompt.
+        lastLaunch = keepsWarm ? launch : nil
         busy += 1
         if let spare, spare.launch == launch, spare.handle.isRunning {
             self.spare = nil
@@ -76,6 +77,8 @@ public actor ClaudeCodeProcessPool {
             return (try launcher.launch(launch), false)
         } catch {
             busy -= 1
+            // A revocable launcher may have denied this request intentionally, not failed to find Claude.
+            if error is CancellationError { throw error }
             // The program can be there and still not start for a moment: being replaced by its own update, or the
             // system out of processes. Saying "not installed" then would send the person to install it again.
             let present = FileManager.default.isExecutableFile(atPath: launch.executable.path)
