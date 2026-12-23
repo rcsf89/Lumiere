@@ -75,7 +75,7 @@ public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
 /// Ids, times and tags only — never the person's words nor the screen.
 enum WindowsTrace {
     static func log(_ line: String) {
-        FileHandle.standardError.write(Data("[versailles] \(line)\n".utf8))
+        StderrLogSink().log(.debug, category: "versailles", line)
     }
 }
 

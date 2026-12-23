@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 /// The severity of a portable log entry.
 public enum LogLevel: String, CaseIterable, Hashable, Codable, Sendable {
@@ -22,10 +25,22 @@ public struct StderrLogSink: LogSink, Hashable, Sendable {
     public func log(_ level: LogLevel, category: String, _ message: String) {
         let line = Self.formattedLine(level: level, category: category, message: message)
         if let data = line.data(using: .utf8) {
-            FileHandle.standardError.write(data)
+            Self.writeBestEffort(data) { bytes in
+                #if os(Windows)
+                // GUI-subsystem applications have no console handles by default.
+                // Do not access Foundation's standardError for an invalid Win32 handle.
+                guard let handle = GetStdHandle(DWORD(bitPattern: Int32(-12))),
+                      GetFileType(handle) != 0 else { return }
+                #endif
+                try FileHandle.standardError.write(contentsOf: bytes)
+            }
         }
     }
 
+    /// Missing or closed stderr must never terminate a GUI session.
+    static func writeBestEffort(_ data: Data, using writer: (Data) throws -> Void) {
+        try? writer(data)
+    }
     /// Formats one single-line entry, redacting common secrets and escaping embedded line breaks.
     static func formattedLine(level: LogLevel, category: String, message: String) -> String {
         "[\(level.rawValue)] [\(escapedLogField(category))] \(escapedLogField(message))\n"

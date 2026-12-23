@@ -17,3 +17,13 @@ import Testing
     #expect(!line.contains("stderrsecretvalue123"))
     #expect(line.contains("api_key=<redacted>"))
 }
+
+@Test func stderrLogSinkTreatsWriteFailureAsNonFatal() {
+    struct ClosedStream: Error {}
+    var attempted = false
+    StderrLogSink.writeBestEffort(Data("diagnostic".utf8)) { _ in
+        attempted = true
+        throw ClosedStream()
+    }
+    #expect(attempted)
+}
