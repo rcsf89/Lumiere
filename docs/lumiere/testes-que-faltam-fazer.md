@@ -40,7 +40,7 @@
 
 ## Etapa adicional de validação (23/12)
 
-- [ ] Verificar CLI clássico com e sem PID e mudança de janela, cobertura incompleta, campos protegidos e rejeição de monitor completo como agente. Ensaiar apenas a captura de diagnóstico explicitamente pedida e local separadamente.
+- [ ] Verificar CLI clássico com e sem PID e mudança de janela, cobertura incompleta, campos protegidos e rejeição de monitor completo como agente. Ensaiar apenas a captura de diagnóstico explicitamente pedida e local separadamente. Validar também que CLI loopback recusa proxies, redirecionamentos, chaves e mudança de modelo; verificar rede do servidor local à parte.
 - [ ] Testar gate nativo: confirmação pendente/enfileirada, timeout, ausência inesperada do host, recusa explícita e encerramento concorrente. Verificar que não há replaneamento nem despacho após recusa; garantir a libertação de rato já premido sem novas ações.
 - [ ] Vista nativa de confirmação: Tab/Shift+Tab, leitura por Narrador, teclado real, recusa, Esc e fim de prazo; tentativa de aprovação por UIA/BM_CLICK/SendInput normal; confirmar que a exclusão de captura funciona. Não interpretar origem de hardware como prova universal de consentimento.
 - [ ] Com modelo de voz ainda ausente, confirmar modo de texto e nenhuma abertura do microfone; só depois de aprovar/obter/verificar os artefactos, ensaiar Whisper com corpus PT-PT fictício, cancelamento e latência. Não existe modelo Whisper por omissão.
