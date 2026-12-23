@@ -1,4 +1,17 @@
-# Versailles
+# Lumière
+
+Assistente pessoal para Windows, derivado do projeto aberto Versailles e da sua adaptação Windows. Prioridades: português europeu, privacidade, controlo por voz e modelos locais. Projeto privado, em desenvolvimento.
+
+**Estado: apenas desenvolvimento e auditoria estática. Não compilar, executar, instalar ou ativar GitHub Actions sem revisão e autorização de Rui.**
+
+- [Plano de construção](docs/lumiere/plano-construcao.md)
+- [Relatório de comparação e segurança](docs/lumiere/relatorio-comparacao.md)
+- [Distribuição Windows e QA](docs/lumiere-distribuicao-windows.md)
+- Origens: [graseeel/Versailles](https://github.com/graseeel/Versailles) e [danjour/Versailles](https://github.com/danjour/Versailles/pull/406); licença e créditos preservados em LICENSE e NOTICE.
+
+---
+
+## Documentação original Versailles (referência, não instruções para executar o Lumière)
 
 Versailles is an open-source voice assistant that uses your Mac for you. You
 speak or type, it looks at the screen, clicks, types and scrolls, and you can
