@@ -3551,6 +3551,22 @@ void showTrayMenu(UiEngine* e) {
 // Window procedures
 // ---------------------------------------------------------------------------
 
+// Only approve from an identifiable pointer message classified by Windows as
+// hardware. IMO_HARDWARE can also include trusted UIAccess software; this is
+// defence in depth against our SendInput path, not proof of a human identity.
+// Unknown, system and ordinary injected messages cannot approve. Do not gate
+// refusal or Stop behind the source check.
+bool approvalPointerSourceAllowed() {
+    INPUT_MESSAGE_SOURCE source{};
+    if (!GetCurrentInputMessageSource(&source) || source.originId != IMO_HARDWARE) return false;
+    // Match the WindowsInputDriver default marker even if the source is
+    // misclassified (the driver uses UInt(truncatingIfNeeded: ...) on 32 bit).
+    constexpr ULONG_PTR agentInputMarker = static_cast<ULONG_PTR>(0x5645525341494C4CULL);
+    if (static_cast<ULONG_PTR>(GetMessageExtraInfo()) == agentInputMarker) return false;
+    return source.deviceType == IMDT_MOUSE || source.deviceType == IMDT_TOUCH ||
+           source.deviceType == IMDT_PEN || source.deviceType == IMDT_TOUCHPAD;
+}
+
 LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     switch (msg) {
@@ -3604,6 +3620,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         // Remove the current controls before routing a decision; queued double
         // clicks cannot repeat that decision. The absolute deadline is rechecked.
+        if (action == 2 && !approvalPointerSourceAllowed()) return 0;
         if (action == 2 || action == 3) finishPillDecision(e, action);
         else if (action == 1) fireAction(e, 1, "");
         else if (e->pillHolding) hidePill(e);
