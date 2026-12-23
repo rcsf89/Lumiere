@@ -794,7 +794,7 @@ enum SecureFileStorage {
 /// plus defense-in-depth secret heuristics. Error messages cite only field paths and violated rules,
 /// never raw values or unknown keys.
 public enum ConfigurationValidator: Sendable {
-    static let rootAllowedKeys: Set<String> = ["version", "providers"]
+    static let rootAllowedKeys: Set<String> = ["version", "providers", "sessionProviderPolicy"]
     static let providerAllowedKeys: Set<String> = [
         "id", "type", "displayName", "capabilities", "priority", "enabled",
         "baseURL", "model", "secretRef", "limits", "options",

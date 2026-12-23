@@ -174,7 +174,8 @@ enum HTTPRedirectPolicy {
     }
 
     /// Nil when the redirect may be followed; otherwise a clear refusal reason.
-    static func refusalReason(from original: URL, to target: URL) -> String? {
+    static func refusalReason(from original: URL, to target: URL, refuseAll: Bool = false) -> String? {
+        if refuseAll { return "The local model transport does not follow redirects" }
         if sameOrigin(original, target) { return nil }
         if isDowngrade(from: original, to: target) {
             return "The server tried to redirect from https to http; refused"
@@ -225,8 +226,9 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let streamDelegate: HTTPStreamDelegate
     let keepAlive: ConnectionKeepAlive?
 
-    public init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard) {
-        let delegate = HTTPStreamDelegate()
+    public init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard,
+                refuseAllRedirects: Bool = false) {
+        let delegate = HTTPStreamDelegate(refuseAllRedirects: refuseAllRedirects)
         self.streamDelegate = delegate
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         self.session = session
@@ -235,6 +237,18 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                 await Self.head(session: session, host: endpoint.host, port: endpoint.port)
             })
         }
+    }
+
+    /// Dedicated transport for an explicitly local model session. The usual
+    /// delegate refuses every redirect on buffered and streamed local requests.
+    public static func forLoopbackModels() -> URLSessionTransport {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        return URLSessionTransport(configuration: config, keepAlive: nil, refuseAllRedirects: true)
     }
 
     deinit {
@@ -261,7 +275,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         if HTTPRedirectPolicy.redirectStatusCodes.contains(httpResponse.statusCode),
            let location = Self.headerValue("Location", in: httpResponse),
            let target = URL(string: location, relativeTo: request.url)?.absoluteURL,
-           let reason = HTTPRedirectPolicy.refusalReason(from: request.url, to: target) {
+           let reason = HTTPRedirectPolicy.refusalReason(from: request.url, to: target, refuseAll: streamDelegate.refuseAllRedirects) {
             throw VersaillesError.network(reason)
         }
         return HTTPResponse(
@@ -299,8 +313,8 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private func freshStream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
         freshSessionsLock.withLock { freshSessions += 1 }
         let configuration: URLSessionConfiguration = session.configuration.copy() as? URLSessionConfiguration
-            ?? .default
-        let delegate = HTTPStreamDelegate()
+            ?? session.configuration
+        let delegate = HTTPStreamDelegate(refuseAllRedirects: streamDelegate.refuseAllRedirects)
         let freshSession = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         let urlRequest = makeURLRequest(request)
         return AsyncThrowingStream<Data, Error> { continuation in
@@ -378,6 +392,12 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
         var errorBody = Data()
     }
 
+    let refuseAllRedirects: Bool
+    init(refuseAllRedirects: Bool = false) {
+        self.refuseAllRedirects = refuseAllRedirects
+        super.init()
+    }
+
     private let lock = NSLock()
     private var lanes: [Int: Lane] = [:]
     private var refusedRedirects: [Int: String] = [:]
@@ -414,7 +434,7 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
         }
         // Compare against both the first request and the current hop, so a
         // chain cannot drift origin one same-looking hop at a time.
-        let reason = HTTPRedirectPolicy.refusalReason(from: original, to: target)
+        let reason = HTTPRedirectPolicy.refusalReason(from: original, to: target, refuseAll: refuseAllRedirects)
             ?? task.currentRequest?.url.flatMap { HTTPRedirectPolicy.refusalReason(from: $0, to: target) }
         if let reason {
             lock.lock()

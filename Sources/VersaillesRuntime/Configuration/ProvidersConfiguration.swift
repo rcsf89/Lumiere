@@ -211,8 +211,11 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
 
     public var version: Int
     public var providers: [ConfiguredProvider]
+    public var sessionProviderPolicy: SessionProviderPolicy
 
-    public init(version: Int = Self.currentVersion, providers: [ConfiguredProvider] = []) {
+    public init(version: Int = Self.currentVersion, providers: [ConfiguredProvider] = [],
+                sessionProviderPolicy: SessionProviderPolicy = .configured) {
+        self.sessionProviderPolicy = sessionProviderPolicy
         self.version = version
         self.providers = providers
     }
@@ -220,6 +223,7 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case version
         case providers
+        case sessionProviderPolicy
     }
 
     public init(from decoder: any Decoder) throws {
@@ -231,8 +235,20 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
                 "Unsupported providers configuration version \(decodedVersion); expected version \(Self.currentVersion)"
             )
         }
+        // Missing means an existing configuration; an unknown or null policy
+        // is an error, never an implicit opt-in to a cloud fallback.
+        self.sessionProviderPolicy = container.contains(.sessionProviderPolicy)
+            ? try container.decode(SessionProviderPolicy.self, forKey: .sessionProviderPolicy) : .configured
         self.version = decodedVersion
         self.providers = try container.decode([ConfiguredProvider].self, forKey: .providers)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(providers, forKey: .providers)
+        // Do not change the file format of existing mixed-mode installations.
+        if sessionProviderPolicy != .configured { try container.encode(sessionProviderPolicy, forKey: .sessionProviderPolicy) }
     }
 }
 
@@ -338,13 +354,15 @@ public extension ConfiguredProvider {
         model: String = "qwen2.5:7b",
         baseURL: URL = OpenAICompatibleGenerator.Configuration.defaultOllamaBaseURL,
         priority: Int = 40,
-        enabled: Bool = false
+        enabled: Bool = false,
+        supportsVision: Bool = false
     ) -> ConfiguredProvider {
         ConfiguredProvider(
             id: ProviderID(rawValue: "ollama"),
             type: .openAICompatible,
             displayName: "Ollama",
-            capabilities: [.textInput, .textGeneration, .streamingOutput],
+            capabilities: supportsVision ? [.textInput, .imageInput, .textGeneration, .streamingOutput]
+                : [.textInput, .textGeneration, .streamingOutput],
             priority: priority,
             enabled: enabled,
             baseURL: baseURL,
@@ -360,13 +378,15 @@ public extension ConfiguredProvider {
         model: String = "local-model",
         baseURL: URL = OpenAICompatibleGenerator.Configuration.defaultLMStudioBaseURL,
         priority: Int = 30,
-        enabled: Bool = false
+        enabled: Bool = false,
+        supportsVision: Bool = false
     ) -> ConfiguredProvider {
         ConfiguredProvider(
             id: ProviderID(rawValue: "lmstudio"),
             type: .openAICompatible,
             displayName: "LM Studio",
-            capabilities: [.textInput, .textGeneration, .streamingOutput],
+            capabilities: supportsVision ? [.textInput, .imageInput, .textGeneration, .streamingOutput]
+                : [.textInput, .textGeneration, .streamingOutput],
             priority: priority,
             enabled: enabled,
             baseURL: baseURL,

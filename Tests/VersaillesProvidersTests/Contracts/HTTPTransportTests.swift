@@ -495,3 +495,12 @@ private func httpTransportWaitUntil(
     }
     return await condition()
 }
+
+@Test func localModeRefusesEvenSameOriginRedirects() throws {
+    let source = try #require(URL(string: "http://127.0.0.1:11434/v1"))
+    let sameOrigin = source.appendingPathComponent("next")
+    let remote = try #require(URL(string: "https://example.com/v1"))
+    #expect(HTTPRedirectPolicy.refusalReason(from: source, to: sameOrigin, refuseAll: true) != nil)
+    #expect(HTTPRedirectPolicy.refusalReason(from: source, to: remote, refuseAll: true) != nil)
+    #expect(HTTPRedirectPolicy.refusalReason(from: source, to: sameOrigin) == nil)
+}

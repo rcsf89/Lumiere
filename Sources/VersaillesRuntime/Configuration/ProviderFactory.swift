@@ -72,14 +72,18 @@ public struct ProviderBuildResult: Sendable {
     public var registry: ProviderRegistry
     public var registeredIDs: [ProviderID]
     public var skippedDisabledIDs: [ProviderID]
+    /// Enabled entries deliberately excluded from this session before key resolution.
+    public var skippedByPolicyIDs: [ProviderID]
     public var issues: [ProviderBuildIssue]
 
     public init(
         registry: ProviderRegistry,
         registeredIDs: [ProviderID],
         skippedDisabledIDs: [ProviderID],
-        issues: [ProviderBuildIssue]
+        issues: [ProviderBuildIssue],
+        skippedByPolicyIDs: [ProviderID] = []
     ) {
+        self.skippedByPolicyIDs = skippedByPolicyIDs
         self.registry = registry
         self.registeredIDs = registeredIDs
         self.skippedDisabledIDs = skippedDisabledIDs
@@ -94,6 +98,7 @@ public struct ProviderFactory: Sendable {
     private let transport: any HTTPTransport
     private let chatGPTGate: ChatGPTSessionGate
     private let platformFactories: PlatformProviderFactories
+    private let localTransport: (any HTTPTransport)?
     private let claudeCodeConsent: ClaudeCodeRiskConsent
     private let claudeCodePool: ClaudeCodeProcessPool
 
@@ -103,8 +108,10 @@ public struct ProviderFactory: Sendable {
         platformFactories: PlatformProviderFactories = PlatformProviderFactories(),
         chatGPTGate: ChatGPTSessionGate = .shared,
         claudeCodeConsent: ClaudeCodeRiskConsent = ClaudeCodeRiskConsent(),
-        claudeCodePool: ClaudeCodeProcessPool = .shared
+        claudeCodePool: ClaudeCodeProcessPool = .shared,
+        localTransport: (any HTTPTransport)? = nil
     ) {
+        self.localTransport = localTransport
         self.secretStore = secretStore
         self.transport = transport
         self.chatGPTGate = chatGPTGate
@@ -120,6 +127,7 @@ public struct ProviderFactory: Sendable {
         let registry = ProviderRegistry()
         var registeredIDs: [ProviderID] = []
         var skippedDisabledIDs: [ProviderID] = []
+        var skippedByPolicyIDs: [ProviderID] = []
         var issues: [ProviderBuildIssue] = []
 
         // Reject unsupported schema version before registering anything.
@@ -140,16 +148,22 @@ public struct ProviderFactory: Sendable {
         }
 
         var seenKeys: Set<String> = []
-        for (index, entry) in configuration.providers.enumerated() {
+        for (index, configuredEntry) in configuration.providers.enumerated() {
             let path = "providers[\(index)]"
-            let reportID = safeProviderID(entry.id, index: index)
-            let reportRef = safeSecretRef(entry.secretRef)
+            let reportID = safeProviderID(configuredEntry.id, index: index)
+            let reportRef = safeSecretRef(configuredEntry.secretRef)
 
-            guard entry.enabled else {
+            guard configuredEntry.enabled else {
                 skippedDisabledIDs.append(reportID)
                 continue
             }
 
+            // Before resolving secrets, creating clients, or giving them to
+            // GeneratorFallback (which also warms every registered candidate).
+            guard let entry = configuration.sessionProviderPolicy.select(configuredEntry) else {
+                skippedByPolicyIDs.append(reportID)
+                continue
+            }
             if let validationError = ConfigurationValidator.validate(entry, path: path) {
                 issues.append(ProviderBuildIssue(
                     providerID: reportID,
@@ -206,7 +220,8 @@ public struct ProviderFactory: Sendable {
                 if let url = entry.baseURL, let normalizedURL = ConfigurationValidator.normalizeBaseURL(url) {
                     normalizedEntry.baseURL = normalizedURL
                 }
-                let provider = try await instantiate(entry: normalizedEntry, secret: resolvedSecret, path: path, reportID: reportID, reportRef: reportRef)
+                let provider = try await instantiate(entry: normalizedEntry, secret: resolvedSecret, path: path, reportID: reportID,
+                    reportRef: reportRef, sessionPolicy: configuration.sessionProviderPolicy)
                 await registry.register(provider, priority: normalizedEntry.priority, enabled: true)
                 registeredIDs.append(normalizedEntry.id)
             } catch let issue as ProviderBuildIssue {
@@ -226,7 +241,7 @@ public struct ProviderFactory: Sendable {
             registry: registry,
             registeredIDs: registeredIDs,
             skippedDisabledIDs: skippedDisabledIDs,
-            issues: issues
+            issues: issues, skippedByPolicyIDs: skippedByPolicyIDs
         )
     }
 
@@ -265,7 +280,8 @@ public struct ProviderFactory: Sendable {
         secret: Secret?,
         path: String,
         reportID: ProviderID,
-        reportRef: SecretRef?
+        reportRef: SecretRef?,
+        sessionPolicy: SessionProviderPolicy
     ) async throws -> any Provider {
         let displayName = entry.displayName ?? entry.type.defaultDisplayName
         let timeout = entry.limits?.timeoutDuration
@@ -329,8 +345,15 @@ public struct ProviderFactory: Sendable {
                 includeStreamUsage: includeUsage,
                 timeout: timeout,
                 capabilities: entry.capabilities,
-                reasoningEffort: entry.defaultReasoningEffort
+                reasoningEffort: entry.defaultReasoningEffort,
+                lockModel: sessionPolicy == .localOnly
             )
+            if sessionPolicy == .localOnly {
+                // localTransport is a test seam; real sessions do not share
+                // proxy, cookie, credential, cache or keep-alive state.
+                let direct = localTransport ?? URLSessionTransport.forLoopbackModels()
+                return OpenAICompatibleGenerator(configuration: config, transport: LoopbackModelTransport(base: direct, origin: baseURL))
+            }
             return OpenAICompatibleGenerator(configuration: config, transport: transport)
 
         case .gemini:

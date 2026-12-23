@@ -545,3 +545,28 @@ struct OpenAICompatibleGeneratorTests {
         #expect(caught == .providerUnavailable("slow down"))
     }
 }
+
+@Test func lockedLocalModelCannotBeReplacedPerRequest() throws {
+    let url = try #require(URL(string: "http://127.0.0.1:11434/v1"))
+    let config = OpenAICompatibleGenerator.Configuration(baseURL: url, model: "loaded-model", lockModel: true)
+    var request = GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("Teste")])])
+    _ = try OpenAICompatibleGenerator.makeHTTPRequest(for: RichGenerationRequest(base: request), configuration: config)
+    request.modelOverride = "different-model"
+    #expect(throws: VersaillesError.self) {
+        try OpenAICompatibleGenerator.makeHTTPRequest(for: RichGenerationRequest(base: request), configuration: config)
+    }
+}
+
+@Test func lockedLocalModelRequiresExplicitImageCapability() throws {
+    let url = try #require(URL(string: "http://127.0.0.1:1234/v1"))
+    var config = OpenAICompatibleGenerator.Configuration(baseURL: url, model: "loaded-model",
+        capabilities: [.textInput, .textGeneration, .streamingOutput], lockModel: true)
+    let request = RichGenerationRequest(base: GenerationRequest(messages: [
+        ChatMessage(role: .user, content: [.image(ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 1, pixelHeight: 1))])
+    ]))
+    #expect(throws: VersaillesError.self) {
+        try OpenAICompatibleGenerator.makeHTTPRequest(for: request, configuration: config)
+    }
+    config.capabilities.insert(.imageInput)
+    _ = try OpenAICompatibleGenerator.makeHTTPRequest(for: request, configuration: config)
+}

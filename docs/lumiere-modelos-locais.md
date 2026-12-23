@@ -1,0 +1,35 @@
+# Lumière: modelos locais no Windows (Fase A)
+
+O código já incluía conectores compatíveis com Ollama e LM Studio. Uma preferência por um modelo local, por si só, não excluía os geradores remotos listados na mesma sessão. A nova política de fornecedores separa as duas utilizações.
+
+## Configuração da sessão
+
+Exemplo de `providers.json` para Ollama. Substitui `modelo-instalado` pelo identificador exacto de um modelo já disponível **no teu computador**. Esta configuração do Lumière não instala nem inicia o servidor ou os modelos.
+
+```json
+{
+  "version": 1,
+  "sessionProviderPolicy": "localOnly",
+  "providers": [{
+    "id": "ollama",
+    "type": "openAICompatible",
+    "model": "modelo-instalado",
+    "baseURL": "http://127.0.0.1:11434/v1",
+    "priority": 50,
+    "enabled": true,
+    "capabilities": ["textInput", "textGeneration", "streamingOutput"],
+    "options": {"localServer": "ollama"}
+  }]
+}
+```
+
+Para LM Studio, muda `id` e `options.localServer` para `lmstudio`, usa o modelo local carregado nesse programa e aponta para `http://127.0.0.1:1234/v1` (ou para a porta local que escolheste). O exemplo é configurável por ficheiro; não pressupõe a existência de um interruptor na interface.
+
+- **Sem alternativa na nuvem:** mesmo que estejam guardados, os fornecedores remotos não entram na sessão, não são preparados e não recebem pedidos se um modelo local falhar. Sem um dos dois fornecedores locais válidos, não há gerador. Uma política desconhecida ou nula é inválida; um ficheiro antigo, sem campo de política, mantém o comportamento anterior.
+- **Destino:** só são aceites as predefinições assinaladas como Ollama ou LM Studio, sem chave, num endereço de loopback. `localhost` é substituído pelo endereço numérico, e os pedidos ficam limitados ao esquema, endereço e porta escolhidos. A sessão de rede dedicada recusa redireccionamentos; não reutiliza credenciais, cookies, cache ou preparação de ligações. O identificador do modelo não pode ser substituído em cada pedido; os sufixos explícitos `:cloud` e `-cloud` também são recusados.
+- **Visão:** a predefinição é texto. Acrescenta `imageInput` às capacidades apenas se o modelo que carregaste aceitar imagens. Isto declara uma capacidade, não a testa; a autorização para captar o ecrã é separada. A voz local tem requisitos próprios, independentes do modelo de texto/visão.
+- **Limite:** esta política aplica-se à seleção e ao transporte dos fornecedores da sessão, não a toda a aplicação nem ao processo que escuta na porta. Não atesta os pesos nem impede um servidor local, túnel ou proxy de reenviar dados; para privacidade de ponta a ponta, usa modelos já descarregados e restringe as saídas de rede de ambos os processos. Não uses serviços com nomes locais que redireccionem para processamento remoto. Os testes manuais de ligação nas Definições e outros pontos de entrada não estão cobertos por esta política.
+
+## Critérios para a fase de execução (não executados)
+
+Em Windows de teste isolado: internet bloqueada para a aplicação e o motor, modelo já descarregado, confirmar resposta de texto; desligar os motores e verificar falha sem pedidos remotos; testar com um modelo visual e uma imagem de ensaio sem dados pessoais; confirmar que o modelo só de texto não recebe a imagem; verificar comportamento com proxy de sistema e captação de tráfego. Nenhum destes ensaios foi executado na fase estática.

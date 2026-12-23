@@ -30,6 +30,8 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         /// endpoint that refuses the field answers 400 before any text; the request is then sent once
         /// more without it, so a provider default can never break a model that does not take it.
         public var reasoningEffort: String?
+        /// In a local-only session a caller cannot substitute another model at the same endpoint.
+        public var lockModel: Bool
 
         public init(
             id: ProviderID = ProviderID(rawValue: "openai-compatible"),
@@ -41,7 +43,8 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
             includeStreamUsage: Bool = true,
             timeout: Duration? = nil,
             capabilities: Set<Capability> = [.textInput, .imageInput, .textGeneration, .streamingOutput],
-            reasoningEffort: String? = nil
+            reasoningEffort: String? = nil,
+            lockModel: Bool = false
         ) {
             self.id = id
             self.displayName = displayName
@@ -52,6 +55,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
             self.includeStreamUsage = includeStreamUsage
             self.timeout = timeout
             self.capabilities = capabilities
+            self.lockModel = lockModel
             self.reasoningEffort = reasoningEffort
         }
 
@@ -241,6 +245,20 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
     ) throws -> HTTPRequest {
         let base = request.base
         let model = base.modelOverride ?? configuration.model
+        guard !configuration.lockModel || model == configuration.model else {
+            throw VersaillesError.invalidInput("This session is limited to its configured local model")
+        }
+        if configuration.lockModel && !configuration.capabilities.contains(.imageInput) {
+            let hasImages = base.messages.contains { message in
+                message.content.contains { part in
+                    if case .image = part { return true }
+                    return false
+                }
+            }
+            guard !hasImages else {
+                throw VersaillesError.missingCapability("Images were not enabled for this local model")
+            }
+        }
         guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw VersaillesError.invalidInput("OpenAI-compatible generator model cannot be empty")
         }
