@@ -75,8 +75,8 @@ func printUsage() {
                                     or env VERSAILLES_WIN_BASE_URL)
       --api-key-env NAME            env var holding the API key (default OPENAI_API_KEY)
       --steps N                     max steps (default 10)
-      --display N                   display number from `probe` (default: primary)
-      --app-pid N                   scope observation to that process (skip frontmost)
+      --display N                   current display ID from `probe`; selects image only (default: primary)
+      --app-pid N                   scope image and observations to one unambiguous window of that process
       --start-delay SECONDS         wait before step 1 (front the target window meanwhile)
       --max-dimension N             longest screenshot side in pixels (default 1568)
       --format jpeg|png             screenshot format (default jpeg with a model, png otherwise)
@@ -104,8 +104,14 @@ func flagValue(_ name: String, in arguments: [String]) -> String? {
     return nil
 }
 
-func makeCaptureConfiguration(_ arguments: [String]) -> CaptureConfiguration {
-    let display = flagValue("--display", in: arguments).flatMap { Int($0) }.flatMap { $0 > 0 ? DisplayID(rawValue: UInt32($0)) : nil }
+func scopedAppArgument(_ args: [String]) throws -> AppRef? {
+    guard let value = try WindowsCaptureScope.positiveOption("--app-pid", in: args) else { return nil }
+    guard let pid = Int32(exactly: value) else { throw CLIError(description: "--app-pid is out of range") }
+    return AppRef(bundleID: nil, name: "pid-\(pid)", pid: pid)
+}
+
+func makeCaptureConfiguration(_ arguments: [String]) throws -> CaptureConfiguration {
+    let display = try WindowsCaptureScope.positiveOption("--display", in: arguments).map { DisplayID(rawValue: $0) }
     let maxDimension = flagValue("--max-dimension", in: arguments).flatMap { Int($0) } ?? 1568
     return CaptureConfiguration(
         display: display,
@@ -141,7 +147,7 @@ func probe(_ arguments: [String] = []) async throws -> Int {
         let frame = summary.frame
         print("foreground window (Win32): \"\(summary.title)\" origin=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) size=\(Int(frame.size.width))x\(Int(frame.size.height))")
     }
-    let scopedApp = flagValue("--app-pid", in: arguments).flatMap { Int32($0) }.map { AppRef(bundleID: nil, name: "pid-\($0)", pid: $0) }
+    let scopedApp = try scopedAppArgument(arguments)
     // The very reading a session makes, with its cost and what it was made of.
     var query = ScreenObserverConfiguration().snapshotQuery
     query.app = scopedApp
@@ -171,6 +177,9 @@ func probe(_ arguments: [String] = []) async throws -> Int {
 }
 
 func screenshot(_ arguments: [String]) async throws -> Int {
+    guard try scopedAppArgument(arguments) == nil else {
+        throw CLIError(description: "screenshot does not implement --app-pid; no capture taken")
+    }
     guard let output = flagValue("--output", in: arguments) ?? flagValue("-o", in: arguments) else {
         FileHandle.standardError.write(Data("screenshot requires --output PATH\n".utf8))
         printUsage()
@@ -178,7 +187,7 @@ func screenshot(_ arguments: [String]) async throws -> Int {
     }
     let format = screenshotFormat(arguments)
     let quality = screenshotQuality(arguments)
-    var config = makeCaptureConfiguration(arguments)
+    var config = try makeCaptureConfiguration(arguments)
     config.format = format == "jpeg" ? .jpeg(quality: quality) : .png
     let screen = WindowsScreenSource()
     let frame = try await screen.capture(config)
@@ -231,6 +240,10 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let flags = Array(arguments[..<taskIndex]) + Array(arguments[(taskIndex + 1)...])
     let dryRun = flags.contains("--dry-run")
     if flags.contains("--runtime") {
+        guard try WindowsCaptureScope.positiveOption("--display", in: flags) == nil,
+              try scopedAppArgument(flags) == nil else {
+            throw CLIError(description: "--runtime cannot enforce --display or --app-pid; no session started")
+        }
         return try await runRuntime(task: task, flags: flags)
     }
     let maxSteps = flagValue("--steps", in: flags).flatMap { Int($0) } ?? 10
@@ -240,7 +253,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     let input = WindowsInputDriver()
     let controller = WindowsApplicationController()
     let reader = WindowsAccessibilityReader()
-    let scopedApp = flagValue("--app-pid", in: flags).flatMap { Int32($0) }.map { AppRef(bundleID: nil, name: "pid-\($0)", pid: $0) }
+    let scopedApp = try scopedAppArgument(flags)
     let gate = SafetyStepGate(
         ownProcessIdentity: AgentProcessIdentity(
             pids: reader.ownProcessIDs,
@@ -248,7 +261,8 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         ),
         preferencesStore: InMemoryConfirmationPreferencesStore(.default)
     )
-    var config = makeCaptureConfiguration(flags)
+    var config = try makeCaptureConfiguration(flags)
+    if config.display != nil && scopedApp != nil { throw CLIError(description: "Select one scope: --display or --app-pid") }
 
     // --overlay: native pill/highlight/pointer + on-card confirmations.
     // --runtime was handled above; here the manual vision loop gets the same
@@ -375,7 +389,17 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         await overlay?.show(state: .thinking, detail: "step \(step)")
         // Mask secure fields (password boxes) out of the frame before any
         // provider can see them; refreshed from the live tree each step.
-        secureRects.update(await reader.secureFieldRects(in: scopedApp))
+        let selectedWindow: Int?
+        if let scopedApp {
+            selectedWindow = try screen.selectedWindowToken(pid: scopedApp.pid)
+            let fields = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 400, maxDepth: 12,
+                interactiveOnly: false, includeOffscreen: false), selectedWindow: selectedWindow)
+            guard !fields.truncated else { throw CLIError(description: "Incomplete window redaction data; capture stopped") }
+            secureRects.update(fields.elements.compactMap { $0.subrole == "AXSecureTextField" ? $0.frame : nil })
+        } else {
+            selectedWindow = nil
+            secureRects.update(await reader.secureFieldRects(in: nil))
+        }
         // Scoped runs capture only the target window: a provider must
         // never receive the rest of the monitor (other apps, terminals).
         // Failure here aborts before any provider call (no full-screen fallback).
@@ -392,7 +416,8 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         generation += 1
         let snapshot: AccessibilitySnapshot
         do {
-            snapshot = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false))
+            snapshot = try await reader.snapshot(AccessibilityQuery(app: scopedApp, maxElements: 200, maxDepth: 10, interactiveOnly: true, includeOffscreen: false), selectedWindow: selectedWindow)
+            if let scopedApp { _ = try screen.selectedWindowToken(pid: scopedApp.pid) }
             observationFailures = 0
         } catch {
             // Observation failure is not an empty screen: never build a
@@ -443,7 +468,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             continue
         }
         do {
-            try validateActionCoordinates(parsedAction)
+            try validateActionCoordinates(parsedAction, frame: frame)
         } catch {
             let message = "step \(step): rejected reply: \(error)"
             print(message)
@@ -543,6 +568,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         if let elementFrame = resolved?.frame {
             await overlay?.highlight(elementFrame, style: .outline)
         }
+        if let scopedApp { _ = try screen.selectedWindowToken(pid: scopedApp.pid) }
         await pointerTravelIfPointTarget(action, guide: pointerGuide)
         do {
             let result = try await execute(action, snapshot: snapshot, approvedTarget: resolved, snapshotApp: scopedApp, input: input, controller: controller, reader: reader)
@@ -617,10 +643,8 @@ func collect(_ generator: OpenAICompatibleGenerator, _ request: GenerationReques
 }
 
 func screenPoint(_ point: Point, frame: ScreenFrame) -> Point {
-    Point(
-        x: frame.frameInPoints.origin.x + point.x * frame.scale,
-        y: frame.frameInPoints.origin.y + point.y * frame.scale
-    )
+    WindowsCaptureScope.desktopPoint(point, rect: frame.frameInPoints,
+        pixelWidth: frame.image.pixelWidth, pixelHeight: frame.image.pixelHeight)
 }
 
 func transformed(_ action: Action, frame: ScreenFrame) -> Action {
@@ -710,9 +734,9 @@ func applicationNamedInTask(_ action: Action, task: String) -> Bool {
     return lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains { $0 == needle }
 }
 
-func validateActionCoordinates(_ action: Action) throws {
+func validateActionCoordinates(_ action: Action, frame: ScreenFrame) throws {
     func checkPoint(_ point: Point) throws {
-        guard point.x.isFinite, point.y.isFinite, abs(point.x) <= 100_000, abs(point.y) <= 100_000 else {
+        guard WindowsCaptureScope.containsPixel(point, width: frame.image.pixelWidth, height: frame.image.pixelHeight) else {
             throw CLIError(description: "point out of range: \(point.x),\(point.y)")
         }
     }

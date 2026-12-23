@@ -16,7 +16,8 @@ struct WindowInfo {
 }
 
 /// One connected display as Win32 reports it.
-struct DisplayMonitors: Sendable {
+struct DisplayMonitors: Sendable, Equatable {
+    var id: DisplayID
     var left: Int32
     var top: Int32
     var width: Int32
@@ -37,7 +38,11 @@ private func monitorEnumProc(_ monitor: HMONITOR!, _ deviceContext: HDC!, _ rect
         .fromOpaque(UnsafeRawPointer(bitPattern: UInt(parameter))!)
         .takeUnretainedValue()
     let rect = info.rcMonitor
+    // These IDs are opaque and valid only for the current Windows display session.
+    // Key by native handle, never by enumeration position. Ambiguity is rejected on lookup.
+    let id = DisplayID(rawValue: UInt32(truncatingIfNeeded: UInt(bitPattern: UnsafeRawPointer(monitor))))
     collector.monitors.append(DisplayMonitors(
+        id: id,
         left: rect.left,
         top: rect.top,
         width: rect.right - rect.left,
@@ -124,6 +129,12 @@ func largestVisibleWindow(pid: Int32) -> WindowInfo? {
     collectWindows()
         .filter { $0.pid == pid && $0.isVisible }
         .max(by: { area($0) < area($1) })
+}
+
+/// Only non-minimized, visible, positive-sized windows can be selected for a scoped capture.
+func captureCandidates(pid: Int32, in windows: [WindowInfo]) -> [WindowInfo] {
+    windows.filter { $0.pid == pid && $0.isVisible && !IsIconic($0.handle)
+        && $0.frame.size.width > 0 && $0.frame.size.height > 0 }
 }
 
 private func area(_ window: WindowInfo) -> Double {

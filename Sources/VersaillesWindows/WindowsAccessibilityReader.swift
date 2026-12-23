@@ -136,9 +136,18 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
+        try await snapshot(query, selectedWindow: nil)
+    }
+
+    public func snapshot(_ query: AccessibilityQuery, selectedWindow: Int?) async throws -> AccessibilitySnapshot {
         let windows = collectWindows()
         let rootWindow: WindowInfo?
-        if let app = query.app {
+        if let selectedWindow {
+            guard let app = query.app else { throw VersaillesError.invalidInput("A scoped window requires a process.") }
+            let candidates = captureCandidates(pid: app.pid, in: windows)
+            let token = try WindowsScopeSelection.window(candidates.map { handleValue($0.handle) }, pinned: selectedWindow)
+            rootWindow = candidates.first { handleValue($0.handle) == token }
+        } else if let app = query.app {
             // Prefer the largest titled window of the process: console-hosted
             // GUI processes also own invisible/internal top-level windows
             // ("Internal Console Management Window") that enumerate first.

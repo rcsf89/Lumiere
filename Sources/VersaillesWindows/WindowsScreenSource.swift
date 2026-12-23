@@ -35,6 +35,59 @@ func uncovered(_ rect: Rect, by cover: Rect) -> [Rect] {
 }
 import CWinNative
 
+/// Utilities also used by the manual CLI; only an absent option means unscoped.
+public enum WindowsCaptureScope {
+    public static func positiveOption(_ flag: String, in args: [String]) throws -> UInt32? {
+        guard !args.contains(where: { $0.hasPrefix(flag + "=") }) else {
+            throw VersaillesError.invalidInput("Use " + flag + " followed by a positive integer.")
+        }
+        let indices = args.indices.filter { args[$0] == flag }
+        guard let i = indices.first else { return nil }
+        guard indices.count == 1, i + 1 < args.count, !args[i + 1].isEmpty,
+              args[i + 1].utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = UInt32(args[i + 1]), value > 0 else {
+            throw VersaillesError.invalidInput("Missing, invalid or duplicate value for " + flag)
+        }
+        return value
+    }
+
+    /// Convert screenshot pixels to desktop coordinates. Rounding the downscaled height can make
+    /// the two axes slightly different. The caller must reject points outside the encoded image.
+    public static func desktopPoint(_ point: Point, rect: Rect, pixelWidth: Int, pixelHeight: Int) -> Point {
+        Point(x: rect.origin.x + point.x * rect.size.width / Double(pixelWidth),
+              y: rect.origin.y + point.y * rect.size.height / Double(pixelHeight))
+    }
+
+    public static func containsPixel(_ point: Point, width: Int, height: Int) -> Bool {
+        width > 0 && height > 0 && point.x.isFinite && point.y.isFinite
+            && point.x >= 0 && point.y >= 0 && point.x < Double(width) && point.y < Double(height)
+    }
+}
+
+/// Pure policy, shared by live capture and deterministic tests. A scope is not a hint.
+enum WindowsScopeSelection {
+    static func monitor(_ requested: DisplayID?, in monitors: [DisplayMonitors]) throws -> DisplayMonitors {
+        if let requested {
+            let matches = monitors.filter { $0.id == requested }
+            guard requested.rawValue != 0, matches.count == 1, let match = matches.first else {
+                throw VersaillesError.invalidInput("Selected display is missing or ambiguous; obtain its current ID from probe.")
+            }
+            return match
+        }
+        guard let display = monitors.first(where: { $0.isPrimary }) ?? monitors.first else {
+            throw VersaillesError.invalidInput("No display is available.")
+        }
+        return display
+    }
+
+    static func window(_ candidates: [Int], pinned: Int?) throws -> Int {
+        guard candidates.count == 1, let only = candidates.first, pinned == nil || pinned == only else {
+            throw VersaillesError.invalidInput("The selected process has no unique unchanged visible window; capture stopped.")
+        }
+        return only
+    }
+}
+
 /// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`, encoded with
 /// WIC (PNG/JPEG). Points are pixels: the frame size is the encoded image
 /// size before any `maxDimension` downscale, and `scale` is the ratio
@@ -46,7 +99,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         var rgba: [UInt8]
         var width: Int
         var height: Int
-        var displayIndex: Int
+        var displayID: DisplayID
         var originX: Int32
         var originY: Int32
         var fullWidth: Int32
@@ -56,6 +109,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private let lock = NSLock()
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
+    private var pinnedWindows: [Int32: Int] = [:]
 
     /// Screen-space rectangles (secure text fields) painted opaque into
     /// every captured frame before downscale/encoding.
@@ -69,7 +123,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let monitors = collectDisplays()
         return monitors.enumerated().map { index, monitor in
             DisplayInfo(
-                id: DisplayID(rawValue: UInt32(index + 1)),
+                id: monitor.id,
                 frame: Rect(x: Double(monitor.left), y: Double(monitor.top), width: Double(monitor.width), height: Double(monitor.height)),
                 scale: 1,
                 isMain: monitor.isPrimary || (index == 0 && !monitors.contains(where: { $0.isPrimary }))
@@ -135,10 +189,10 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         }
         return ScreenFrame(
             id: id,
-            display: DisplayID(rawValue: UInt32(raw.displayIndex + 1)),
+            display: raw.displayID,
             capturedAt: Date(),
             frameInPoints: Rect(x: Double(raw.originX), y: Double(raw.originY), width: Double(raw.fullWidth), height: Double(raw.fullHeight)),
-            scale: width > 0 ? Double(raw.width) / Double(width) : 1,
+            scale: raw.fullWidth > 0 ? Double(width) / Double(raw.fullWidth) : 1,
             image: ImagePayload(data: payload, mimeType: mimeType, pixelWidth: width, pixelHeight: height),
             changeRatio: changeRatio
         )
@@ -193,14 +247,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
 
     private func captureRaw(_ config: CaptureConfiguration) throws -> RawCapture {
         let monitors = collectDisplays()
-        guard !monitors.isEmpty else {
-            throw VersaillesError.system(operation: "capture.displays", code: lastWin32Error())
-        }
-        var index = monitors.firstIndex(where: { $0.isPrimary }) ?? 0
-        if let display = config.display, display.rawValue >= 1, Int(display.rawValue - 1) < monitors.count {
-            index = Int(display.rawValue - 1)
-        }
-        let monitor = monitors[index]
+        let monitor = try WindowsScopeSelection.monitor(config.display, in: monitors)
         let width = Int(monitor.width)
         let height = Int(monitor.height)
         guard width > 0, height > 0 else {
@@ -209,8 +256,13 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         var raw = try captureRawRect(
             originX: monitor.left, originY: monitor.top,
             width32: monitor.width, height32: monitor.height,
-            displayIndex: index, showsCursor: config.showsCursor
+            displayID: monitor.id, showsCursor: config.showsCursor
         )
+        if let requested = config.display {
+            // BitBlt samples a desktop rectangle. Drop the pixels if Windows changed that mapping mid-capture.
+            let now = try WindowsScopeSelection.monitor(requested, in: collectDisplays())
+            guard now == monitor else { throw VersaillesError.invalidInput("Display layout changed during capture.") }
+        }
         if let provider = secureRectsProvider {
             let rects = provider()
             if !rects.isEmpty {
@@ -223,23 +275,26 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     /// Captures only one window's rectangle. Scoped (--app-pid) runs use
     /// this so a provider never receives the rest of the monitor.
     public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png, maskRects: [Rect] = []) throws -> ScreenFrame {
-        guard let window = largestVisibleWindow(pid: pid), window.frame.size.width > 0, window.frame.size.height > 0 else {
-            throw VersaillesError.system(operation: "capture.window", code: 0)
-        }
+        let window = try scopedWindow(pid: pid)
+        let token = handleValue(window.handle)
         let monitors = collectDisplays()
         let center = window.frame.center
-        let displayIndex = monitors.firstIndex(where: { monitor in
-            center.x >= Double(monitor.left) && center.x < Double(monitor.left + monitor.width)
-                && center.y >= Double(monitor.top) && center.y < Double(monitor.top + monitor.height)
-        }) ?? 0
+        guard let monitor = monitors.first(where: {
+            center.x >= Double($0.left) && center.x < Double($0.left) + Double($0.width)
+                && center.y >= Double($0.top) && center.y < Double($0.top) + Double($0.height)
+        }) else { throw VersaillesError.invalidInput("The selected window is not on an available display.") }
         var raw = try captureRawRect(
             originX: Int32(window.frame.origin.x.rounded()),
             originY: Int32(window.frame.origin.y.rounded()),
             width32: Int32(window.frame.size.width.rounded()),
             height32: Int32(window.frame.size.height.rounded()),
-            displayIndex: displayIndex,
+            displayID: monitor.id,
             window: window.handle
         )
+        let current = try scopedWindow(pid: pid)
+        guard handleValue(current.handle) == token, current.frame == window.frame else {
+            throw VersaillesError.invalidInput("The selected window moved or was replaced during capture.")
+        }
         if !maskRects.isEmpty {
             Self.maskRects(maskRects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
         }
@@ -247,7 +302,25 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         return makeFrame(raw, config: config, changeRatio: nil)
     }
 
-    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayIndex: Int, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
+    /// Both the image and its UIA tree must refer to this same window. Multiple windows do not
+    /// imply consent to the largest. Reopening the app requires a fresh capture session.
+    private func scopedWindow(pid: Int32) throws -> WindowInfo {
+        let windows = captureCandidates(pid: pid, in: collectWindows())
+        let candidate = try lock.withLock {
+            let token = try WindowsScopeSelection.window(windows.map { handleValue($0.handle) }, pinned: pinnedWindows[pid])
+            pinnedWindows[pid] = token
+            return token
+        }
+        guard let window = windows.first(where: { handleValue($0.handle) == candidate }) else {
+            throw VersaillesError.invalidInput("The selected window is no longer available.")
+        }
+        return window
+    }
+
+    /// The CLI passes this same validated handle to its scoped accessibility observation.
+    public func selectedWindowToken(pid: Int32) throws -> Int { handleValue(try scopedWindow(pid: pid).handle) }
+
+    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayID: DisplayID, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
         let width = Int(width32)
         let height = Int(height32)
         guard let screenDC = GetDC(nil) else {
@@ -310,7 +383,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             }
         }
         return RawCapture(
-            rgba: rgba, width: width, height: height, displayIndex: displayIndex,
+            rgba: rgba, width: width, height: height, displayID: displayID,
             originX: originX, originY: originY, fullWidth: width32, fullHeight: height32
         )
     }
