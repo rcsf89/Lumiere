@@ -161,6 +161,7 @@ struct UiEngine {
     std::string confirmHint;
     std::string confirmInvitation;
     int confirmRemaining = 0;
+    ULONGLONG confirmDeadline = 0; // A coalesced WM_TIMER must never extend approval time.
     HMONITOR confirmMonitor = nullptr; // Do not move a live decision under the pointer.
     std::atomic<float> audioLevel{0.0f};
     std::mutex pillRectMutex;
@@ -180,6 +181,7 @@ struct UiEngine {
     HWND answerHwnd = nullptr;
     std::string answerText;
     bool answerComplete = false;
+    ULONGLONG answerReadUntil = 0;
     bool answerVisible = false;
     bool answerAutoScroll = true;
     int answerScroll = 0;
@@ -344,6 +346,7 @@ void applySettingsOpacity(UiEngine* e) {
         if (SetLayeredWindowAttributes(e->settingsHwnd, 0, 222, LWA_ALPHA)) return;
     }
     SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+    RedrawWindow(e->settingsHwnd, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 HMONITOR activeMonitor(HWND anchor = nullptr) {
@@ -550,14 +553,15 @@ struct LayeredSurface {
 
     bool create(int w, int h) {
         destroy();
+        if (w <= 0 || h <= 0 || w > 0x7fffffff / 4) return false;
         width = w;
         height = h;
         screenDC = GetDC(nullptr);
         if (!screenDC) return false;
         memDC = CreateCompatibleDC(screenDC);
         if (!memDC) { releaseDC(); return false; }
-        // BITMAPV4HEADER with an alpha mask yields a 32bppPARGB DIB, so
-        // GDI+ writes premultiplied alpha that UpdateLayeredWindow expects.
+        // The masks describe the byte layout of the DIB, not alpha premultiplication.
+        // Each renderer explicitly wraps those bytes as PixelFormat32bppPARGB.
         BITMAPV4HEADER bmi{};
         bmi.bV4Size = sizeof(BITMAPV4HEADER);
         bmi.bV4Width = w;
@@ -571,7 +575,7 @@ struct LayeredSurface {
         bmi.bV4AlphaMask = 0xFF000000;
         bmi.bV4CSType = LCS_sRGB;
         dib = CreateDIBSection(memDC, reinterpret_cast<BITMAPINFO*>(&bmi), DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!dib) { cleanupDC(); return false; }
+        if (!dib || !bits) { destroy(); return false; }
         // Zero -> fully transparent.
         memset(bits, 0, static_cast<size_t>(w) * h * 4);
         originalBitmap = SelectObject(memDC, dib);
@@ -590,16 +594,47 @@ struct LayeredSurface {
         width = height = 0;
     }
     void releaseDC() { if (screenDC) { ReleaseDC(nullptr, screenDC); screenDC = nullptr; } }
-    void cleanupDC() { if (memDC) { DeleteDC(memDC); memDC = nullptr; } releaseDC(); }
 };
 
-void presentLayered(HWND hwnd, LayeredSurface& surface, int x, int y) {
-    if (!hwnd || !surface.memDC) return;
+// Parent windows paint with GDI+ onto an ordinary compatible bitmap. If
+// allocation fails, draw directly; in either case Graphics is destroyed
+// before blitting, deselecting, freeing the DC or ending WM_PAINT.
+struct PaintBuffer {
+    HDC target = nullptr, mem = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ original = nullptr;
+    int width = 0, height = 0;
+    PaintBuffer(HDC target_, int w, int h) : target(target_), width(w), height(h) {
+        if (!target || w <= 0 || h <= 0) return;
+        mem = CreateCompatibleDC(target);
+        if (mem) bitmap = CreateCompatibleBitmap(target, w, h);
+        if (bitmap) original = SelectObject(mem, bitmap);
+        if (!original || original == HGDI_ERROR) {
+            original = nullptr;
+            if (bitmap) DeleteObject(bitmap);
+            if (mem) DeleteDC(mem);
+            bitmap = nullptr; mem = nullptr;
+        }
+    }
+    PaintBuffer(const PaintBuffer&) = delete;
+    PaintBuffer& operator=(const PaintBuffer&) = delete;
+    HDC dc() const { return mem ? mem : target; }
+    ~PaintBuffer() {
+        if (mem) {
+            BitBlt(target, 0, 0, width, height, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, original);
+            DeleteObject(bitmap); DeleteDC(mem);
+        }
+    }
+};
+
+bool presentLayered(HWND hwnd, LayeredSurface& surface, int x, int y) {
+    if (!hwnd || !surface.memDC) return false;
     SIZE size{surface.width, surface.height};
     POINT dst{x, y};
     POINT src{0, 0};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(hwnd, surface.screenDC, &dst, &size, surface.memDC, &src, 0, &blend, ULW_ALPHA);
+    return UpdateLayeredWindow(hwnd, surface.screenDC, &dst, &size, surface.memDC, &src, 0, &blend, ULW_ALPHA) != FALSE;
 }
 
 void roundRectPath(GraphicsPath& path, const RectF& rect, REAL radius) {
@@ -1414,57 +1449,54 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         RECT rc{};
         GetClientRect(hwnd, &rc);
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        Graphics g(memDC);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        SolidBrush bg(Color(255, GetRValue(coss::kPopoverBg), GetGValue(coss::kPopoverBg), GetBValue(coss::kPopoverBg)));
-        g.FillRectangle(&bg, 0, 0, w, h);
-        // 1px border.
-        Pen borderPen(coss::kBorder, 1.0f);
-        g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
+        {
+            PaintBuffer buffer(hdc, w, h);
+            Graphics g(buffer.dc());
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            SolidBrush bg(Color(255, GetRValue(coss::kPopoverBg), GetGValue(coss::kPopoverBg), GetBValue(coss::kPopoverBg)));
+            g.FillRectangle(&bg, 0, 0, w, h);
+            // 1px border.
+            Pen borderPen(coss::kBorder, 1.0f);
+            g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
 
-        FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-        Font itemFont(&family, S(hwnd, 13.0f), FontStyleRegular, UnitPixel);
-        SolidBrush textBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-        SolidBrush hoverBrush(Color(255, GetRValue(coss::kMenuItemHover), GetGValue(coss::kMenuItemHover), GetBValue(coss::kMenuItemHover)));
-        Pen checkPen(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)), S(hwnd, 1.6f));
-        checkPen.SetStartCap(LineCapRound);
-        checkPen.SetEndCap(LineCapRound);
-        checkPen.SetLineJoin(LineJoinRound);
+            FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
+            Font itemFont(&family, S(hwnd, 13.0f), FontStyleRegular, UnitPixel);
+            SolidBrush textBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
+            SolidBrush hoverBrush(Color(255, GetRValue(coss::kMenuItemHover), GetGValue(coss::kMenuItemHover), GetBValue(coss::kMenuItemHover)));
+            Pen checkPen(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)), S(hwnd, 1.6f));
+            checkPen.SetStartCap(LineCapRound);
+            checkPen.SetEndCap(LineCapRound);
+            checkPen.SetLineJoin(LineJoinRound);
 
-        int itemH = S(hwnd, 34);
-        int pad = S(hwnd, 6);
-        for (int i = 0; i < visibleProviderCount(e); ++i) {
-            int iy = pad + i * itemH;
-            if (e && i == e->selectHover) {
-                RectF hr(static_cast<REAL>(pad + S(hwnd, 3)), static_cast<REAL>(iy + S(hwnd, 2)),
-                         static_cast<REAL>(w - pad * 2 - S(hwnd, 6)), static_cast<REAL>(itemH - S(hwnd, 4)));
-                GraphicsPath hp;
-                roundRectPath(hp, hr, S(hwnd, 6));
-                g.FillPath(&hoverBrush, &hp);
+            int itemH = S(hwnd, 34);
+            int pad = S(hwnd, 6);
+            for (int i = 0; i < visibleProviderCount(e); ++i) {
+                int iy = pad + i * itemH;
+                if (e && i == e->selectHover) {
+                    RectF hr(static_cast<REAL>(pad + S(hwnd, 3)), static_cast<REAL>(iy + S(hwnd, 2)),
+                             static_cast<REAL>(w - pad * 2 - S(hwnd, 6)), static_cast<REAL>(itemH - S(hwnd, 4)));
+                    GraphicsPath hp;
+                    roundRectPath(hp, hr, S(hwnd, 6));
+                    g.FillPath(&hoverBrush, &hp);
+                }
+                // Checkmark on the selected item (right side).
+                if (e && i == e->selectedProvider) {
+                    REAL cx = static_cast<REAL>(w - pad - S(hwnd, 16));
+                    REAL cy = static_cast<REAL>(iy + itemH / 2);
+                    REAL s = S(hwnd, 4);
+                    g.DrawLine(&checkPen, cx - s, cy, cx - s * 0.25f, cy + s * 0.75f);
+                    g.DrawLine(&checkPen, cx - s * 0.25f, cy + s * 0.75f, cx + s, cy - s * 0.8f);
+                }
+                StringFormat sf;
+                sf.SetLineAlignment(StringAlignmentCenter);
+                sf.SetTrimming(StringTrimmingEllipsisCharacter);
+                RectF tr(static_cast<REAL>(pad + S(hwnd, 12)), static_cast<REAL>(iy),
+                         static_cast<REAL>(w - pad * 2 - S(hwnd, 40)), static_cast<REAL>(itemH));
+                g.DrawString(kProviderItems[i], -1, &itemFont, tr, &sf, &textBrush);
             }
-            // Checkmark on the selected item (right side).
-            if (e && i == e->selectedProvider) {
-                REAL cx = static_cast<REAL>(w - pad - S(hwnd, 16));
-                REAL cy = static_cast<REAL>(iy + itemH / 2);
-                REAL s = S(hwnd, 4);
-                g.DrawLine(&checkPen, cx - s, cy, cx - s * 0.25f, cy + s * 0.75f);
-                g.DrawLine(&checkPen, cx - s * 0.25f, cy + s * 0.75f, cx + s, cy - s * 0.8f);
-            }
-            StringFormat sf;
-            sf.SetLineAlignment(StringAlignmentCenter);
-            sf.SetTrimming(StringTrimmingEllipsisCharacter);
-            RectF tr(static_cast<REAL>(pad + S(hwnd, 12)), static_cast<REAL>(iy),
-                     static_cast<REAL>(w - pad * 2 - S(hwnd, 40)), static_cast<REAL>(itemH));
-            g.DrawString(kProviderItems[i], -1, &itemFont, tr, &sf, &textBrush);
+            g.Flush(FlushIntentionSync);
         }
-        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1690,8 +1722,21 @@ void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast) {
     g.FillPolygon(&core,star,8);
 }
 
-void renderPill(UiEngine* e) {
-    if (!e->pillHwnd) return;
+void hidePill(UiEngine* e);
+
+// A stale bitmap must never resolve a different request. Fail closed if its
+// controls cannot be presented, including when a display has been disconnected.
+void finishPillDecision(UiEngine* e, int action) {
+    const std::string id = e->pillState == 4 ? e->confirmId : std::string{};
+    if (action == 2 && (!e->confirmDeadline || GetTickCount64() >= e->confirmDeadline)) action = 3;
+    hidePill(e);
+    if (!id.empty()) fireAction(e, action, id.c_str());
+}
+
+bool renderPill(UiEngine* e) {
+    auto failed = [&]() { finishPillDecision(e, 3); return false; };
+    if (!e->pillHwnd) return failed();
+    if (e->pillState == 4 && (!e->confirmDeadline || GetTickCount64() >= e->confirmDeadline)) return failed();
 
     const HMONITOR display = e->pillState == 4 && e->confirmMonitor ? e->confirmMonitor : activeMonitor();
     const HWND foreground = GetForegroundWindow();
@@ -1703,10 +1748,13 @@ void renderPill(UiEngine* e) {
 
     // Measure with a scratch surface first.
     LayeredSurface scratch;
-    if (!scratch.create(8, 8)) return;
+    if (!scratch.create(8, 8)) return failed();
     Graphics measureG(scratch.memDC);
+    if (measureG.GetLastStatus() != Ok) return failed();
     measureG.SetSmoothingMode(SmoothingModeAntiAlias);
+    measureG.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     PillLayout layout = computePillLayout(e, dpiHwnd, measureG);
+    if (measureG.GetLastStatus() != Ok) return failed();
 
     int shadowPad = static_cast<int>(px(12));
     int extraBottom = static_cast<int>(px(8));
@@ -1714,13 +1762,22 @@ void renderPill(UiEngine* e) {
     int surfH = layout.height + shadowPad * 2 + extraBottom;
     REAL cardX = static_cast<REAL>(shadowPad);
     REAL cardY = static_cast<REAL>(shadowPad);
+    RECT workArea = monitorWorkArea(display);
+    if (e->pillState == 4) {
+        MONITORINFO current{}; current.cbSize = sizeof(current);
+        // A clipped or relocated confirmation cannot be approved safely.
+        if (!display || !GetMonitorInfoW(display, &current) ||
+            surfW > workArea.right - workArea.left ||
+            surfH + static_cast<int>(px(18)) > workArea.bottom - workArea.top) return failed();
+    }
 
     LayeredSurface surface;
-    if (!surface.create(surfW, surfH)) return;
+    if (!surface.create(surfW, surfH)) return failed();
     // Render to the PARGB DIB directly: GDI context painting can discard its alpha byte.
     Bitmap pixels(surfW, surfH, surfW*4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
-    if (pixels.GetLastStatus() != Ok) return;
+    if (pixels.GetLastStatus() != Ok) return failed();
     Graphics g(&pixels);
+    if (g.GetLastStatus() != Ok) return failed();
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.SetCompositingQuality(CompositingQualityHighQuality);
@@ -1747,7 +1804,7 @@ void renderPill(UiEngine* e) {
     }
 
     // Card surface: #16161A at high alpha + 1px border + top sheen.
-    const bool highContrast = e->contrastPill && e->pillState != 4;
+    const bool highContrast = e->contrastPill;
     const COLORREF background = highContrast ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
     // Maintain contrast for decisions and errors. The neutral veil of normal states
     // lets the actual wallpaper through; white rim/reflection do not tint it gold.
@@ -1772,9 +1829,10 @@ void renderPill(UiEngine* e) {
     Font summaryFont(&family, px(12.5f), FontStyleRegular, UnitPixel);
     Font monoFont(&monoFam, px(11), FontStyleRegular, UnitPixel);
 
-    SolidBrush fgBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-    SolidBrush mutedBrush(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)));
-    SolidBrush secondaryBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
+    const COLORREF hcText = GetSysColor(COLOR_WINDOWTEXT);
+    SolidBrush fgBrush(colorFromRgb(highContrast ? hcText : coss::kFg));
+    SolidBrush mutedBrush(colorFromRgb(highContrast ? hcText : coss::kMutedFg));
+    SolidBrush secondaryBrush(colorFromRgb(highContrast ? hcText : coss::kFgSecondary));
 
     // Convert card-local rects to surface coords for button hit storage.
     auto toSurface = [&](const RECT& rc) {
@@ -1810,6 +1868,11 @@ void renderPill(UiEngine* e) {
             badgeBorder = coss::kSuccessBadgeBorder;
             badgeText = Color(255, GetRValue(coss::kSuccessText), GetGValue(coss::kSuccessText), GetBValue(coss::kSuccessText));
         }
+        if (highContrast) {
+            dotColor = hcText;
+            badgeFill = colorFromRgb(background);
+            badgeBorder = badgeText = colorFromRgb(hcText);
+        }
         SizeF riskSize = measureText(g, risk, smallFont, 200);
         REAL badgeW = riskSize.Width + px(22);
         REAL badgeH = px(20);
@@ -1824,6 +1887,7 @@ void renderPill(UiEngine* e) {
         cf.SetLineAlignment(StringAlignmentCenter);
         RectF countRect(card.X + card.Width - padX - cs.Width - px(8),
                         card.Y + padY + px(4), cs.Width + px(8), badgeH);
+        if (badgeRect.GetRight() > countRect.X) return failed();
         g.DrawString(countdown.c_str(), -1, &monoFont, countRect, &cf, &mutedBrush);
 
         // Summary.
@@ -1836,7 +1900,9 @@ void renderPill(UiEngine* e) {
             SizeF summarySize = measureText(g, summary, summaryFont, summaryBox.Width);
             SizeF hintSize = hint.empty() ? SizeF(0, 0) : measureText(g, hint, smallFont, summaryBox.Width);
             REAL hintBlock = hint.empty() ? 0 : px(6) + hintSize.Height;
-            REAL summaryHeight = min(summarySize.Height, summaryBox.Height - hintBlock);
+            if (summary.empty() || summarySize.Height <= 0 || summarySize.Height > summaryBox.Height - hintBlock)
+                return failed();
+            REAL summaryHeight = summarySize.Height;
             drawWrappedText(g, summary, summaryFont, secondaryBrush,
                             RectF(summaryBox.X, summaryBox.Y, summaryBox.Width, summaryHeight));
             if (!hint.empty() && summaryBox.Height - hintBlock > 0) {
@@ -1849,7 +1915,7 @@ void renderPill(UiEngine* e) {
 
         // Footer divider.
         REAL divY = card.Y + card.Height - px(56);
-        Pen divPen(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
+        Pen divPen(colorFromRgb(highContrast ? hcText : coss::kSeparator), 1.0f);
         g.DrawLine(&divPen, card.X + px(12), divY, card.X + card.Width - px(12), divY);
 
         // Buttons: Recusar (destructive outline), Aprovar (primary).
@@ -1859,7 +1925,16 @@ void renderPill(UiEngine* e) {
             bool hov = (e->pillHoverButton == hoverId);
             GraphicsPath bp;
             roundRectPath(bp, br, px(8));
-            if (primary) {
+            if (highContrast) {
+                SolidBrush fb(colorFromRgb(GetSysColor(hov ? COLOR_HIGHLIGHT : COLOR_BTNFACE)));
+                SolidBrush tb(colorFromRgb(GetSysColor(hov ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT)));
+                Pen pen(colorFromRgb(hcText), px(1));
+                g.FillPath(&fb, &bp); g.DrawPath(&pen, &bp);
+                StringFormat bf;
+                bf.SetAlignment(StringAlignmentCenter);
+                bf.SetLineAlignment(StringAlignmentCenter);
+                g.DrawString(label, -1, &buttonFont, br, &bf, &tb);
+            } else if (primary) {
                 COLORREF fill = hov ? coss::kPrimaryHover : coss::kPrimary;
                 SolidBrush fb(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
                 g.FillPath(&fb, &bp);
@@ -1945,12 +2020,13 @@ void renderPill(UiEngine* e) {
     }
 
     g.Flush(FlushIntentionSync);
+    if (g.GetLastStatus() != Ok) return failed();
     // A pending decision is pinned to the monitor on which it appeared.
-    RECT workArea = monitorWorkArea(display);
     int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
     int y = workArea.top + static_cast<int>(px(18));
-    presentLayered(e->pillHwnd, surface, x, y);
+    if (!presentLayered(e->pillHwnd, surface, x, y)) return failed();
     ShowWindow(e->pillHwnd, SW_SHOWNOACTIVATE);
+    if (!IsWindowVisible(e->pillHwnd)) return failed();
 
     {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
@@ -1962,11 +2038,13 @@ void renderPill(UiEngine* e) {
         e->pillStopRectLocal = toSurface(layout.stopButton);
     }
     e->pillVisible.store(true);
+    return true;
 }
 
 // The marks of an action leave with it: the highlight and where the pointer was going.
 void clearMarks(UiEngine* e) {
     e->hlVisible = false;
+    e->ptrMode = 0; // A queued pointer tick must not revive the dismissed mark.
     for (HWND hwnd : {e->highlightHwnd, e->pointerHwnd}) {
         if (hwnd) ShowWindow(hwnd, SW_HIDE);
     }
@@ -1984,7 +2062,16 @@ void hidePill(UiEngine* e) {
     e->pillVisible.store(false);
     e->pillHolding = false;
     e->readUntil = 0;
+    e->pillState = 0;
+    e->confirmDeadline = 0;
     e->confirmRemaining = 0;
+    {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        e->pillScreenRect = {};
+        e->pillApproveRectLocal = {};
+        e->pillDenyRectLocal = {};
+        e->pillStopRectLocal = {};
+    }
     e->confirmId.clear();
     e->confirmMonitor = nullptr;
     e->pillHoverButton = 0;
@@ -2012,6 +2099,7 @@ void hideAnswer(UiEngine* e) {
     e->answerShown.store(false);
     e->answerText.clear();
     e->answerComplete = false;
+    e->answerReadUntil = 0;
     e->answerScroll = 0;
     {
         std::lock_guard<std::mutex> lock(e->answerRectMutex);
@@ -2030,7 +2118,7 @@ void renderAnswer(UiEngine* e) {
     auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
 
     LayeredSurface scratch;
-    if (!scratch.create(8, 8)) return;
+    if (!scratch.create(8, 8)) { hideAnswer(e); return; }
     Graphics measureG(scratch.memDC);
     measureG.SetSmoothingMode(SmoothingModeAntiAlias);
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
@@ -2061,8 +2149,11 @@ void renderAnswer(UiEngine* e) {
     int surfW = cardW + shadowPad * 2;
     int surfH = cardH + shadowPad * 2 + static_cast<int>(px(8));
     LayeredSurface surface;
-    if (!surface.create(surfW, surfH)) return;
-    Graphics g(surface.memDC);
+    if (!surface.create(surfW, surfH)) { hideAnswer(e); return; }
+    Bitmap pixels(surfW, surfH, surfW * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
+    if (pixels.GetLastStatus() != Ok) { hideAnswer(e); return; }
+    Graphics g(&pixels);
+    if (g.GetLastStatus() != Ok) { hideAnswer(e); return; }
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.SetCompositingQuality(CompositingQualityHighQuality);
@@ -2081,15 +2172,17 @@ void renderAnswer(UiEngine* e) {
         SolidBrush shadow(Color(16 - i * 5, 0, 0, 0));
         g.FillPath(&shadow, &shadowPath);
     }
-    SolidBrush cardBrush(Color(246, GetRValue(coss::kPillBg), GetGValue(coss::kPillBg), GetBValue(coss::kPillBg)));
+    const COLORREF background = e->contrastPill ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
+    const COLORREF foreground = e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary;
+    SolidBrush cardBrush(colorFromRgb(background, e->allowGlass ? 246 : 255));
     g.FillPath(&cardBrush, &cardPath);
-    Pen cardBorder(Color(255, GetRValue(coss::kPillBorder), GetGValue(coss::kPillBorder), GetBValue(coss::kPillBorder)), 1.0f);
+    Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : coss::kPillBorder), 1.0f);
     g.DrawPath(&cardBorder, &cardPath);
     Pen sheenPen(coss::kSheen, 1.0f);
     g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
 
     Font drawFont(&family, px(13), FontStyleRegular, UnitPixel);
-    SolidBrush textBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
+    SolidBrush textBrush(colorFromRgb(foreground));
     StringFormat format;
     format.SetTrimming(StringTrimmingNone);
     RectF textBox(card.X + padX, card.Y + padY - e->answerScroll,
@@ -2106,7 +2199,8 @@ void renderAnswer(UiEngine* e) {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
         y = max(y, static_cast<int>(e->pillScreenRect.bottom));
     }
-    presentLayered(hwnd, surface, x, y);
+    g.Flush(FlushIntentionSync);
+    if (g.GetLastStatus() != Ok || !presentLayered(hwnd, surface, x, y)) { hideAnswer(e); return; }
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     {
         std::lock_guard<std::mutex> lock(e->answerRectMutex);
@@ -2130,8 +2224,11 @@ void renderHighlight(UiEngine* e) {
     int y = static_cast<int>(e->hlY) - pad;
 
     LayeredSurface surface;
-    if (!surface.create(w, h)) return;
-    Graphics g(surface.memDC);
+    if (!surface.create(w, h)) { ShowWindow(e->highlightHwnd, SW_HIDE); return; }
+    Bitmap pixels(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
+    if (pixels.GetLastStatus() != Ok) { ShowWindow(e->highlightHwnd, SW_HIDE); return; }
+    Graphics g(&pixels);
+    if (g.GetLastStatus() != Ok) { ShowWindow(e->highlightHwnd, SW_HIDE); return; }
     g.SetSmoothingMode(SmoothingModeAntiAlias);
 
     RectF inner(static_cast<REAL>(pad), static_cast<REAL>(pad), static_cast<REAL>(w - pad * 2), static_cast<REAL>(h - pad * 2));
@@ -2143,7 +2240,7 @@ void renderHighlight(UiEngine* e) {
         g.FillPath(&fill, &path);
     } else {
         int alpha = 200;
-        if (e->hlStyle == 2) {
+        if (e->hlStyle == 2 && e->animatePill) {
             alpha = 120 + static_cast<int>(80 * (0.5f + 0.5f * std::sin(e->hlPhase * 0.4f)));
         }
         Pen pen(Color(alpha, 255, 214, 10), e->hlStyle == 2 ? 3.0f : 2.0f);
@@ -2153,7 +2250,10 @@ void renderHighlight(UiEngine* e) {
             g.DrawPath(&glow, &path);
         }
     }
-    presentLayered(e->highlightHwnd, surface, x, y);
+    g.Flush(FlushIntentionSync);
+    if (g.GetLastStatus() != Ok || !presentLayered(e->highlightHwnd, surface, x, y)) {
+        ShowWindow(e->highlightHwnd, SW_HIDE); return;
+    }
     ShowWindow(e->highlightHwnd, SW_SHOWNOACTIVATE);
 }
 
@@ -2168,8 +2268,11 @@ void renderPointer(UiEngine* e) {
     }
     const int size = 44;
     LayeredSurface surface;
-    if (!surface.create(size, size)) return;
-    Graphics g(surface.memDC);
+    if (!surface.create(size, size)) { ShowWindow(e->pointerHwnd, SW_HIDE); return; }
+    Bitmap pixels(size, size, size * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
+    if (pixels.GetLastStatus() != Ok) { ShowWindow(e->pointerHwnd, SW_HIDE); return; }
+    Graphics g(&pixels);
+    if (g.GetLastStatus() != Ok) { ShowWindow(e->pointerHwnd, SW_HIDE); return; }
     g.SetSmoothingMode(SmoothingModeAntiAlias);
 
     float cx = size / 2.0f, cy = size / 2.0f;
@@ -2179,7 +2282,7 @@ void renderPointer(UiEngine* e) {
         SolidBrush dot(Color(255, 10, 132, 255));
         g.FillEllipse(&dot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
     } else if (e->ptrMode == 2) {
-        float phase = 0.5f + 0.5f * std::sin(e->ptrPhase * 0.5f);
+        float phase = e->animatePill ? 0.5f + 0.5f * std::sin(e->ptrPhase * 0.5f) : 0.5f;
         float radius = 8.0f + phase * 12.0f;
         int alpha = static_cast<int>(220 * (1.0f - phase * 0.6f));
         Pen ring(Color(alpha, 255, 69, 58), 3.0f);
@@ -2189,13 +2292,16 @@ void renderPointer(UiEngine* e) {
     } else {
         SolidBrush dot(Color(255, 255, 255, 255));
         for (int i = 0; i < 3; ++i) {
-            float off = std::sin(e->ptrPhase * 0.4f - i * 0.8f) * 4.0f;
+            float off = e->animatePill ? std::sin(e->ptrPhase * 0.4f - i * 0.8f) * 4.0f : 0.0f;
             g.FillEllipse(&dot, static_cast<REAL>(8 + i * 12), cy - 3.0f + off, 6.0f, 6.0f);
         }
     }
     int x = static_cast<int>(e->ptrX) - size / 2;
     int y = static_cast<int>(e->ptrY) - size / 2;
-    presentLayered(e->pointerHwnd, surface, x, y);
+    g.Flush(FlushIntentionSync);
+    if (g.GetLastStatus() != Ok || !presentLayered(e->pointerHwnd, surface, x, y)) {
+        ShowWindow(e->pointerHwnd, SW_HIDE); return;
+    }
     ShowWindow(e->pointerHwnd, SW_SHOWNOACTIVATE);
 }
 
@@ -2436,33 +2542,30 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         RECT rc{};
         GetClientRect(hwnd, &rc);
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        Graphics g(memDC);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        InvocationLayout L = computeInvocationLayout(hwnd);
-        // Upper input area + lower footer + hairline + outer border.
-        SolidBrush upper(Color(255, GetRValue(coss::kInvocationInput), GetGValue(coss::kInvocationInput), GetBValue(coss::kInvocationInput)));
-        g.FillRectangle(&upper, 0, 0, w, L.upperH);
-        SolidBrush footer(Color(255, GetRValue(coss::kInvocationFooter), GetGValue(coss::kInvocationFooter), GetBValue(coss::kInvocationFooter)));
-        g.FillRectangle(&footer, 0, L.upperH, w, L.footerH);
-        Pen sep(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-        g.DrawLine(&sep, 0.0f, static_cast<REAL>(L.upperH) + 0.5f, static_cast<REAL>(w), static_cast<REAL>(L.upperH) + 0.5f);
-        Pen outer(coss::kInputBorder, 1.0f);
-        g.DrawRectangle(&outer, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
-        // Accent status dot.
-        REAL dot = S(hwnd, 8);
-        REAL dx = S(hwnd, 14), dy = L.upperH / 2.0f - dot / 2;
-        SolidBrush dotBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-        g.FillEllipse(&dotBrush, dx, dy, dot, dot);
-        // Footer hints.
-        if (eng) drawInvocationChrome(eng, hwnd, g, L);
-        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
+        {
+            PaintBuffer buffer(hdc, w, h);
+            Graphics g(buffer.dc());
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            InvocationLayout L = computeInvocationLayout(hwnd);
+            // Upper input area + lower footer + hairline + outer border.
+            SolidBrush upper(Color(255, GetRValue(coss::kInvocationInput), GetGValue(coss::kInvocationInput), GetBValue(coss::kInvocationInput)));
+            g.FillRectangle(&upper, 0, 0, w, L.upperH);
+            SolidBrush footer(Color(255, GetRValue(coss::kInvocationFooter), GetGValue(coss::kInvocationFooter), GetBValue(coss::kInvocationFooter)));
+            g.FillRectangle(&footer, 0, L.upperH, w, L.footerH);
+            Pen sep(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
+            g.DrawLine(&sep, 0.0f, static_cast<REAL>(L.upperH) + 0.5f, static_cast<REAL>(w), static_cast<REAL>(L.upperH) + 0.5f);
+            Pen outer(coss::kInputBorder, 1.0f);
+            g.DrawRectangle(&outer, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
+            // Accent status dot.
+            REAL dot = S(hwnd, 8);
+            REAL dx = S(hwnd, 14), dy = L.upperH / 2.0f - dot / 2;
+            SolidBrush dotBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
+            g.FillEllipse(&dotBrush, dx, dy, dot, dot);
+            // Footer hints.
+            if (eng) drawInvocationChrome(eng, hwnd, g, L);
+            g.Flush(FlushIntentionSync);
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -2996,7 +3099,12 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(19))), &leftFmt,
                      &mutedBrush);
     };
-    drawRowLabel(L.rowStt, L"Reconhecimento de voz", L"Usa o microfone na barra de comandos");
+    const bool localVoiceUnavailable = e->localOnly || isLocalPreset(e->selectedProvider);
+    drawRowLabel(L.rowStt, L"Reconhecimento de voz", localVoiceUnavailable
+        ? L"Reconhecimento local ainda indispon\u00edvel. Podes escrever."
+        : (e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled)
+            ? L"Usa o microfone na barra de comandos"
+            : L"Escolhe um fornecedor para configurar a voz."));
     drawRowLabel(L.rowPersonalWords, L"Vocabul\u00e1rio pessoal", L"Separa os nomes com v\u00edrgulas");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
@@ -3120,18 +3228,15 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         RECT rc{};
         GetClientRect(hwnd, &rc);
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        Graphics g(memDC);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        g.SetCompositingQuality(CompositingQualityHighQuality);
-        drawSettingsChrome(e, hwnd, g);
-        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
+        {
+            PaintBuffer buffer(hdc, w, h);
+            Graphics g(buffer.dc());
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            g.SetCompositingQuality(CompositingQualityHighQuality);
+            drawSettingsChrome(e, hwnd, g);
+            g.Flush(FlushIntentionSync);
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -3206,8 +3311,8 @@ void createSettingsWindow(UiEngine* e) {
     wc.lpszClassName = L"VersaillesSettings";
     wc.hbrBackground = CreateSolidBrush(coss::kBg);
     wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-    wc.hIcon = captionIcon;
-    wc.hIconSm = captionIcon;
+    // The private HICON belongs to the engine, not the registered window class.
+    // Set it on this HWND only; a subsequent engine cannot inherit a freed icon.
     RegisterClassExW(&wc);
 
     // Initial size; relayoutSettings resizes to the exact client height.
@@ -3330,61 +3435,40 @@ void createSettingsWindow(UiEngine* e) {
 // ---------------------------------------------------------------------------
 
 HICON createTrayIcon() {
-    const int size = 32;
-    HDC screen = GetDC(nullptr);
-    HDC mem = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, size, size);
-    HGDIOBJ oldBmp = SelectObject(mem, bmp);
-
-    HBRUSH bg = CreateSolidBrush(RGB(22, 22, 26));
-    HPEN border = CreatePen(PS_SOLID, 1, RGB(58, 58, 68));
-    HGDIOBJ oldBrush = SelectObject(mem, bg);
-    HGDIOBJ oldPen = SelectObject(mem, border);
-    RoundRect(mem, 0, 0, size - 1, size - 1, 8, 8);
-
-    SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, RGB(244, 244, 245));
-    HFONT font = CreateFontW(19, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                             DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    HGDIOBJ oldFont = SelectObject(mem, font);
-    RECT tr{0, 1, size, size};
-    DrawTextW(mem, L"L", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(mem, oldFont);
-    DeleteObject(font);
-    SelectObject(mem, oldBrush);
-    SelectObject(mem, oldPen);
-    DeleteObject(bg);
-    DeleteObject(border);
-    SelectObject(mem, oldBmp);
-
-    // Mask: 1 bits are transparent. Start all-transparent, draw the opaque
-    // rounded square in black.
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
-    HDC mdc = CreateCompatibleDC(screen);
-    HGDIOBJ oldMask = SelectObject(mdc, mask);
-    HBRUSH white = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
-    RECT full{0, 0, size, size};
-    FillRect(mdc, &full, white);
-    HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-    SelectObject(mdc, black);
-    RoundRect(mdc, 0, 0, size - 1, size - 1, 8, 8);
-    SelectObject(mdc, oldMask);
-    DeleteDC(mdc);
-
-    ICONINFO ii{};
-    ii.fIcon = TRUE;
-    ii.hbmColor = bmp;
-    ii.hbmMask = mask;
+    constexpr int size = 32;
+    auto fallback = []() { return CopyIcon(LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION))); };
+    LayeredSurface surface;
+    if (!surface.create(size, size)) return fallback();
+    {
+        Bitmap pixels(size, size, size * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
+        if (pixels.GetLastStatus() != Ok) return fallback();
+        Graphics g(&pixels);
+        if (g.GetLastStatus() != Ok) return fallback();
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        GraphicsPath tile;
+        roundRectPath(tile, RectF(1,1,size-2,size-2), 8);
+        SolidBrush glass(Color(255,22,22,26));
+        g.FillPath(&glass,&tile);
+        drawLumiereStar(g,size/2.0f,size/2.0f,13.5f,false);
+        g.Flush(FlushIntentionSync);
+        if (g.GetLastStatus() != Ok) return fallback();
+    }
+    // AND mask also documents fully transparent pixels for legacy icon drawing.
+    // 32 monochrome pixels occupy four bytes per scanline (word aligned).
+    BYTE maskBits[size * size / 8]{};
+    const BYTE* color = static_cast<const BYTE*>(surface.bits);
+    for (int y=0; y<size; ++y) for (int x=0; x<size; ++x) {
+        if (color[(y*size+x)*4+3] == 0) maskBits[y*(size/8)+x/8] |= static_cast<BYTE>(0x80 >> (x%8));
+    }
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, maskBits);
+    if (!mask) return fallback();
+    // CreateIconIndirect copies the bitmaps; neither must be selected into a DC.
+    SelectObject(surface.memDC, surface.originalBitmap);
+    surface.originalBitmap = nullptr;
+    ICONINFO ii{}; ii.fIcon = TRUE; ii.hbmColor = surface.dib; ii.hbmMask = mask;
     HICON icon = CreateIconIndirect(&ii);
-
-    DeleteObject(bmp);
     DeleteObject(mask);
-    SelectObject(mem, oldBmp);
-    DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
-    return icon;
+    return icon ? icon : fallback();
 }
 
 constexpr UINT WM_APP_TRAY = WM_APP + 2;
@@ -3398,7 +3482,8 @@ constexpr UINT ID_TRAY_RECUSAR = 1007;
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
-    e->trayIconHandle = createTrayIcon();
+    if (!e->trayIconHandle) e->trayIconHandle = createTrayIcon();
+    if (!e->trayIconHandle) return;
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = e->hostHwnd;
@@ -3472,7 +3557,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_MOUSEMOVE: {
-        if (!e) break;
+        if (!e || !e->pillVisible.load()) break;
         int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
         int hit = 0;
         {
@@ -3493,7 +3578,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSELEAVE:
-        if (e && e->pillHoverButton != 0) {
+        if (e && e->pillVisible.load() && e->pillHoverButton != 0) {
             e->pillHoverButton = 0;
             renderPill(e);
         }
@@ -3505,36 +3590,30 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         break;
     case WM_LBUTTONDOWN: {
-        if (!e) break;
-        int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+        if (!e || !e->pillVisible.load()) break;
+        int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam), action = 0;
         {
             std::lock_guard<std::mutex> lock(e->pillRectMutex);
             auto inside = [&](const RECT& rc) {
                 return rc.left > 0 && x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
             };
-            if (inside(e->pillApproveRectLocal)) {
-                fireAction(e, 2, e->confirmId.c_str());
-                postCommand(e, [e, id=e->confirmId] {
-                    if (e->pillState == 4 && e->confirmId == id) hidePill(e);
-                });
-                return 0;
-            }
-            if (inside(e->pillDenyRectLocal)) {
-                fireAction(e, 3, e->confirmId.c_str());
-                postCommand(e, [e, id=e->confirmId] {
-                    if (e->pillState == 4 && e->confirmId == id) hidePill(e);
-                });
-                return 0;
-            }
-            if (inside(e->pillStopRectLocal)) {
-                fireAction(e, 1, "");
-                return 0;
-            }
+            if (e->pillState == 4 && !e->confirmId.empty()) {
+                if (inside(e->pillApproveRectLocal)) action = 2;
+                else if (inside(e->pillDenyRectLocal)) action = 3;
+            } else if (inside(e->pillStopRectLocal)) action = 1;
         }
-        // A click takes a failure or a notice away before its time.
-        if (e->pillHolding) hidePill(e);
+        // Remove the current controls before routing a decision; queued double
+        // clicks cannot repeat that decision. The absolute deadline is rechecked.
+        if (action == 2 || action == 3) finishPillDecision(e, action);
+        else if (action == 1) fireAction(e, 1, "");
+        else if (e->pillHolding) hidePill(e);
         return 0;
     }
+    case WM_DPICHANGED:
+        // Recompute after Win32 finishes the monitor transition; never publish
+        // a nested bitmap while UpdateLayeredWindow is still moving the HWND.
+        if (e) postCommand(e, [e] { if (e->pillVisible.load()) renderPill(e); });
+        return 0;
     case WM_TIMER:
         if (wParam == IDT_INPUT_BACK && e) {
             KillTimer(hwnd, IDT_INPUT_BACK);
@@ -3546,21 +3625,14 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         if (wParam == IDT_PILL_ANIM && e) {
+            if (!e->pillVisible.load()) return 0;
             e->pillAnimPhase++;
             if (e->pillState == 4) {
-                // 100ms tick -> decrement the seconds countdown once/sec.
-                if (e->pillAnimPhase % 10 == 0) {
-                    e->confirmRemaining--;
-                    if (e->confirmRemaining <= 0) {
-                        fireAction(e, 3, e->confirmId.c_str());
-                        postCommand(e, [e, id=e->confirmId] {
-                    if (e->pillState == 4 && e->confirmId == id) hidePill(e);
-                });
-                        return 0;
-                    }
-                }
+                const ULONGLONG now = GetTickCount64();
+                if (now >= e->confirmDeadline) { finishPillDecision(e, 3); return 0; }
+                e->confirmRemaining = static_cast<int>((e->confirmDeadline - now + 999) / 1000);
             }
-            if (e->pillVisible.load() && (e->animatePill || e->pillState == 4)) renderPill(e);
+            if (e->animatePill || e->pillState == 4) renderPill(e);
             return 0;
         }
         break;
@@ -3594,7 +3666,7 @@ LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_TIMER:
         if (wParam == IDT_ANSWER_READ) {
-            hideAnswer(e);
+            if (e->answerComplete && e->answerReadUntil && GetTickCount64() >= e->answerReadUntil) hideAnswer(e);
             return 0;
         }
         break;
@@ -3614,11 +3686,13 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_TIMER:
         if (!e) break;
         if (wParam == IDT_HIGHLIGHT_PULSE) {
+            if (!e->animatePill || !e->hlVisible) return 0;
             e->hlPhase++;
             renderHighlight(e);
             return 0;
         }
         if (wParam == IDT_POINTER_PULSE) {
+            if (!e->animatePill || e->ptrMode == 0) return 0;
             e->ptrPhase++;
             renderPointer(e);
             return 0;
@@ -3633,6 +3707,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
+    case WM_DISPLAYCHANGE:
     case WM_DWMCOMPOSITIONCHANGED:
         if (e) {
             readVisualPreferences(e);
@@ -3640,10 +3715,28 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
             if (e->pillHwnd && e->pillVisible.load()) {
                 const int st=e->pillState;
-                if (st == 4 || (e->animatePill && (st == 1 || st == 2 || st == 3 || st == 8)))
-                    SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
-                else KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+                if (st == 4 || (e->animatePill && (st == 1 || st == 2 || st == 3 || st == 8))) {
+                    if (!SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr) && st == 4) {
+                        finishPillDecision(e, 3); break;
+                    }
+                } else KillTimer(e->pillHwnd, IDT_PILL_ANIM);
                 renderPill(e);
+            }
+            if (e->answerVisible) renderAnswer(e);
+            if (e->highlightHwnd) {
+                KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
+                if (e->hlVisible) {
+                    renderHighlight(e);
+                    if (e->animatePill && e->hlStyle == 2) SetTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE, 50, nullptr);
+                }
+            }
+            if (e->pointerHwnd) {
+                KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
+                // clearMarks may intentionally have hidden the pointer for this turn.
+                if (IsWindowVisible(e->pointerHwnd) && e->ptrMode != 0) {
+                    renderPointer(e);
+                    if (e->animatePill && e->ptrMode != 1) SetTimer(e->pointerHwnd, IDT_POINTER_PULSE, 50, nullptr);
+                }
             }
         }
         break;
@@ -3838,16 +3931,16 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
     }
     removeTrayIcon(e);
-    if (e->trayIconHandle) {
-        DestroyIcon(e->trayIconHandle);
-        e->trayIconHandle = nullptr;
-    }
     closeSelectPopup(e);
     if (e->invocationEdit) {
         RemoveWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1);
     }
     if (e->invocationHwnd) DestroyWindow(e->invocationHwnd);
     if (e->settingsHwnd) DestroyWindow(e->settingsHwnd);
+    if (e->trayIconHandle) {
+        DestroyIcon(e->trayIconHandle);
+        e->trayIconHandle = nullptr;
+    }
     freeSettingsFonts(e);
     if (e->invocationFont) { DeleteObject(e->invocationFont); e->invocationFont = nullptr; }
     if (e->invocationMonoFont) { DeleteObject(e->invocationMonoFont); e->invocationMonoFont = nullptr; }
@@ -3928,11 +4021,12 @@ void versailles_win_ui_overlay_show(void* handle, int state_code, const char* ti
             // Expose the state name but not private request/response text in the window title.
             SetWindowTextW(e->pillHwnd,stateLabel(state_code));
             NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,e->pillHwnd,OBJID_WINDOW,CHILDID_SELF);
-            renderPill(e);
+            if (!renderPill(e)) return;
             UINT holdMs = state_code == 8 ? 1250 : e->pillHolding ? (state_code == 7 ? 6000 : 3000) : (state_code == 0 ? 1500 : 0);
             e->readUntil = holdMs ? GetTickCount64() + holdMs : 0;
-            if (holdMs) SetTimer(e->pillHwnd, IDT_PILL_READ, holdMs, nullptr);
-            else KillTimer(e->pillHwnd, IDT_PILL_READ);
+            if (holdMs) {
+                if (!SetTimer(e->pillHwnd, IDT_PILL_READ, holdMs, nullptr)) { hidePill(e); return; }
+            } else KillTimer(e->pillHwnd, IDT_PILL_READ);
             if (e->animatePill && (state_code == 1 || state_code == 2 || state_code == 3 || state_code == 8))
                 SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
             else KillTimer(e->pillHwnd, IDT_PILL_ANIM);
@@ -3972,9 +4066,11 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
         if (is_complete) {
             e->answerAutoScroll = false;
             size_t readMs = (std::min<size_t>)((std::max<size_t>)(wideFromUtf8(text).size() * 60, 6000), 60000);
+            e->answerReadUntil = GetTickCount64() + readMs;
             SetTimer(e->answerHwnd, IDT_ANSWER_READ, static_cast<UINT>(readMs), nullptr);
         } else {
             e->answerAutoScroll = true;
+            e->answerReadUntil = 0;
             KillTimer(e->answerHwnd, IDT_ANSWER_READ);
         }
         renderAnswer(e);
@@ -3995,7 +4091,8 @@ void versailles_win_ui_overlay_highlight(void* handle, double x, double y, doubl
         e->hlVisible = (width > 0 && height > 0);
         if (e->hlVisible) {
             renderHighlight(e);
-            SetTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE, style == 2 ? 50 : 500, nullptr);
+            KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
+            if (e->animatePill && style == 2) SetTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE, 50, nullptr);
         } else {
             if (e->highlightHwnd) ShowWindow(e->highlightHwnd, SW_HIDE);
             KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
@@ -4022,7 +4119,8 @@ void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode
             KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
         } else {
             renderPointer(e);
-            SetTimer(e->pointerHwnd, IDT_POINTER_PULSE, 50, nullptr);
+            KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
+            if (e->animatePill && mode != 1) SetTimer(e->pointerHwnd, IDT_POINTER_PULSE, 50, nullptr);
         }
     });
 }
@@ -4051,9 +4149,10 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         KillTimer(e->pillHwnd, IDT_PILL_READ);
         hideAnswer(e);
         e->confirmRemaining = timeout_seconds > 0 ? timeout_seconds : 30;
+        e->confirmDeadline = GetTickCount64() + static_cast<ULONGLONG>(e->confirmRemaining) * 1000;
         e->pillState = 4;
-        renderPill(e);
-        SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
+        if (!renderPill(e)) return;
+        if (!SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr)) finishPillDecision(e, 3);
     });
 }
 
