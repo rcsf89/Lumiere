@@ -132,6 +132,10 @@ const Gdiplus::Color kInfoBadgeBorder = Gdiplus::Color(72, 59, 130, 246);
 // Engine state
 // ---------------------------------------------------------------------------
 
+enum class GlassDensity : DWORD { original = 0, dense = 1, opaque = 2 };
+constexpr wchar_t kAppearanceKey[] = L"Software\\Lumiere\\Appearance";
+constexpr wchar_t kGlassDensityValue[] = L"GlassDensity";
+
 struct UiEngine {
     // Threading
     std::atomic<unsigned> owners{1}; // caller; one more is handed to the native thread on launch
@@ -177,7 +181,8 @@ struct UiEngine {
     int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
     std::atomic<bool> pillVisible{false};
     unsigned int pillAnimPhase = 0;
-    bool animatePill = false, contrastPill = false, allowGlass = false;
+    bool animatePill = false, contrastPill = false, allowGlass = false, systemAllowsGlass = false;
+    GlassDensity glassDensity = GlassDensity::original;
     ULONGLONG readUntil = 0; // Protect a new card from stale WM_TIMER messages.
     bool pillHolding = false; // a failure or a notice still being read
 
@@ -348,6 +353,32 @@ void requestStop(UiEngine* e) {
     if (id) PostThreadMessageW(id, WM_QUIT, 0, 0);
 }
 
+GlassDensity readGlassDensity() {
+    DWORD value=0,bytes=sizeof(value);
+    // No registry key is created when the UI starts. Unknown/missing values use the original glass.
+    if (RegGetValueW(HKEY_CURRENT_USER,kAppearanceKey,kGlassDensityValue,RRF_RT_REG_DWORD,
+        nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value) || value>static_cast<DWORD>(GlassDensity::opaque))
+        return GlassDensity::original;
+    return static_cast<GlassDensity>(value);
+}
+
+bool writeGlassDensity(GlassDensity density) {
+    // Called only for an explicitly selected native appearance menu command.
+    HKEY key=nullptr;
+    const DWORD value=static_cast<DWORD>(density);
+    if (value>static_cast<DWORD>(GlassDensity::opaque)) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,kAppearanceKey,0,nullptr,REG_OPTION_NON_VOLATILE,
+        KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
+    const LONG result=RegSetValueExW(key,kGlassDensityValue,0,REG_DWORD,
+        reinterpret_cast<const BYTE*>(&value),sizeof(value));
+    RegCloseKey(key);
+    return result==ERROR_SUCCESS;
+}
+
+void refreshEffectiveGlass(UiEngine* e) {
+    e->allowGlass=e->systemAllowsGlass && e->glassDensity!=GlassDensity::opaque;
+}
+
 void readVisualPreferences(UiEngine* e) {
     BOOL animate = FALSE, composition = FALSE;
     HIGHCONTRASTW hc{}; hc.cbSize = sizeof(hc);
@@ -357,8 +388,10 @@ void readVisualPreferences(UiEngine* e) {
     DWORD setting = 1, bytes = sizeof(setting);
     const LONG read = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &setting, &bytes);
-    e->allowGlass = !e->contrastPill && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition
+    e->systemAllowsGlass = !e->contrastPill && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition
                  && ((read == ERROR_FILE_NOT_FOUND) || (read == ERROR_SUCCESS && setting != 0));
+    e->glassDensity=readGlassDensity();
+    refreshEffectiveGlass(e);
 }
 
 void applySettingsOpacity(UiEngine* e) {
@@ -368,7 +401,8 @@ void applySettingsOpacity(UiEngine* e) {
     LONG_PTR style = GetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE);
     if (e->allowGlass) {
         if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-        if (SetLayeredWindowAttributes(e->settingsHwnd, 0, 222, LWA_ALPHA)) return;
+        const BYTE alpha=e->glassDensity==GlassDensity::dense ? 240 : 222;
+        if (SetLayeredWindowAttributes(e->settingsHwnd, 0, alpha, LWA_ALPHA)) return;
     }
     SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
     RedrawWindow(e->settingsHwnd, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
@@ -1871,7 +1905,7 @@ void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast) {
 void hidePill(UiEngine* e);
 void closeConfirmationReview(UiEngine* e);
 void closeTrainingPreview(UiEngine* e);
-void requestTrainingPreview(UiEngine* e);
+void requestTrainingPreview(UiEngine* e, const char* scenario);
 void showTrainingPreview(UiEngine* e, const std::string& requestId, const std::string& text, bool isPreview);
 void updateConfirmationReview(UiEngine* e);
 bool showConfirmationReview(UiEngine* e);
@@ -1960,13 +1994,16 @@ bool renderPill(UiEngine* e) {
     const COLORREF background = highContrast ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
     // Maintain contrast for decisions and errors. The neutral veil of normal states
     // lets the actual wallpaper through; white rim/reflection do not tint it gold.
-    const BYTE alpha = e->allowGlass && e->pillState != 4 && e->pillState != 7 ? 177 : 255;
+    // Confirmation/error stay opaque under every appearance preference.
+    const BYTE alpha = e->allowGlass && e->pillState != 4 && e->pillState != 7
+        ? (e->glassDensity==GlassDensity::dense ? 218 : 177) : 255;
     SolidBrush veil(colorFromRgb(background, alpha)); g.FillPath(&veil,&cardPath);
     Pen rim(highContrast ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) : Color(110,215,221,231),px(1));
     g.DrawPath(&rim,&cardPath);
     if (e->allowGlass && e->pillState != 4) {
         const auto saved = g.Save(); g.SetClip(&cardPath);
-        LinearGradientBrush reflection(RectF(card.X,card.Y,card.Width,card.Height),Color(52,255,255,255),
+        const BYTE sheen=e->glassDensity==GlassDensity::dense ? 26 : 52;
+        LinearGradientBrush reflection(RectF(card.X,card.Y,card.Width,card.Height),Color(sheen,255,255,255),
                                        Color(0,255,255,255),LinearGradientModeForwardDiagonal);
         g.FillRectangle(&reflection,card); g.Restore(saved);
     }
@@ -2339,7 +2376,8 @@ void renderAnswer(UiEngine* e) {
     }
     const COLORREF background = e->contrastPill ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
     const COLORREF foreground = e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary;
-    SolidBrush cardBrush(colorFromRgb(background, e->allowGlass ? 246 : 255));
+    const BYTE answerAlpha=e->allowGlass ? (e->glassDensity==GlassDensity::dense ? 252 : 246) : 255;
+    SolidBrush cardBrush(colorFromRgb(background, answerAlpha));
     g.FillPath(&cardBrush, &cardPath);
     Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : coss::kPillBorder), 1.0f);
     g.DrawPath(&cardBorder, &cardPath);
@@ -3150,7 +3188,8 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     g.FillRectangle(&bgBrush, 0, 0, L.clientW, L.clientH);
     if (e->allowGlass) {
         const RectF header(0.0f,0.0f,static_cast<REAL>(L.clientW),px(60));
-        LinearGradientBrush reflection(header, Color(28,255,255,255),Color(0,255,255,255),LinearGradientModeForwardDiagonal);
+        const BYTE sheen=e->glassDensity==GlassDensity::dense ? 14 : 28;
+        LinearGradientBrush reflection(header, Color(sheen,255,255,255),Color(0,255,255,255),LinearGradientModeForwardDiagonal);
         g.FillRectangle(&reflection,header);
     }
     if (!fTitle || !fHeading || !fLabel || !fBody || !fSmall) return;
@@ -3738,7 +3777,12 @@ constexpr UINT ID_TRAY_PARAR = 1005;
 constexpr UINT ID_TRAY_SAIR = 1006;
 constexpr UINT ID_TRAY_RECUSAR = 1007;
 constexpr UINT ID_TRAY_REVIEW = 1008;
-constexpr UINT ID_TRAY_TRAINING = 1009;
+constexpr UINT ID_TRAY_TRAINING_TEXT = 1009;
+constexpr UINT ID_TRAY_TRAINING_NAVIGATION = 1010;
+constexpr UINT ID_TRAY_TRAINING_SENSITIVE = 1011;
+constexpr UINT ID_TRAY_GLASS_ORIGINAL = 1012;
+constexpr UINT ID_TRAY_GLASS_DENSE = 1013;
+constexpr UINT ID_TRAY_GLASS_OPAQUE = 1014;
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
@@ -3770,6 +3814,34 @@ void removeTrayIcon(UiEngine* e) {
     e->trayAdded = false;
 }
 
+void appearanceNotice(UiEngine* e,const wchar_t* text) {
+    if (!e || !e->trayAdded || !e->hostHwnd) return;
+    NOTIFYICONDATAW nid{}; nid.cbSize=sizeof(nid); nid.hWnd=e->hostHwnd; nid.uID=1;
+    nid.uFlags=NIF_INFO; nid.dwInfoFlags=NIIF_INFO | NIIF_NOSOUND;
+    wcscpy_s(nid.szInfoTitle,L"Apar\u00eancia do Lumi\u00e8re");
+    wcscpy_s(nid.szInfo,text);
+    Shell_NotifyIconW(NIM_MODIFY,&nid);
+}
+
+void changeGlassDensity(UiEngine* e,GlassDensity density) {
+    // TrackPopupMenu has a nested message loop: recheck after selection, never
+    // repaint or move a live decision as a side effect of a style preference.
+    if (!e || e->stopRequested.load()) return;
+    if (e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd) {
+        appearanceNotice(e,L"Termina o pedido atual antes de alterar a apar\u00eancia."); return;
+    }
+    if (e->glassDensity==density) return;
+    if (!writeGlassDensity(density)) {
+        appearanceNotice(e,L"N\u00e3o consegui guardar a prefer\u00eancia. Mantive a anterior."); return;
+    }
+    e->glassDensity=density;
+    refreshEffectiveGlass(e);
+    applySettingsOpacity(e);
+    if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
+    if (e->pillHwnd && e->pillVisible.load()) renderPill(e);
+    if (e->answerVisible) renderAnswer(e);
+}
+
 void showTrayMenu(UiEngine* e) {
     HMENU menu = CreatePopupMenu();
     const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
@@ -3784,10 +3856,32 @@ void showTrayMenu(UiEngine* e) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Defini\u00e7\u00f5es\u2026");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Configura\u00e7\u00e3o inicial\u2026");
+    const bool appearanceBusy=e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd;
+    if (HMENU appearance=CreatePopupMenu()) {
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_ORIGINAL,L"Vidro original (predefinido)");
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_DENSE,L"Vidro mais denso (maior legibilidade)");
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_OPAQUE,L"Fundo opaco");
+        CheckMenuRadioItem(appearance,ID_TRAY_GLASS_ORIGINAL,ID_TRAY_GLASS_OPAQUE,
+            ID_TRAY_GLASS_ORIGINAL+static_cast<UINT>(e->glassDensity),MF_BYCOMMAND);
+        if (!e->systemAllowsGlass) {
+            AppendMenuW(appearance,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(appearance,MF_STRING | MF_GRAYED,0,L"O Windows exige fundo opaco neste momento");
+        }
+        if (!AppendMenuW(menu,MF_POPUP | MF_STRING | (appearanceBusy ? MF_GRAYED : 0),
+            reinterpret_cast<UINT_PTR>(appearance),appearanceBusy ? L"Apar\u00eancia indispon\u00edvel durante um pedido" : L"&Apar\u00eancia"))
+            DestroyMenu(appearance);
+    }
     const bool realBusy = e->pillState != 0 || e->queuedConfirmations.load() || e->trainingRequested;
-    AppendMenuW(menu,realBusy ? MF_STRING | MF_GRAYED : MF_STRING,ID_TRAY_TRAINING,
-        e->trainingRequested ? L"A preparar a demonstra\u00e7\u00e3o\u2026" :
-        realBusy ? L"Treino indispon\u00edvel durante um pedido" : L"&Treino - demonstra\u00e7\u00e3o sem efeitos\u2026");
+    if (realBusy) {
+        AppendMenuW(menu,MF_STRING | MF_GRAYED,ID_TRAY_TRAINING_TEXT,
+            e->trainingRequested ? L"A preparar a demonstra\u00e7\u00e3o\u2026" : L"Treino indispon\u00edvel durante um pedido");
+    } else if (HMENU training=CreatePopupMenu()) {
+        AppendMenuW(training,MF_STRING,ID_TRAY_TRAINING_TEXT,L"Texto (exemplo fict\u00edcio)");
+        AppendMenuW(training,MF_STRING,ID_TRAY_TRAINING_NAVIGATION,L"Navega\u00e7\u00e3o expl\u00edcita (exemplo fict\u00edcio)");
+        AppendMenuW(training,MF_STRING,ID_TRAY_TRAINING_SENSITIVE,L"A\u00e7\u00f5es sens\u00edveis (recusadas no exemplo)");
+        if (!AppendMenuW(menu,MF_POPUP | MF_STRING,reinterpret_cast<UINT_PTR>(training),L"&Treino - demonstra\u00e7\u00e3o sem efeitos"))
+            DestroyMenu(training);
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar o assistente");
     AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, L"Sair");
@@ -3813,7 +3907,12 @@ void showTrayMenu(UiEngine* e) {
     case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
     case ID_TRAY_CONFIG: fireAction(e, 7, ""); break;
     case ID_TRAY_ONBOARDING: fireAction(e, 8, ""); break;
-    case ID_TRAY_TRAINING: requestTrainingPreview(e); break;
+    case ID_TRAY_TRAINING_TEXT: requestTrainingPreview(e,"text"); break;
+    case ID_TRAY_TRAINING_NAVIGATION: requestTrainingPreview(e,"navigation"); break;
+    case ID_TRAY_TRAINING_SENSITIVE: requestTrainingPreview(e,"sensitive"); break;
+    case ID_TRAY_GLASS_ORIGINAL: changeGlassDensity(e,GlassDensity::original); break;
+    case ID_TRAY_GLASS_DENSE: changeGlassDensity(e,GlassDensity::dense); break;
+    case ID_TRAY_GLASS_OPAQUE: changeGlassDensity(e,GlassDensity::opaque); break;
     case ID_TRAY_PARAR: closeTrainingPreview(e); fireAction(e, 1, ""); break;
     case ID_TRAY_SAIR: fireAction(e, 9, ""); break;
     default: break;
@@ -4146,15 +4245,13 @@ void closeTrainingPreview(UiEngine* e) {
     if (font) DeleteObject(font);
 }
 
-void requestTrainingPreview(UiEngine* e) {
+void requestTrainingPreview(UiEngine* e,const char* scenario) {
+    if (!scenario || (std::strcmp(scenario,"text") && std::strcmp(scenario,"navigation") &&
+        std::strcmp(scenario,"sensitive"))) return;
     if (!trainingCanOpen(e)) { trainingNotice(e,true); return; }
     if (e->trainingRequested) return;
-    if (e->trainingHwnd) {
-        ShowWindow(e->trainingHwnd,SW_RESTORE);
-        SetForegroundWindow(e->trainingHwnd);
-        SetFocus(e->trainingText);
-        return;
-    }
+    // Each selection is a new fixed example; close only the previous training HWND.
+    closeTrainingPreview(e);
     if (e->trainingRequestSerial == ~static_cast<ULONGLONG>(0)) { trainingNotice(e,false); return; }
     ++e->trainingRequestSerial;
     e->trainingRequested = true;
@@ -4162,9 +4259,9 @@ void requestTrainingPreview(UiEngine* e) {
     if (!SetTimer(e->hostHwnd,IDT_TRAINING_WAIT,10000,nullptr)) {
         closeTrainingPreview(e); trainingNotice(e,false); return;
     }
-    // Only the explicit preview nonce, never real confirmation IDs, text or commands.
-    const std::string requestId=std::to_string(e->trainingRequestSerial);
-    fireAction(e,13,requestId.c_str());
+    // Only the explicit preview nonce and fixed scenario, never real confirmation IDs, text or commands.
+    const std::string request=std::to_string(e->trainingRequestSerial)+":"+scenario;
+    fireAction(e,13,request.c_str());
 }
 
 void relayoutTrainingPreview(UiEngine* e, bool fontChanged) {

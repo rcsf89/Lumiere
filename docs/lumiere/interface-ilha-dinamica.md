@@ -58,7 +58,7 @@ Nenhuma destas verificações foi corrida; são critérios de aceitação da imp
 
 ## Treino na interface (demonstração sem efeitos)
 
-Na bandeja, «Treino - demonstração sem efeitos» pede explicitamente a pré-visualização fictícia integrada no runtime. É uma janela nativa isolada, com título e cabeçalho próprios, área de texto só de leitura e botão «Fechar»; Tab, leitura por tecnologia assistiva e Esc ficam disponíveis. Nunca reutiliza a cápsula, a apresentação de respostas, o identificador de uma confirmação ou os controlos de aprovação reais. O único evento novo é o pedido de pré-visualização, com um identificador sequencial exclusivo de treino (sem conteúdo de uma ação); a janela não tem controlos que executem, autorizem, enviem texto a um fornecedor, abram microfone ou capturem ecrã.
+Na bandeja, «Treino - demonstração sem efeitos» permite escolher explicitamente uma das três pré-visualizações fictícias integradas no runtime: texto, navegação explícita ou ações sensíveis recusadas no exemplo. A seleção de outro cenário fecha apenas a demonstração anterior e abre um novo pedido de treino com identificador próprio. É uma janela nativa isolada, com título e cabeçalho próprios, área de texto só de leitura e botão «Fechar»; Tab, leitura por tecnologia assistiva e Esc ficam disponíveis. Nunca reutiliza a cápsula, a apresentação de respostas, o identificador de uma confirmação ou os controlos de aprovação reais. O único evento novo é o pedido de pré-visualização, com um identificador sequencial exclusivo de treino e um cenário fixo (`nonce:text`, `nonce:navigation` ou `nonce:sensitive`, sem conteúdo de uma ação); a janela não tem controlos que executem, autorizem, enviem texto a um fornecedor, abram microfone ou capturem ecrã.
 
 A opção fica indisponível durante um estado real ocupado ou uma confirmação enfileirada. A resposta só é aceite se corresponder ao identificador do pedido de treino atual; é descartada se pertencer a um pedido anterior, se tiver sido invalidada ou se ultrapassar o prazo local de dez segundos. Uma recusa do runtime só mostra um aviso neutro da bandeja, sem abrir ou focar uma janela. A janela não é apresentada por cima de uma confirmação e fecha antes de uma nova ação real, ativação da barra de comandos, resposta ao vivo ou confirmação. Quando a operação está indisponível, o menu indica o motivo e pode surgir um pequeno aviso da bandeja; as notificações dependem das preferências do Windows. A estrela 07 é o ícone da janela, sem animações ou alteração do vidro da Ilha Dinâmica.
 
@@ -82,3 +82,28 @@ A abertura e gravação normal das definições não altera a preferência de vo
 | JSON sem campo do ID, controlo não criado ou seleção inválida | Configuração indisponível | Omitir campo | Sem seleção válida, nada é alterado |
 
 Validar ainda em Windows isolado: teclado e Narrador, nomes longos/iguais e caracteres Unicode, alteração de idioma, abrir/gravar sem tocar no seletor, remover voz instalada entre abertura e gravação, Cancelar e reabrir, 100/150/200% de DPI. Não foram efetuadas audições, enumerações de voz no computador do Rui, compilação ou testes executáveis nesta etapa.
+
+## Aparência: vidro original, denso ou opaco
+
+Na bandeja, «Aparência» oferece três escolhas independentes das definições de IA e de voz. O desenho original mantém-se predefinido, neutro e fumado; a estrela 07 é o único elemento dourado da identidade visual. Não se adicionam cores, animações ou opções que tornem a escuta mais chamativa. A posição e dimensões dos cartões, os botões e as decisões de segurança não mudam.
+
+| Preferência | Cápsula (alfa da base / reflexo) | Resposta (alfa da base) | Definições (alfa da janela / reflexo do cabeçalho) |
+| --- | --- | --- | --- |
+| Vidro original (predefinido) | 177 / 52 | 246 | 222 / 28 |
+| Vidro mais denso (maior legibilidade) | 218 / 26 | 252 | 240 / 14 |
+| Fundo opaco | 255 / sem reflexo de vidro | 255 | 255 / sem reflexo de vidro |
+
+Os valores são parâmetros de composição de 0–255, não medições de contraste; a leitura depende do fundo real e do compositor. A opção opaca continua a ter esquinas arredondadas e sombra exterior. Os cartões de confirmação e erro mantêm sempre a base opaca. Alto contraste, transparência desativada no Windows ou ausência de composição suportada prevalecem sobre os três níveis, sem reescrever a preferência guardada; a bandeja indica quando o Windows impõe o fundo opaco. Não há aumento de transparência acima do original.
+
+A escolha é guardada localmente por instalação/perfil de utilizador, na chave própria `HKCU\Software\Lumiere\Appearance`, valor DWORD `GlassDensity` (0, 1, 2). A aplicação apenas lê essa chave ao arrancar; não a cria ao iniciar nem altera as definições globais do Windows. Só uma escolha diferente no menu pode escrever esse valor; uma gravação falhada preserva a preferência ativa e mostra um aviso quando disponível. Valores em falta, inválidos ou de tipo incorreto utilizam o desenho original. A opção fica suspensa durante pedidos reais ou confirmações pendentes/enfileiradas e o estado é revalidado depois de fechar o menu. Não são alterados provedores, credenciais, áudio, autorizações, textos ou telemetria.
+
+### Checklist de regressões (por validar no Windows autorizado)
+
+- Perfil novo sem a chave: vidro original, nenhum valor criado apenas ao arrancar; confirmar que a lista marca o nível correto ao abrir novamente a bandeja.
+- Selecionar vidro denso e depois opaco: reflexos mais discretos, maior opacidade das mesmas janelas; guardar/reabrir, escolher o original e confirmar persistência exclusivamente da preferência visual. Falha de escrita não deve alterar a aparência ativa nem criar autorizações.
+- Testar cada nível com fundos claros/escuros, DPI 100/150/200%, diferentes monitores, texto comprido e zoom/tamanho de texto do sistema. Contraste/DSR/legibilidade ainda requerem ensaio; não alegar medições nem classificação de acessibilidade concluída.
+- Alternar alto contraste, transparência do Windows e redução de movimento: fundo opaco quando imposto, preferência pessoal preservada para depois; só as barras de áudio se mexem ao ouvir, ícone e moldura não animam. Confirmar que os controlos de recusa/paragem permanecem visíveis.
+- Abrir o menu antes de se enfileirar uma confirmação, tentar selecionar aparência enquanto o pedido chega: recusar mudança, não reutilizar nem dispensar a decisão. A vista nativa de confirmação e o treino continuam a usar controlos do sistema, sem adotar este alfa.
+- Escolher os três cenários de treino consecutivamente: rótulos explícitos, resumo fictício, zero efeitos reais, novo identificador por escolha; resposta de cenário anterior não substitui a atual. Tentar treino ocupado e verificar que recusa não altera foco nem abre janela. Esc/Fechar só afetam a demonstração.
+
+Este trabalho foi revisto por leitura dos ficheiros e do diff. Não se compilou, correu a aplicação, alteraram preferências num Windows real ou executaram os ensaios acima.

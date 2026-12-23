@@ -159,7 +159,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  10 = settings saved (payload = JSON object)
 //  11 = settings test connection (payload = JSON object)
 //  12 = invocation cancelled
-//  13 = explicit request for the isolated, fictitious training preview (payload = decimal request nonce)
+//  13 = explicit request for the isolated, fictitious training preview (payload = nonce:text|navigation|sensitive)
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
