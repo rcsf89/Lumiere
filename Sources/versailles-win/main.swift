@@ -1052,11 +1052,16 @@ func runRuntime(task: String, flags: [String]) async throws -> Int {
     }
     await box.assembly?.start()
     await box.assembly?.submitText(task)
-    await box.assembly?.stop()
+    // The active journal belongs to this real session; take only its aggregate
+    // before tearing down the session, not a reference to its argument-bearing history.
+    let summary: MinimalActionSummary?
     if flags.contains("--action-summary"), let assembly = box.assembly {
-        let summary = await assembly.journal.minimizedSummary()
-        print(summary.localText)
+        summary = await assembly.journal.minimizedSummary()
+    } else {
+        summary = nil
     }
+    await box.assembly?.stop()
+    if let summary { print(summary.localText) }
     host?.stop()
     return 0
 }

@@ -28,63 +28,148 @@ if GetLastError() == ERROR_ALREADY_EXISTS {
     exit(0)
 }
 
+/// Construct all real ports only in response to an explicit real invocation or settings action.
+private struct DesktopSession: Sendable {
+    let assembly: WindowsSessionAssembly
+    let meter: Task<Void, Never>
+}
+
+private final class DesktopShell: Sendable {
+    private let host: WindowsUIHost
+    private let admission = WindowsTrainingAdmission()
+    private let realSession: WindowsLazySessionSlot<DesktopSession>
+
+    init(host: WindowsUIHost) {
+        self.host = host
+        self.realSession = WindowsLazySessionSlot {
+            let assembly = WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
+            let meter = Task {
+                for await level in assembly.microphone.level {
+                    if Task.isCancelled { break }
+                    host.setAudioLevel(level)
+                }
+            }
+            return DesktopSession(assembly: assembly, meter: meter)
+        }
+    }
+
+    /// Reserve synchronously on the native UI callback, not after launching the Task.
+    private func runReal(_ operation: WindowsTrainingAdmission.RealOperation, create: Bool,
+                         work: @escaping @Sendable (WindowsSessionAssembly?) async -> Bool) {
+        guard let ticket = admission.beginReal(operation) else { return }
+        Task { [slot = realSession, gate = admission] in
+            let session: DesktopSession?
+            if create {
+                session = await slot.obtainForRealWork()
+            } else {
+                session = await slot.existing()
+            }
+            let voiceStopped = await work(session?.assembly)
+            gate.finishReal(ticket, voiceStopped: voiceStopped)
+        }
+    }
+
+    private func shutdown() async {
+        if let current = await realSession.close() {
+            current.meter.cancel()
+            await current.assembly.stop()
+        }
+        host.stop()
+        exit(0)
+    }
+
+    private func showTraining(requestID: UInt64) {
+        switch admission.beginTrainingCheck() {
+        case .busy:
+            host.showTraining(requestID: requestID, text: WindowsTrainingPresentation.busy, isPreview: false)
+        case .check(let check):
+            Task { [slot = realSession, gate = admission, host = self.host] in
+                // Merely reading an existing coordinator's readiness must never build
+                // an assembly, read configuration, open a microphone or inspect its history.
+                let sessionIdle: Bool
+                if let current = await slot.existing() {
+                    sessionIdle = await current.assembly.canPresentTraining()
+                } else {
+                    sessionIdle = true
+                }
+                let preview = sessionIdle ? WindowsTrainingPresentation.exampleText() : WindowsTrainingPresentation.busy
+                // If a real callback arrived during the state check, the ticket has
+                // been superseded. No stale simulation or error replaces a real pill.
+                gate.finishTrainingCheck(check, sessionIdle: sessionIdle) { presentation in
+                    host.showTraining(requestID: requestID,
+                                      text: presentation == .preview ? preview : WindowsTrainingPresentation.busy,
+                                      isPreview: presentation == .preview)
+                }
+            }
+        case .alreadyPending:
+            host.showTraining(requestID: requestID, text: WindowsTrainingPresentation.busy, isPreview: false)
+        case .closed:
+            break
+        }
+    }
+
+    func handle(_ action: WindowsUIAction) {
+        switch action {
+        case .hotkeyPressed:
+            host.showInvocation(focusVoice: false)
+        case .invocationTextSubmitted(let text):
+            runReal(.task, create: true) { assembly in
+                await assembly?.submitText(text)
+                return false
+            }
+        case .invocationVoiceToggle:
+            runReal(.voice, create: true) { assembly in
+                await assembly?.toggleListening()
+                return false
+            }
+        case .stopRequested:
+            // Never start a session as a consequence of a stop or a training request.
+            runReal(.stop, create: false) { assembly in
+                await assembly?.interrupt()
+                if let assembly { return !(await assembly.hasOpenVoiceRequest()) }
+                return true
+            }
+        case .openSettings, .openOnboarding:
+            let onboarding = action == .openOnboarding
+            runReal(.settings, create: true) { [host = self.host] assembly in
+                if let assembly {
+                    let stateJSON = await assembly.settingsStateJSON()
+                    host.showSettings(initialStateJSON: stateJSON, onboarding: onboarding)
+                }
+                return false
+            }
+        case .settingsSaved(let json):
+            runReal(.settings, create: true) { assembly in
+                await assembly?.applySettings(json: json)
+                return false
+            }
+        case .settingsTestConnection(let json):
+            runReal(.settings, create: true) { assembly in
+                await assembly?.testConnection(json: json)
+                return false
+            }
+        case .confirmationResolved:
+            runReal(.confirmation, create: false) { assembly in
+                assembly?.uiOverlay?.handleAction(action)
+                return false
+            }
+        case .quitRequested:
+            admission.close()
+            Task { await self.shutdown() }
+        case .trainingRequested(let requestID):
+            showTraining(requestID: requestID)
+        case .invocationCancelled:
+            break
+        }
+    }
+}
+
 let host = WindowsUIHost(enableShell: true)
-let assembly = WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
+private let shell = DesktopShell(host: host)
+host.onAction = { [shell] action in shell.handle(action) }
 
-// Microphone level drives the pill's listening animation.
-Task {
-    for await level in assembly.microphone.level {
-        host.setAudioLevel(level)
-    }
-}
-
-func showSettings(onboarding: Bool) async {
-    let stateJSON = await assembly.settingsStateJSON()
-    host.showSettings(initialStateJSON: stateJSON, onboarding: onboarding)
-}
-
-func shutdown() async {
-    await assembly.stop()
-    host.stop()
-    exit(0)
-}
-
-host.onAction = { action in
-    // Confirmations resolve inside the overlay; stop reaches onStop there
-    // (nil) so the switch below owns the session interrupt.
-    assembly.uiOverlay?.handleAction(action)
-    switch action {
-    case .hotkeyPressed:
-        host.showInvocation(focusVoice: false)
-    case .invocationTextSubmitted(let text):
-        Task { await assembly.submitText(text) }
-    case .invocationVoiceToggle:
-        Task { await assembly.toggleListening() }
-    case .stopRequested:
-        Task { await assembly.interrupt() }
-    case .openSettings:
-        Task { await showSettings(onboarding: false) }
-    case .openOnboarding:
-        Task { await showSettings(onboarding: true) }
-    case .settingsSaved(let json):
-        Task { await assembly.applySettings(json: json) }
-    case .settingsTestConnection(let json):
-        Task { await assembly.testConnection(json: json) }
-    case .quitRequested:
-        Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved:
-        break
-    }
-}
-
-Task {
-    // Reading local settings must not start observation, audio or a provider.
-    // submitText/startListening will create the session on the first explicit invocation.
-    let hasProviders = await assembly.hasEnabledProviders()
-    if !hasProviders {
-        await showSettings(onboarding: true)
-    }
-}
+// Setup is now opened explicitly through the tray. In particular a fresh install
+// can show its offline training exercise without first creating any real ports.
 
 // The native UI thread owns its own message loop; park the main thread so
 // the process (and the cooperative pool running the Tasks above) stays up.

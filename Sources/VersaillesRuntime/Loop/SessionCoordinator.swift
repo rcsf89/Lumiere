@@ -429,6 +429,15 @@ public actor SessionCoordinator {
     private var openingVoice: (id: UUID, task: Task<Void, Error>?)?
     public var isStartingOrListening: Bool { openingVoice != nil || state == .listening }
 
+    /// A read-only admission check for the separate desktop training window.
+    /// No history or ports are touched; an apparently idle pill alone is insufficient.
+    public var isIdleForTraining: Bool {
+        !hasStopped && state == .idle && activeTurnTask == nil && pendingConfirmation == nil
+            && openingVoice == nil && continuousRun == nil && requestStop == nil
+            && !isPanelListening && !isAnsweringHeld && !isExecutingStep && speakingNow == nil
+            && panelSpeech == nil && verification == nil
+    }
+
     private func cancelOpeningVoice() {
         openingVoice?.task?.cancel()
         openingVoice = nil

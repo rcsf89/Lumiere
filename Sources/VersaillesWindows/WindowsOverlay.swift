@@ -28,6 +28,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case settingsTestConnection(json: String)
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
+    /// Explicit native training menu action. Only a native request nonce, never user text.
+    case trainingRequested(requestID: UInt64)
 }
 
 /// A strong borrow spans the entire native call, without holding the admission lock.
@@ -128,6 +130,9 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 10: action = .settingsSaved(json: text)
         case 11: action = .settingsTestConnection(json: text)
         case 12: action = .invocationCancelled
+        case 13:
+            guard let id = WindowsTrainingPresentation.requestID(text) else { return }
+            action = .trainingRequested(requestID: id)
         default: return
         }
         guard native.isOpen else { return }
@@ -225,6 +230,12 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// understands (`providerType`, `baseURL`, `model`, `hasApiKey`,
     /// `sttEnabled`, `sttModel`, `silentMode`, `useBrowserHistory`,
     /// `lowersSound`, `hardwareSummary`, `permissionsSummary`).
+    /// Separate simulation window: no AgentState, confirmation card or real answer.
+    /// Native UI queues the text; it cannot emit an approval from the training window.
+    public func showTraining(requestID: UInt64, text: String, isPreview: Bool) {
+        withHandle { versailles_win_ui_show_training($0, String(requestID), text, isPreview ? 1 : 0) }
+    }
+
     public func showSettings(initialStateJSON: String, onboarding: Bool) {
         withHandle { versailles_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
     }

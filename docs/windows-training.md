@@ -12,6 +12,16 @@ O ficheiro pode conter até 128 linhas não vazias e 128 KiB. As linhas de coman
 
 A leitura opcional exige caminho absoluto em volume fixo, recusando caminhos UNC, dispositivos, volumes remotos identificados, diretórios, ligações/junções identificadas e fluxos alternativos. Confere o tamanho antes de ler e mantém o limite durante a leitura. Essas verificações são uma pré-validação, não uma garantia contra alguém substituir concorrentemente o sistema de ficheiros. Para treino sem ficheiros, usa a primeira opção. Não se repete o nome, caminho, conteúdo ou erro detalhado do ficheiro no resumo.
 
+## Demonstração na interface gráfica
+
+No ícone de Lumière da área de notificações, escolhe **Treino — demonstração sem efeitos…**. É o mesmo exercício fictício incorporado no CLI, mostrado numa janela própria de leitura. Não recebe texto do utilizador, ficheiros, imagens nem conteúdo de outro pedido. Não existem botões de autorização, execução ou confirmação real. Não é uma cápsula de «Concluído».
+
+A criação dos recursos da sessão real é agora preguiçosa: abrir o treino numa instalação nova não constrói o motor real, o catálogo, drivers, gestor de credenciais, observador nem microfone. A configuração inicial continua disponível explicitamente no menu da área de notificações; não se abre automaticamente só para preparar a demonstração.
+
+Antes de admitir uma operação real, o callback reserva-a; o treino fica indisponível durante pedidos, configuração em curso, confirmações ou preparação de voz, mesmo que a cápsula ainda não apresente atividade. Uma abertura de voz mantém a reserva até o operador escolher **Parar agente**, e o motor deve ainda reportar um estado compatível com treino. Não se interrompe um pedido real para abrir o treino: quando ocupado, só se apresenta um aviso de bandeja, nunca uma nova janela que roube o foco. Se entrar um novo pedido durante uma verificação de inatividade, o resultado atrasado do treino é descartado; o identificador decimal do pedido nativo também impede a reutilização de uma resposta entre dois pedidos de demonstração. A janela separada é fechada pela interface quando inicia um pedido real.
+
+O teste de inatividade lê apenas estado em memória de um coordenador já existente; não o cria nem lê o histórico. É uma decisão conservadora de admissão, não prova de que uma chamada ao SO já iniciada por uma sessão anterior terminou.
+
 ## Resumo após um pedido real
 
 `versailles-win run "<pedido>" [opções reais] --action-summary` apresenta um rodapé de contagens locais; funciona também com `--runtime`. Esta opção não torna o pedido num ensaio nem modifica confirmações. Não é uma certificação de conclusão. Não grava histórico adicional em disco.
@@ -20,4 +30,4 @@ A contagem não contém nomes de aplicações/ficheiros/pessoas, texto digitado,
 
 ## Validação pendente
 
-Foram escritos testes para argumentos recusados, limites, conteúdo minimizado, distinção de contexto fictício, perda de entradas detalhadas do diário e ausência de inferência de efeito. A confirmar, numa VM Windows isolada: executar treino sem configuração/modelo e com rede bloqueada, verificar que não cria drivers/utilizadores/observação nem toca no ecrã, validar rejeição de volume remoto e reparse point, e confirmar que os modos mistos terminam antes de qualquer efeito real. Validar também a contagem com um pedido sintético de aplicação local. Interface gráfica de treino e garantia de confinamento contra alterações concorrentes ao sistema de ficheiros não fazem parte deste patch.
+Foram escritos testes para argumentos recusados, limites, conteúdo minimizado, distinção de contexto fictício, perda de entradas detalhadas do diário e ausência de inferência de efeito. A confirmar, numa VM Windows isolada: executar treino sem configuração/modelo e com rede bloqueada, verificar que não cria drivers/utilizadores/observação nem toca no ecrã, validar rejeição de volume remoto e reparse point, e confirmar que os modos mistos terminam antes de qualquer efeito real. Validar também a contagem com um pedido sintético de aplicação local. A GUI tem regressões escritas para primeira abertura, admissão de pedidos reais, estado de escuta, resposta atrasada e fecho sem criar recursos. A confirmar na VM: abrir o treino antes da configuração inicial e com rede bloqueada; pedir treino durante a execução e durante a abertura do microfone; verificar que não se desloca o foco, abre microfone ou surge uma confirmação/estado de êxito reais. A garantia contra alterações concorrentes ao sistema de ficheiros continua fora do âmbito.

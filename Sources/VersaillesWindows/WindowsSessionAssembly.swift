@@ -732,6 +732,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await currentSession()?.interrupt(source: .ui)
     }
 
+    /// Checks only already existing session state; never constructs a provider, opens
+    /// a microphone or reads credentials/settings on behalf of the trainer.
+    public func canPresentTraining() async -> Bool {
+        guard let current = currentSession() else { return true }
+        return await current.isIdleForTraining
+    }
+
+    /// The shell calls this only after the person explicitly stopped real work.
+    public func hasOpenVoiceRequest() async -> Bool {
+        await currentSession()?.isStartingOrListening == true
+    }
+
     /// True when the saved configuration has at least one enabled provider.
     public func hasEnabledProviders() async -> Bool {
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
