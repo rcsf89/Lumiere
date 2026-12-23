@@ -51,7 +51,7 @@
 
 **Mínimo de evidência por ensaio:** ID, revisão completa, ID/versão da imagem, ambiente A/B/C, utilizador normal/sessão de ensaio, adaptador desligado ou condição real verificada, configuração de idioma/DPI/monitor, passos, resultado observado, estado, referência a provas **fictícias** e confirmação de reversão. Sem provas, não marcar PASSOU. Falha de isolamento, captação fora de âmbito, tentativa remota não autorizada, efeito após recusa ou perda de dados implica **paragem**; desativar/desligar a VM, conservar apenas evidência já autorizada, reverter S0 e não passar à instalação no PC pessoal.
 
-Ver também [procedimento preferido VMware Workstation Pro](qa-vmware-provisionamento.md), [alternativa de preparação do Hyper-V](qa-hyperv-provisionamento.md), [testes pendentes](testes-que-faltam-fazer.md), [distribuição](../lumiere-distribuicao-windows.md) e [limites do modo local](../lumiere-modelos-locais.md).
+Para preparar B/C, usar provisoriamente o [procedimento Hyper-V](qa-hyperv-provisionamento.md), com 8 GB de RAM e VHDX dinâmico de 120 GB como proposta sujeita à confirmação de recursos e margem para checkpoints; [VMware Workstation Pro](qa-vmware-provisionamento.md) fica como alternativa. A criação da VM e o ensaio exigem autorizações próprias. Ver também, [testes pendentes](testes-que-faltam-fazer.md), [distribuição](../lumiere-distribuicao-windows.md) e [limites do modo local](../lumiere-modelos-locais.md).
 
 ### Recurso de ícone para Windows
 
