@@ -662,7 +662,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Listening when idle/thinking, stopped when listening.
     public func toggleListening() async {
-        if await currentSession()?.state == .listening {
+        if await currentSession()?.isStartingOrListening == true {
             await stopListening()
         } else {
             await startListening()

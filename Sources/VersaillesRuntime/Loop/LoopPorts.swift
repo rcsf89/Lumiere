@@ -686,7 +686,7 @@ public protocol VoiceIO: Sendable {
     /// Separate from `events` so exhaustive `VoiceEvent` switches stay intact. Conformers
     /// without an error source keep the default empty stream from the protocol extension.
     var errors: AsyncStream<VersaillesError> { get }
-    /// Starts microphone capture and STT transcription.
+    /// Returns only after microphone capture and STT are ready; throws on failure or superseded startup.
     func startListening(locale: String, format: AudioFormat) async throws
     /// Stops microphone capture and tears down the active STT session.
     func stopListening() async
@@ -707,6 +707,7 @@ extension VoiceIO {
 extension VoicePipeline: VoiceIO {
     public func startListening(locale: String, format: AudioFormat) async throws {
         try await start(locale: locale, format: format)
+        guard isListeningNow else { throw CancellationError() }
     }
 
     public func stopListening() async {

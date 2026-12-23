@@ -420,6 +420,15 @@ public actor SessionCoordinator {
     private var voiceErrorMonitorTask: Task<Void, Never>?
     private var activityMonitorTask: Task<Void, Never>?
     private var warmUpTask: Task<Void, Never>?
+    // Preparation owns no listening UI. An explicit stop or replacement also cancels the startup task.
+    private var openingVoice: (id: UUID, task: Task<Void, Error>?)?
+    public var isStartingOrListening: Bool { openingVoice != nil || state == .listening }
+
+    private func cancelOpeningVoice() {
+        openingVoice?.task?.cancel()
+        openingVoice = nil
+    }
+
     /// The read behind a request that already ended (`verifyBehind`).
     private var verification: Task<ObservationUpdate?, Never>?
     /// The turn whose observer teardown was already launched.
@@ -614,6 +623,7 @@ public actor SessionCoordinator {
     /// coordinator for a new session (`SessionAssembly.makeSession` already does).
     public func stop() async {
         hasStopped = true
+        cancelOpeningVoice()
         isStarted = false
         // Fence and cancel in-flight detached terminal cleanups first (L-R6-3): stop()
         // must never let a late cleanup speak/teardown after shutdown.
@@ -650,70 +660,95 @@ public actor SessionCoordinator {
 
     /// Triggers listening mode and runs parallel warm-up (observer + router) without blocking listening.
     public func beginListening(locale: String? = nil) async {
-        // New turn opens: fence off any detached terminal cleanup still in flight from a
-        // previous turn so its late steps never reach the shared ports (L-R5-3).
+        guard !hasStopped, !isStartingOrListening else { return }
+        let attempt = UUID()
+        openingVoice = (attempt, nil)
+        defer { if openingVoice?.id == attempt { openingVoice = nil } }
         invalidateTerminalCleanups()
-        // L-R7-1: the fresh listening window owns a fresh generation. The previous
-        // (possibly watchdog-expired) generation stays fenced in
-        // `expiredTurnGenerations` for the abandoned body, while the new generation
-        // is clean — so a voice failure during THIS listening window is handled
-        // instead of being dropped as belonging to the expired turn, and a stale
-        // `transition(expectedGeneration:)` from the old turn can no longer land.
         activeTurnGeneration &+= 1
         endVerification()
         lastInterruptedGeneration = nil
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
+        warmUpTask?.cancel()
+        warmUpTask = nil
 
-        if activeTurnTask != nil {
-            await cancelActiveTurnAndWait()
-        }
-        // A continuous loop's stop-only microphone is closed before the request microphone opens.
+        if activeTurnTask != nil { await cancelActiveTurnAndWait() }
         if continuousRun != nil { await dependencies.stopListener?.close() }
+        guard !hasStopped, openingVoice?.id == attempt, !Task.isCancelled else { return }
 
         panelSpeechWasCancelled = false
-        let turnID = UUID()
-        let startedAt = ContinuousClock().now
+        let turnID = UUID(), generation = activeTurnGeneration
         activeTurnID = turnID
-        activeTurnClock = TurnClock(turnID: turnID, startedAt: startedAt)
+        activeTurnClock = TurnClock(turnID: turnID, startedAt: ContinuousClock().now)
         latestPartialText = nil
-
-        let generation = activeTurnGeneration
-        await transition(to: .listening, detail: nil, expectedGeneration: generation)
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
         await emitTiming(stage: .trigger, detail: "listen")
+        guard await openVoice(attempt: attempt, generation: generation,
+                              locale: locale ?? configuration.defaultLocale, question: nil) else { return }
 
-        // Parallel warm-up: never blocks listening.
-        warmUpTask?.cancel()
-        let observer = dependencies.observer
-        let router = dependencies.router
+        // Screen reads, provider warm-up and the listening indicator are never prerequisites for opening STT.
+        guard state == .listening, !hasStopped, canContinueGeneration(generation) else { return }
+        let observer = dependencies.observer, router = dependencies.router
         warmUpTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             await withTaskGroup(of: Void.self) { group in
+                group.addTask { if !Task.isCancelled { await observer.beginActiveObservation() } }
+                group.addTask { if !Task.isCancelled { await router.warmUp() } }
                 group.addTask {
-                    await observer.beginActiveObservation()
-                }
-                group.addTask {
-                    await router.warmUp()
-                }
-                group.addTask {
-                    if let obs = try? await observer.currentObservation() {
+                    if !Task.isCancelled, let obs = try? await observer.currentObservation() {
                         await self?.storeWarmUpObservation(obs, for: turnID)
                     }
                 }
             }
         }
+    }
 
-        let targetLocale = locale ?? configuration.defaultLocale
-        do {
-            try await dependencies.voice.startListening(
-                locale: targetLocale,
-                format: configuration.defaultAudioFormat
-            )
-        } catch is CancellationError {
-            await transition(to: .idle, detail: nil, expectedGeneration: generation)
-        } catch {
-            guard canContinueGeneration(generation) else { return }
-            await publishFailure(error, detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."), expectedGeneration: generation)
+    /// The source confirms actual microphone/STT readiness on return, or throws. Never publish listening
+    /// merely because a provider is being created. A prior generation cannot light up the new pill.
+    private func openVoice(attempt: UUID, generation: UInt64, locale: String, question: String?) async -> Bool {
+        guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation) else { return false }
+        let voice = dependencies.voice, format = configuration.defaultAudioFormat
+        let task = Task {
+            try Task.checkCancellation()
+            try await voice.startListening(locale: locale, format: format)
+            try Task.checkCancellation()
         }
+        openingVoice = (attempt, task)
+        do {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation) else { return false }
+            await transition(to: .listening, detail: question, expectedGeneration: generation)
+            return true
+        } catch {
+            guard !hasStopped, openingVoice?.id == attempt, activeTurnGeneration == generation else { return false }
+            if error is CancellationError || Task.isCancelled {
+                // In particular, if the caller cancelled just after capture opened, close the device.
+                await voice.stopListening()
+                guard openingVoice?.id == attempt, !hasStopped, activeTurnGeneration == generation else { return false }
+                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            } else {
+                await presentVoiceUnavailable(generation: generation, question: question)
+            }
+            return false
+        }
+    }
+
+    static var voiceUnavailableMessage: String {
+        appText("A entrada de voz não está disponível. Podes escrever o teu pedido.",
+                "Voice input is unavailable. You can type your request.")
+    }
+
+    private func presentVoiceUnavailable(generation: UInt64, question: String? = nil) async {
+        guard !hasStopped, canContinueGeneration(generation) else { return }
+        warmUpTask?.cancel()
+        warmUpTask = nil
+        currentObservation = nil
+        launchDetachedTeardownIfActive(generation: generation)
+        let message = [question, Self.voiceUnavailableMessage].compactMap { $0 }.joined(separator: "\n")
+        // Provider/OS errors may contain endpoints or account text. The UI and event stream receive no raw details.
+        await publishFailure(VersaillesError.providerUnavailable("voice-input"), detail: message,
+                             message: message, expectedGeneration: generation)
     }
 
     /// The panel opened for speech with its own microphone, so `beginListening` never runs: reads the screen and
@@ -856,6 +891,8 @@ public actor SessionCoordinator {
     public func interrupt(source: InterruptSource, keepsMicrophone: Bool = false) async {
         endVerification()
         guard isInterruptibleState || activeTurnTask != nil else { return }
+        let wasOpening = openingVoice != nil
+        cancelOpeningVoice()
         // Idempotency under concurrency: the first interrupt marks the bumped generation
         // synchronously (below, before any await), so a duplicate that enters during the
         // first one's teardown awaits returns here instead of publishing a second event.
@@ -868,7 +905,7 @@ public actor SessionCoordinator {
             panelSpeech?.stoppedWork = true
         }
 
-        let wasActive = activeTurnTask != nil
+        let wasActive = activeTurnTask != nil || wasOpening
             || state == .listening
             || state == .thinking
             || state == .acting
@@ -962,8 +999,9 @@ public actor SessionCoordinator {
     /// turn opened are dropped by the generation fence captured at delivery time.
     public func handleVoiceFailure(_ error: VersaillesError) async {
         let generation = activeTurnGeneration
-        guard !expiredTurnGenerations.contains(generation) else { return }
-        await publishFailure(error, detail: appText("A escuta foi interrompida.", "Listening was interrupted."), expectedGeneration: generation)
+        guard !hasStopped, !expiredTurnGenerations.contains(generation), isStartingOrListening else { return }
+        cancelOpeningVoice()
+        await presentVoiceUnavailable(generation: generation)
     }
 
     /// Handles a `VoiceEvent` produced by `VoiceIO`.
@@ -1037,6 +1075,7 @@ public actor SessionCoordinator {
     }
 
     private var isInterruptibleState: Bool {
+        if openingVoice != nil { return true }
         switch state {
         case .listening, .thinking, .acting, .awaitingConfirmation:
             return true
@@ -1121,7 +1160,8 @@ public actor SessionCoordinator {
     }
 
     private func storeWarmUpObservation(_ observation: ObservationUpdate, for turnID: UUID) {
-        guard activeTurnID == turnID, currentObservation == nil else { return }
+        guard !Task.isCancelled, !hasStopped, state == .listening,
+              activeTurnID == turnID, currentObservation == nil else { return }
         currentObservation = observation
     }
 
@@ -1304,6 +1344,7 @@ public actor SessionCoordinator {
         // The new root task itself cancels and waits for the previous root, preserving strict
         // serial execution without reopening the startup race. Opening the new turn fences off
         // any detached terminal cleanup still in flight from the previous turn (L-R5-3).
+        cancelOpeningVoice()
         invalidateTerminalCleanups()
         interruptedResetTask?.cancel()
         interruptedResetTask = nil
@@ -3594,19 +3635,18 @@ public actor SessionCoordinator {
                 await emitTiming(stage: .turnFinished, detail: "ask")
                 // L-R7-2: recheck after the timing await before reopening listening.
                 guard canContinueGeneration(generation) else { return }
-                if configuration.reopenListeningOnAsk {
-                    // The question stays in the listening pill until the person answers or closes it.
-                    await transition(to: .listening, detail: askedQuestion, expectedGeneration: generation)
-                    guard canContinueGeneration(generation) else { return }
-                    do {
-                        try await dependencies.voice.startListening(
-                            locale: configuration.defaultLocale,
-                            format: configuration.defaultAudioFormat
-                        )
-                    } catch {
-                        guard canContinueGeneration(generation) else { return }
-                        await publishFailure(error, detail: appText("Não consegui retomar a escuta.", "I couldn't start listening again."), expectedGeneration: generation)
+                if configuration.reopenListeningOnAsk && transcript.origin != .typed
+                    && transcript.providerID != FastPathEngine.typedProviderID {
+                    guard openingVoice == nil, !hasStopped else { return }
+                    let attempt = UUID()
+                    openingVoice = (attempt, nil)
+                    defer { if openingVoice?.id == attempt { openingVoice = nil } }
+                    // While the device opens, show the question as text, never as a live microphone.
+                    if let askedQuestion {
+                        await dependencies.overlay.showAnswer(askedQuestion, isComplete: true)
                     }
+                    _ = await openVoice(attempt: attempt, generation: generation,
+                                        locale: configuration.defaultLocale, question: askedQuestion)
                 } else {
                     launchDetachedTeardownIfActive(generation: generation)
                     // No microphone to reopen (text mode, voice off): the question is written on the pill, which

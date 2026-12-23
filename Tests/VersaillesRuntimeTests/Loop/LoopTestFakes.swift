@@ -503,8 +503,10 @@ actor FakeVoiceIO: VoiceIO {
     private(set) var spokenTexts: [String] = []
     private(set) var stopSpeakingCount = 0
     private var speakDelay: Duration
+    private let opening: (@Sendable () async throws -> Void)?
 
-    init(speakDelay: Duration = .zero) {
+    init(speakDelay: Duration = .zero, opening: (@Sendable () async throws -> Void)? = nil) {
+        self.opening = opening
         let (stream, continuation) = AsyncStream.makeStream(
             of: VoiceEvent.self,
             bufferingPolicy: .bufferingNewest(64)
@@ -533,6 +535,7 @@ actor FakeVoiceIO: VoiceIO {
         _ = locale
         _ = format
         startListeningCount += 1
+        try await opening?()
     }
 
     func stopListening() async {
