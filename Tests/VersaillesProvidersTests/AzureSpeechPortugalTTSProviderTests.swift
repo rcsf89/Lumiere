@@ -121,6 +121,20 @@ struct AzureSpeechPortugalTTSProviderTests {
         #expect(bodyText.contains("pt-PT-DuarteNeural"))
     }
 
+    @Test("empty or incomplete PCM cannot report successful speech")
+    func incompletePCMDoesNotSucceed() async {
+        let cases: [[UInt8]] = [[], [0x01], [0x01, 0x02, 0x03]]
+        for bytes in cases {
+            let provider = AzureSpeechPortugalTTSProvider(
+                configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+                transport: RecordingStreamTransport(chunks: [Data(bytes)])
+            )
+            await #expect(throws: VersaillesError.self) {
+                for try await _ in provider.synthesize("Bom dia", voice: nil, locale: "pt-PT") {}
+            }
+        }
+    }
+
     @Test("rejects pt-BR locale, non-PT-PT voice, and missing key before any HTTP call")
     func rejectsInvalidLocaleVoiceAndMissingKeyWithoutNetwork() async {
         let transport = RecordingStreamTransport()

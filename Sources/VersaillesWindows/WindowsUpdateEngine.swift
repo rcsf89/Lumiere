@@ -130,7 +130,13 @@ public struct WindowsAuthenticodeEvidence: Equatable, Sendable {
 
 /// Protocol-injectable Authenticode verification boundary.
 public protocol WindowsAuthenticodeVerifying: Sendable {
+    /// False until platform verification is deliberately configured. Local QA remains available.
+    var canVerifyDownloadedUpdates: Bool { get }
     func verify(fileAt url: URL) throws -> WindowsAuthenticodeEvidence
+}
+
+extension WindowsAuthenticodeVerifying {
+    public var canVerifyDownloadedUpdates: Bool { false }
 }
 
 /// Fail-closed default verifier: refuses every package until a real platform WinVerifyTrust
@@ -365,6 +371,7 @@ public enum WindowsUpdateEngineError: Error, Equatable, Sendable {
     case stagingParentMissingOrNotDirectory(String)
     case userDataIsolationViolation(String)
     case payloadSourceUnavailable
+    case remoteConsentRequired
     case payloadSizeMismatch(expected: Int64, actual: Int64)
     case payloadDigestMismatch(expected: String, actual: String)
     case authenticodeVerificationUnavailable
@@ -383,7 +390,7 @@ public enum WindowsUpdateEngineError: Error, Equatable, Sendable {
 /// verification, and isolated recovery checkpoint generation for Windows updates.
 public actor WindowsUpdateEngine {
     public enum PayloadSource: Sendable {
-        case remote
+        case remote(approval: UUID)
         case localFile(URL)
     }
 
@@ -402,6 +409,9 @@ public actor WindowsUpdateEngine {
     public private(set) var schedule: WindowsUpdateScheduleConfiguration
     public private(set) var lastCheck: Date?
     public private(set) var state: State = .idle
+
+    private var displayedManifest: WindowsUpdateManifest?
+    private var approval: (id: UUID, manifest: WindowsUpdateManifest, expires: ContinuousClock.Instant)?
 
     private let pathInspector: any WindowsPathInspecting
     private let authenticodeVerifier: any WindowsAuthenticodeVerifying
@@ -439,6 +449,7 @@ public actor WindowsUpdateEngine {
         guard !configuration.registersAutoStart else {
             throw WindowsUpdateEngineError.autoStartForbidden
         }
+        revokeDownloadApproval()
         self.schedule = configuration
     }
 
@@ -448,6 +459,7 @@ public actor WindowsUpdateEngine {
 
     /// Parses and validates an update manifest without touching disk or launching any installer.
     public func evaluateManifest(_ data: Data, at now: Date = Date()) throws -> WindowsUpdateManifest {
+        revokeDownloadApproval()
         let manifest = try WindowsUpdateManifest.parse(data)
         try policy.validate(
             manifest: manifest,
@@ -456,8 +468,30 @@ public actor WindowsUpdateEngine {
             currentWindowsVersion: currentWindowsVersion
         )
         lastCheck = now
+        displayedManifest = manifest
         state = .manifestValidated(manifest.version)
         return manifest
+    }
+
+    /// Call only after a user confirms the displayed candidate; never from an automatic check.
+    /// No network, disk write, startup registration or installation is performed here.
+    public func confirmDownload(of manifest: WindowsUpdateManifest) throws -> UUID {
+        approval = nil
+        guard displayedManifest == manifest else {
+            throw WindowsUpdateEngineError.remoteConsentRequired
+        }
+        guard authenticodeVerifier.canVerifyDownloadedUpdates else {
+            throw WindowsUpdateEngineError.authenticodeVerificationUnavailable
+        }
+        let id = UUID()
+        approval = (id, manifest, ContinuousClock.now.advanced(by: .seconds(300)))
+        return id
+    }
+
+    /// Closing the prompt, changing policy or refreshing the candidate invalidates unused approval.
+    public func revokeDownloadApproval() {
+        approval = nil
+        displayedManifest = nil
     }
 
     /// Stages the update payload into a brand-new, non-reparse directory, verifies its SHA-256 and
@@ -479,6 +513,19 @@ public actor WindowsUpdateEngine {
             currentWindowsVersion: currentWindowsVersion
         )
 
+        if case .remote(let id) = payloadSource {
+            guard let granted = approval, granted.id == id, granted.manifest == manifest,
+                  ContinuousClock.now < granted.expires else {
+                throw WindowsUpdateEngineError.remoteConsentRequired
+            }
+            // Consume before the first suspension or filesystem operation, including on failure.
+            revokeDownloadApproval()
+            guard authenticodeVerifier.canVerifyDownloadedUpdates else {
+                throw WindowsUpdateEngineError.authenticodeVerificationUnavailable
+            }
+            guard downloader != nil else { throw WindowsUpdateEngineError.payloadSourceUnavailable }
+        }
+        try Task.checkCancellation()
         guard Self.isSafeSingleSegmentName(stagingFolderName) else {
             throw WindowsUpdateEngineError.invalidStagingFolderName(stagingFolderName)
         }
@@ -551,6 +598,7 @@ public actor WindowsUpdateEngine {
             try FileManager.default.copyItem(at: sourceURL, to: stagedPayloadURL)
         }
 
+        try Task.checkCancellation()
         let stagedPayloadPath = Self.normalizePath(stagedPayloadURL.path)
         try validatePlainExistingFile(stagedPayloadPath)
 
@@ -612,6 +660,7 @@ public actor WindowsUpdateEngine {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let encoded = try encoder.encode(checkpoint)
+        try Task.checkCancellation()
         try encoded.write(to: checkpointURL, options: .atomic)
 
         succeeded = true

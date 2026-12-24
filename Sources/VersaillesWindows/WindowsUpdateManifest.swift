@@ -246,7 +246,7 @@ public struct AuthenticodeRequirement: Codable, Hashable, Sendable {
     }
 }
 
-/// Signed Windows update manifest describing a single candidate installer/package.
+/// Candidate metadata. JSON parsing does not authenticate the publisher; the staged payload must pass Authenticode.
 public struct WindowsUpdateManifest: Codable, Hashable, Sendable {
     public static let supportedSchemaVersion = 1
     public static let maxManifestBytes = 256 * 1024

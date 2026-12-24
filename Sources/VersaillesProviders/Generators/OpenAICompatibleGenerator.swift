@@ -160,6 +160,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
     }
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        let conversation = OpenCodeSession.conversationID ?? UUID()
         let richRequest = RichGenerationRequest(base: request)
         let transport = transport
         return withEffortFallback(request: richRequest) { config in
@@ -167,7 +168,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
                 providerName: "OpenAI-compatible",
                 apiKey: config.apiKey,
                 requiredTerminator: "[DONE]",
-                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config) },
+                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: config, conversation: conversation) },
                 transport: transport,
                 initialModel: request.modelOverride ?? config.model,
                 reasoningEffort: request.reasoningEffort ?? config.reasoningEffort,
@@ -184,13 +185,14 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
     /// Streams text, tool-call deltas, completed tool calls, and usage accounting.
     public func generateRich(_ request: RichGenerationRequest) -> AsyncThrowingStream<RichGenerationEvent, Error> {
+        let conversation = OpenCodeSession.conversationID ?? UUID()
         let transport = transport
         return withEffortFallback(request: request) { config in
             GeneratorSupport.runStream(
                 providerName: "OpenAI-compatible",
                 apiKey: config.apiKey,
                 requiredTerminator: "[DONE]",
-                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config) },
+                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: config, conversation: conversation) },
                 transport: transport,
                 initialModel: request.base.modelOverride ?? config.model,
                 reasoningEffort: request.base.reasoningEffort ?? config.reasoningEffort,
@@ -241,7 +243,8 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
     /// Builds the portable `HTTPRequest` for Chat Completions streaming.
     static func makeHTTPRequest(
         for request: RichGenerationRequest,
-        configuration: Configuration
+        configuration: Configuration,
+        conversation: UUID = OpenCodeSession.conversationID ?? UUID()
     ) throws -> HTTPRequest {
         let base = request.base
         let model = base.modelOverride ?? configuration.model
@@ -271,7 +274,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         var headers = configuration.extraHeaders
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "text/event-stream"
-        headers.merge(OpenCodeSession.headers(for: configuration.baseURL)) { _, new in new }
+        headers.merge(OpenCodeSession.headers(for: configuration.baseURL, conversation: conversation)) { _, new in new }
         if let apiKey = configuration.apiKey {
             let revealed = apiKey.reveal()
             if !revealed.isEmpty {

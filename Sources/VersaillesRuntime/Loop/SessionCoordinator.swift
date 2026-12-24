@@ -273,6 +273,8 @@ public actor SessionCoordinator {
     }
 
     private struct TurnClock {
+        // Independent of the turn ID emitted to diagnostics.
+        let openCodeConversationID = UUID()
         let clock = ContinuousClock()
         let turnID: UUID
         let startedAt: ContinuousClock.Instant
@@ -533,6 +535,7 @@ public actor SessionCoordinator {
     /// M17: a turn that ended with the model's question. The next request is the answer to it: that turn goes on
     /// with the request that was asked, the question and the answer, instead of starting from the answer alone.
     struct OpenQuestion: Sendable {
+        let openCodeConversationID: UUID
         /// The request the question was about, in the person's words.
         var request: String
         /// Earlier questions of the same request and their answers, oldest first.
@@ -1402,18 +1405,20 @@ public actor SessionCoordinator {
         let publishesBargeInInterruption = previousTurnTask != nil
         let turnTask = Task { [weak self] in
             guard let self else { return }
-            await self.executeTurn(
-                transcript: transcript,
-                heard: heard,
-                turnID: turnID,
-                generation: generation,
-                previousTurnTask: previousTurnTask,
-                publishesBargeInInterruption: publishesBargeInInterruption,
-                preparedRoute: preparedRoute,
-                createdItemApplication: createdItemApplication,
-                continuedQuestion: continuedQuestion,
-                pausesPlayer: pausesPlayer
-            )
+            await OpenCodeSession.$conversationID.withValue(continuedQuestion?.openCodeConversationID ?? clock.openCodeConversationID) {
+                await self.executeTurn(
+                    transcript: transcript,
+                    heard: heard,
+                    turnID: turnID,
+                    generation: generation,
+                    previousTurnTask: previousTurnTask,
+                    publishesBargeInInterruption: publishesBargeInInterruption,
+                    preparedRoute: preparedRoute,
+                    createdItemApplication: createdItemApplication,
+                    continuedQuestion: continuedQuestion,
+                    pausesPlayer: pausesPlayer
+                )
+            }
         }
         activeTurnTask = turnTask
 
@@ -1717,7 +1722,10 @@ public actor SessionCoordinator {
         )
         context.pictureCheck = pictureCheck(for: observation)
         context.speech = panelSpeech?.id ?? ownSpeech
-        return await dependencies.router.speculate(transcript: transcript, context: context)
+        let conversation = activeTurnTask == nil ? activeTurnClock?.openCodeConversationID : nil
+        return await OpenCodeSession.$conversationID.withValue(conversation) {
+            await dependencies.router.speculate(transcript: transcript, context: context)
+        }
     }
 
     // MARK: - Observation Integration
@@ -3276,6 +3284,7 @@ public actor SessionCoordinator {
                         askedQuestion = shown
                         // M17: the next request is the answer to this question.
                         openQuestion = OpenQuestion(
+                            openCodeConversationID: OpenCodeSession.conversationID ?? UUID(),
                             request: turnConversation?.request ?? transcript.text,
                             exchanges: turnConversation?.exchanges ?? [],
                             question: asked ?? shown,

@@ -19,13 +19,19 @@ struct OpenCodeWireTests {
             try OpenAICompatibleGenerator.makeHTTPRequest(for: request, configuration: .init(
                 baseURL: #require(URL(string: address)), model: "m", apiKey: key))
         }
-        let sent = try [
-            messages("https://opencode.ai/inference/go/anthropic"), messages("https://opencode.ai/inference/anthropic"),
-            chat("https://opencode.ai/inference/go/openai/v1"), chat("https://opencode.ai/inference/openai/v1"),
-        ].map { $0.headers[OpenCodeSession.header] }
-        #expect(sent[0] != nil && UUID(uuidString: sent[0] ?? "") != nil)
-        #expect(Set(sent).count == 1)
-        for address in ["https://api.quebragalho.dev/v1", "https://opencode.ai.example.com/v1", "https://example.com/opencode.ai"] {
+        let conversation = UUID()
+        let sent = try OpenCodeSession.$conversationID.withValue(conversation) {
+            try [messages("https://opencode.ai/inference/go/anthropic"), messages("https://opencode.ai/inference/anthropic"),
+                 chat("https://opencode.ai/inference/go/openai/v1"), chat("https://opencode.ai/inference/openai/v1")]
+        }
+        #expect(sent.allSatisfy { $0.headers[OpenCodeSession.header] == conversation.uuidString })
+        #expect(sent.allSatisfy { !$0.description.contains(conversation.uuidString) })
+        let separate = try chat("https://opencode.ai/inference/go/openai/v1")
+        #expect(separate.headers[OpenCodeSession.header] != conversation.uuidString)
+        let encoded = try JSONEncoder().encode(sent[0])
+        #expect(!String(decoding: encoded, as: UTF8.self).contains(conversation.uuidString))
+        for address in ["https://api.quebragalho.dev/v1", "https://opencode.ai.example.com/v1", "https://example.com/opencode.ai",
+                        "http://opencode.ai/v1", "https://opencode.ai:8443/v1"] {
             #expect(try messages(address).headers[OpenCodeSession.header] == nil)
             #expect(try chat(address).headers[OpenCodeSession.header] == nil)
         }

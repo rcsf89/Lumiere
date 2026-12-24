@@ -204,6 +204,29 @@ public struct ConfiguredProvider: Hashable, Codable, Sendable {
     }
 }
 
+/// Windows speech settings and its vault reference are committed together with provider policy.
+public struct WindowsAzureSpeechBinding: Codable, Hashable, Sendable {
+    public var tts: Bool
+    public var stt: Bool
+    public var region: String
+    public var voice: AzureNeuralVoice
+    public var secretRef: SecretRef?
+    public init(tts: Bool, stt: Bool, region: String, voice: AzureNeuralVoice, secretRef: SecretRef?) {
+        self.tts = tts
+        self.stt = stt
+        self.region = region
+        self.voice = voice
+        self.secretRef = secretRef
+    }
+    public static let legacyRef = SecretRef(name: "azure-speech-tts-key")
+    public static func isSpeechReference(_ ref: SecretRef) -> Bool {
+        if ref == legacyRef { return true }
+        let bytes = Array(ref.name.utf8)
+        return bytes.count == 20 && bytes.starts(with: "az".utf8)
+            && bytes.dropFirst(2).allSatisfy { (48...57).contains($0) }
+    }
+}
+
 /// Versioned root configuration stored in `providers.json`.
 public struct ProvidersConfiguration: Hashable, Codable, Sendable {
     /// Current schema version supported by this build.
@@ -212,6 +235,7 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
     public var version: Int
     public var providers: [ConfiguredProvider]
     public var sessionProviderPolicy: SessionProviderPolicy
+    public var windowsAzureSpeech: WindowsAzureSpeechBinding? = nil
 
     public init(version: Int = Self.currentVersion, providers: [ConfiguredProvider] = [],
                 sessionProviderPolicy: SessionProviderPolicy = .configured) {
@@ -224,6 +248,7 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
         case version
         case providers
         case sessionProviderPolicy
+        case windowsAzureSpeech
     }
 
     public init(from decoder: any Decoder) throws {
@@ -244,12 +269,14 @@ public struct ProvidersConfiguration: Hashable, Codable, Sendable {
         #endif
         self.sessionProviderPolicy = container.contains(.sessionProviderPolicy)
             ? try container.decode(SessionProviderPolicy.self, forKey: .sessionProviderPolicy) : missingPolicy
+        self.windowsAzureSpeech = try container.decodeIfPresent(WindowsAzureSpeechBinding.self, forKey: .windowsAzureSpeech)
         self.version = decodedVersion
         self.providers = try container.decode([ConfiguredProvider].self, forKey: .providers)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(windowsAzureSpeech, forKey: .windowsAzureSpeech)
         try container.encode(version, forKey: .version)
         try container.encode(providers, forKey: .providers)
         #if os(Windows)

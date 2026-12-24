@@ -394,6 +394,17 @@ public actor WindowsResumableSpeechController {
     public let state: WindowsSpeechResumeState
     private let provider: any TextToSpeechProvider
     private let output: any AudioOutput
+    // An old output.play can return after resume has already started another segment.
+    private var generation: UInt64 = 0
+    private var stopping: Task<Void, Never>?
+
+    private func stopOutput() async {
+        if let stopping { await stopping.value; return }
+        let job = Task { [output] in await output.stop() }
+        stopping = job
+        await job.value
+        stopping = nil
+    }
 
     public init(
         provider: any TextToSpeechProvider,
@@ -411,31 +422,52 @@ public actor WindowsResumableSpeechController {
         locale: String = "pt-PT",
         voiceID: String? = WindowsSapiPortugalPreference.storedID()
     ) async throws {
+        generation &+= 1
+        let mine = generation
+        if state.snapshot().phase == .speaking {
+            _ = state.cancel()
+            await stopOutput()
+        } else if let stopping {
+            await stopping.value
+        }
+        guard mine == generation else { return }
+        try Task.checkCancellation()
         _ = try state.begin(text: text, locale: locale, voiceID: voiceID)
-        try await speakRemaining(initialSliceOverride: nil)
+        try await speakRemaining(generation: mine, initialSliceOverride: nil)
     }
 
     /// Pauses current playback and stops the audio output without losing the current segment/offset.
     public func pause(atCharacterOffset offset: Int? = nil) async {
+        guard state.snapshot().phase == .speaking else { return }
+        generation &+= 1
         _ = state.pause(atCharacterOffset: offset)
-        await output.stop()
+        await stopOutput()
     }
 
     /// Resumes playback from the exact paused segment and character offset.
     public func resume() async throws {
         let resumed = try state.resume()
-        try await speakRemaining(initialSliceOverride: (resumed.segment.index, resumed.textFromOffset))
+        generation &+= 1
+        let mine = generation
+        if let stopping { await stopping.value }
+        guard mine == generation else { return }
+        try await speakRemaining(generation: mine, initialSliceOverride: (resumed.segment.index, resumed.textFromOffset))
     }
 
     /// Cancels playback, stops output, and clears resume state.
     public func cancel() async {
+        generation &+= 1
         _ = state.cancel()
-        await output.stop()
+        await stopOutput()
     }
 
-    private func speakRemaining(initialSliceOverride: (index: Int, text: String)?) async throws {
+    private func speakRemaining(generation mine: UInt64, initialSliceOverride: (index: Int, text: String)?) async throws {
         var override = initialSliceOverride
-        while true {
+        while mine == generation {
+            if Task.isCancelled {
+                _ = state.cancel()
+                throw CancellationError()
+            }
             let snap = state.snapshot()
             guard snap.phase == .speaking, snap.currentSegmentIndex < snap.segments.count else {
                 return
@@ -453,11 +485,13 @@ public actor WindowsResumableSpeechController {
                 let chunks = provider.synthesize(textToSpeak, voice: snap.selectedVoiceID, locale: snap.locale)
                 try await output.play(chunks)
             } catch is CancellationError {
+                guard mine == generation else { return }
                 if state.snapshot().phase == .speaking {
                     _ = state.cancel()
                 }
                 return
             } catch {
+                guard mine == generation else { return }
                 // Preserve written reply when synthesis/output fails.
                 if state.snapshot().phase == .speaking {
                     _ = state.recordFailure(error.localizedDescription)
@@ -466,7 +500,8 @@ public actor WindowsResumableSpeechController {
             }
 
             // Re-check phase in case pause() or cancel() occurred while output.play was running.
-            guard state.snapshot().phase == .speaking else { return }
+            guard mine == generation, state.snapshot().phase == .speaking else { return }
+            if Task.isCancelled { _ = state.cancel(); throw CancellationError() }
             _ = state.markSegmentCompleted(seg.index)
         }
     }

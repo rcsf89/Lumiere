@@ -49,6 +49,7 @@ constexpr UINT_PTR IDT_ANSWER_READ = 4;
 constexpr UINT_PTR IDT_PILL_READ = 5;
 constexpr UINT_PTR IDT_INPUT_BACK = 6;
 constexpr UINT_PTR IDT_TRAINING_WAIT = 7;
+constexpr UINT_PTR IDT_TRAY_RESTORE = 8;
 constexpr int HOTKEY_ID = 0x565349; // "VSI"
 
 // ---------------------------------------------------------------------------
@@ -232,6 +233,8 @@ struct UiEngine {
     // Shell state
     HICON trayIconHandle = nullptr;
     bool trayAdded = false;
+    UINT taskbarCreatedMessage = 0;
+    unsigned trayRestoreAttempts = 0;
     UINT registeredHotkeyVk = 0;
     UINT registeredHotkeyMods = 0;
     bool hotkeyDisabled = false;
@@ -278,7 +281,6 @@ struct UiEngine {
     HWND settingsAzureSttEnabled = nullptr; // coss::Switch
     HWND settingsWhisperModel = nullptr;    // COMBOBOX child
     HWND settingsWhisperDir = nullptr;      // EDIT child
-    bool whisperModelDetected = false;
     HWND settingsSilent = nullptr;     // coss::Switch
     HWND settingsBrowserHistory = nullptr; // coss::Switch
     HWND settingsLowersSound = nullptr;    // coss::Switch
@@ -2517,13 +2519,17 @@ void renderAnswer(UiEngine* e) {
     }
     const COLORREF background = e->contrastPill ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
     const COLORREF foreground = e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary;
-    const BYTE answerAlpha=e->allowGlass ? (e->glassDensity==GlassDensity::dense ? 252 : 246) : 255;
+    // Fade only the background, never the text. Opaque/accessibility mode
+    // remains solid. A longer answer uses slightly denser glass than the pill.
+    const BYTE answerAlpha=e->allowGlass ? (e->glassDensity==GlassDensity::dense ? 228 : 198) : 255;
     SolidBrush cardBrush(colorFromRgb(background, answerAlpha));
     g.FillPath(&cardBrush, &cardPath);
     Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : coss::kPillBorder), 1.0f);
     g.DrawPath(&cardBorder, &cardPath);
-    Pen sheenPen(coss::kSheen, 1.0f);
-    g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
+    if (e->allowGlass) {
+        Pen sheenPen(coss::kSheen, 1.0f);
+        g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
+    }
 
     Font drawFont(&family, px(13), FontStyleRegular, UnitPixel);
     SolidBrush textBrush(colorFromRgb(foreground));
@@ -3206,7 +3212,6 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int wIdx = whisperModelIndexForId(jsonGetString(json, "whisperModelProfile", "ggml-base.bin"));
         SendMessageW(e->settingsWhisperModel, CB_SETCURSEL, wIdx, 0);
     }
-    e->whisperModelDetected = jsonGetBool(json, "whisperModelDetected", false);
     e->settingsHardwareText = jsonGetString(json, "hardwareSummary", "");
     e->settingsPermissionsText = jsonGetString(json, "permissionsSummary", "");
     // API key: the field is always cleared on open; a cue banner tells the
@@ -3749,8 +3754,8 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                  e->localOnly ? L"Dispon\u00edvel no modo configurado"
                               : L"Usa a mesma regi\u00e3o e chave F0 (5 h/m\u00eas gr\u00e1tis)");
     drawRowLabel(L.rowWhisperLocal, L"Whisper Local (Offline)",
-                 e->whisperModelDetected ? L"Modelo encontrado localmente"
-                                         : L"Coloca o ficheiro .bin na pasta local");
+                 e->offlinePortugalDictationAvailable ? L"Modelo incorporado; verifica-se ao ditar."
+                                                     : L"Ditado indispon\u00edvel nesta vers\u00e3o.");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico do navegador",
@@ -4029,7 +4034,6 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsAzureSttEnabled = nullptr;
             e->settingsWhisperModel = nullptr;
             e->settingsWhisperDir = nullptr;
-            e->whisperModelDetected = false;
             e->settingsSilent = nullptr;
             e->settingsBrowserHistory = nullptr;
             e->settingsLowersSound = nullptr;
@@ -4306,16 +4310,28 @@ void addTrayIcon(UiEngine* e) {
     nid.cbSize = sizeof(nid);
     nid.hWnd = e->hostHwnd;
     nid.uID = 1;
-    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = e->trayIconHandle;
-    wcscpy_s(nid.szTip, e->registeredHotkeyVk ? L"Lumi\u00e8re" : L"Lumi\u00e8re: atalho indispon\u00edvel. Abre aqui.");
-    if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+    wcscpy_s(nid.szTip, e->registeredHotkeyVk ? L"Lumi\u00e8re" :
+        e->hotkeyDisabled ? L"Lumi\u00e8re: abre pelo \u00edcone." : L"Lumi\u00e8re: atalho indispon\u00edvel. Abre aqui.");
+    // Explorer can rebroadcast TaskbarCreated while this identity still exists.
+    if (Shell_NotifyIconW(NIM_ADD, &nid) || Shell_NotifyIconW(NIM_MODIFY, &nid)) {
         e->trayAdded = true;
         // Version 4 also reports keyboard selection and the context-menu gesture.
         nid.uVersion = NOTIFYICON_VERSION_4;
         Shell_NotifyIconW(NIM_SETVERSION, &nid);
     }
+}
+
+void restoreTrayIcon(UiEngine* e) {
+    if (!e || !e->enableShell || !e->hostHwnd || e->stopRequested.load()) return;
+    KillTimer(e->hostHwnd, IDT_TRAY_RESTORE);
+    addTrayIcon(e);
+    // Explorer need not be ready to accept the icon immediately. Avoid
+    // permanent polling; its next TaskbarCreated broadcast starts a new round.
+    if (!e->trayAdded && ++e->trayRestoreAttempts < 8)
+        SetTimer(e->hostHwnd, IDT_TRAY_RESTORE, 1000, nullptr);
 }
 
 void removeTrayIcon(UiEngine* e) {
@@ -5059,6 +5075,12 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
+    if (e && e->taskbarCreatedMessage && msg == e->taskbarCreatedMessage) {
+        e->trayAdded = false;
+        e->trayRestoreAttempts = 0;
+        restoreTrayIcon(e);
+        return 0;
+    }
     switch (msg) {
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
@@ -5123,6 +5145,10 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 1;
     case WM_TIMER:
+        if (e && wParam == IDT_TRAY_RESTORE) {
+            restoreTrayIcon(e);
+            return 0;
+        }
         if (e && wParam == IDT_TRAINING_WAIT) {
             if (e->trainingRequested && e->trainingDeadline && GetTickCount64() >= e->trainingDeadline) {
                 closeTrainingPreview(e); trainingNotice(e,false);
@@ -5289,7 +5315,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
             e->registeredHotkeyMods = MOD_CONTROL | MOD_ALT;
             e->registeredHotkeyVk = VK_SPACE;
         }
-        addTrayIcon(e);
+        e->taskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
+        restoreTrayIcon(e);
         createInvocationBar(e);
         createSettingsWindow(e);
     }
@@ -5747,7 +5774,7 @@ int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned 
         e->registeredHotkeyVk = e->registeredHotkeyMods = 0;
         auto refreshTip=[&] {
             if (!e->trayAdded) return;
-            NOTIFYICONDATAW nid{}; nid.cbSize=sizeof(nid); nid.hWnd=e->hostHwnd; nid.uID=1; nid.uFlags=NIF_TIP;
+            NOTIFYICONDATAW nid{}; nid.cbSize=sizeof(nid); nid.hWnd=e->hostHwnd; nid.uID=1; nid.uFlags=NIF_TIP|NIF_SHOWTIP;
             wcscpy_s(nid.szTip,e->registeredHotkeyVk ? L"Lumi\u00e8re" :
                 e->hotkeyDisabled ? L"Lumi\u00e8re: abre pelo \u00edcone." : L"Lumi\u00e8re: atalho indispon\u00edvel.");
             Shell_NotifyIconW(NIM_MODIFY,&nid);

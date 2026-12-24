@@ -119,7 +119,7 @@ private enum HTTPSafeDescription {
     /// redaction, log descriptions, and redirect header stripping.
     static func isSensitiveHeader(_ name: String) -> Bool {
         let lowercased = name.lowercased()
-        return lowercased.hasPrefix("anthropic-")
+        return lowercased == OpenCodeSession.header || lowercased.hasPrefix("anthropic-")
             || sensitiveFragments.contains(where: { lowercased.contains($0) })
     }
 

@@ -215,6 +215,23 @@ struct AzureSpeechPortugalSTTProviderTests {
         }
     }
 
+    @Test func incompatiblePCMIsRejectedBeforeCaptureOrNetwork() async {
+        let transport = RecordingSTTTransport()
+        let provider = AzureSpeechPortugalSTTProvider(
+            configuration: AzureSpeechPortugalConfiguration(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport)
+        for format in [
+            AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmFloat32),
+            AudioFormat(sampleRate: 16_000, channelCount: 2, encoding: .pcmInt16),
+            AudioFormat(sampleRate: 48_000, channelCount: 1, encoding: .pcmInt16)
+        ] {
+            await #expect(throws: VersaillesError.self) {
+                _ = try await provider.makeSession(locale: "pt-PT", format: format)
+            }
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
     @Test("empty audio finishes cleanly with 0 network calls")
     func emptyAudioMakesNoNetworkCall() async throws {
         let transport = RecordingSTTTransport()

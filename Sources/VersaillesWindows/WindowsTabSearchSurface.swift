@@ -251,8 +251,15 @@ private struct LiveWindowsTabSearchBackend: WindowsTabSearchBackend {
             return nil
         }
         // Confirm the focused element belongs to this verified window's tree.
-        let byID = Dictionary(uniqueKeysWithValues: snapshot.elements.map { ($0.id, $0) })
-        guard let treeFocused = byID[focused.id] else { return nil }
+        guard snapshot.windowCaptureIdentity == window.captureIdentity else { return nil }
+        var byID: [ElementID: ScreenElement] = [:]
+        for element in snapshot.elements {
+            guard byID.updateValue(element, forKey: element.id) == nil else { return nil }
+        }
+        guard let treeFocused = byID[focused.id], treeFocused.isFocused,
+              !SurfaceClassifier.isSecureTextField(treeFocused),
+              !WrittenFieldReading.isSecure(rawRole: treeFocused.rawRole, subrole: treeFocused.subrole)
+        else { return nil }
         let names = [treeFocused.title, treeFocused.placeholder, treeFocused.label, treeFocused.help]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

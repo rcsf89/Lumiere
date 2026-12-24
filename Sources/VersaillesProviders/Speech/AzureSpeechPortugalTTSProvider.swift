@@ -587,8 +587,9 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                         continuation.yield(AudioChunk(format: chunkFormat, data: data, hostTimeNanos: hostTime))
                     }
 
+                    try Task.checkCancellation()
                     for try await data in transport.stream(request) {
-                        if Task.isCancelled { break }
+                        try Task.checkCancellation()
                         guard !data.isEmpty else { continue }
                         var merged = Data()
                         if let pending = leftover { merged.append(pending) }
@@ -601,7 +602,14 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                         }
                         emit(merged)
                     }
+                    try Task.checkCancellation()
+                    // A normal HTTP EOF is not proof that a complete PCM utterance was received.
+                    guard samplesEmitted > 0, leftover == nil else {
+                        throw VersaillesError.providerUnavailable("A resposta de voz chegou vazia ou incompleta.")
+                    }
                     continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish(throwing: CancellationError())
                 } catch let error as VersaillesError {
                     if case let .http(status, _) = error {
                         continuation.finish(throwing: Self.mapHTTPError(status: status))
@@ -612,7 +620,7 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                     if Task.isCancelled {
                         continuation.finish(throwing: VersaillesError.cancelled)
                     } else {
-                        continuation.finish(throwing: VersaillesError.network(String(describing: error)))
+                        continuation.finish(throwing: VersaillesError.network("Falhou a ligação ao serviço de voz."))
                     }
                 }
             }

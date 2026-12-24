@@ -103,10 +103,9 @@ public struct AzureSpeechPortugalSTTProvider: SpeechToTextProvider, Sendable {
             )
         }
 
-        guard format.sampleRate.isFinite,
-              (8_000...192_000).contains(format.sampleRate),
-              format.sampleRate.rounded() == format.sampleRate,
-              (1...8).contains(format.channelCount) else {
+        // This client submits the exact PCM contract requested by the Windows voice pipeline.
+        // Do not label floating-point or multichannel samples as short-audio PCM.
+        guard format.sampleRate == 16_000, format.channelCount == 1, format.encoding == .pcmInt16 else {
             throw VersaillesError.invalidInput("O formato do som não é compatível com o Azure AI Speech.")
         }
 
@@ -289,7 +288,7 @@ public final class AzureSpeechPortugalSTTSession: SpeechToTextSession, @unchecke
             }
             throw error
         } catch {
-            throw VersaillesError.network(String(describing: error))
+            throw VersaillesError.network("Não foi possível contactar o serviço de reconhecimento da Azure.")
         }
 
         guard (200..<300).contains(response.statusCode) else {
@@ -359,7 +358,7 @@ public final class AzureSpeechPortugalSTTSession: SpeechToTextSession, @unchecke
             return nil
         default:
             throw VersaillesError.providerUnavailable(
-                "O serviço Azure AI Speech devolveu um estado de reconhecimento não bem-sucedido (\(decoded.recognitionStatus))."
+                "O serviço Azure AI Speech devolveu um estado de reconhecimento não bem-sucedido."
             )
         }
     }

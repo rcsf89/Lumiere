@@ -794,7 +794,8 @@ enum SecureFileStorage {
 /// plus defense-in-depth secret heuristics. Error messages cite only field paths and violated rules,
 /// never raw values or unknown keys.
 public enum ConfigurationValidator: Sendable {
-    static let rootAllowedKeys: Set<String> = ["version", "providers", "sessionProviderPolicy"]
+    static let rootAllowedKeys: Set<String> = ["version", "providers", "sessionProviderPolicy", "windowsAzureSpeech"]
+    static let speechKeys: Set<String> = ["tts", "stt", "region", "voice", "secretRef"]
     static let providerAllowedKeys: Set<String> = [
         "id", "type", "displayName", "capabilities", "priority", "enabled",
         "baseURL", "model", "secretRef", "limits", "options",
@@ -814,6 +815,7 @@ public enum ConfigurationValidator: Sendable {
         "locales",
     ]
     static let allSchemaKeys: Set<String> = rootAllowedKeys
+        .union(speechKeys)
         .union(providerAllowedKeys)
         .union(limitsAllowedKeys)
         .union(allowedOptionKeys)
@@ -907,6 +909,11 @@ public enum ConfigurationValidator: Sendable {
             guard rootAllowedKeys.contains(key) else {
                 throw VersaillesError.invalidInput("Unknown JSON key at $")
             }
+            if key == "windowsAzureSpeech" {
+                guard case let .object(fields) = value, fields.allSatisfy({ speechKeys.contains($0.key) }) else {
+                    throw VersaillesError.invalidInput("Invalid Windows speech configuration")
+                }
+            }
             if key == "providers", case let .array(providers) = value {
                 for (index, item) in providers.enumerated() {
                     let path = "$.providers[\(index)]"
@@ -947,6 +954,13 @@ public enum ConfigurationValidator: Sendable {
             )
         }
 
+        if let voice = configuration.windowsAzureSpeech {
+            guard AzureSpeechPortugalConfiguration.isValidRegion(voice.region),
+                  voice.secretRef.map(WindowsAzureSpeechBinding.isSpeechReference) ?? true,
+                  (!voice.tts && !voice.stt) || (configuration.sessionProviderPolicy == .configured && voice.secretRef != nil) else {
+                throw VersaillesError.invalidInput("Invalid Windows speech binding")
+            }
+        }
         var seenKeys: Set<String> = []
         for (index, entry) in configuration.providers.enumerated() {
             let path = "providers[\(index)]"
@@ -995,7 +1009,7 @@ public enum ConfigurationValidator: Sendable {
         }
 
         if let secretRef = entry.secretRef {
-            if !isValidSecretRef(secretRef) {
+            if WindowsAzureSpeechBinding.isSpeechReference(secretRef) || !isValidSecretRef(secretRef) {
                 return "\(path).secretRef must match ^[a-z0-9][a-z0-9._-]{0,63}$ (or a contract EnvironmentSecretStore ref) and contain no secret-like material"
             }
         }

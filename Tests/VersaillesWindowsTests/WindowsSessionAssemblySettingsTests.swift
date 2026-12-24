@@ -50,7 +50,7 @@ struct WindowsSpeechAndWhisperSettingsTests {
         #expect(!WindowsAzureSpeechPreference.isSttEnabled(defaults: defaults))
     }
 
-    @Test func whisperModelProfileAndLocalPreferencePersistAndDetectFile() throws {
+    @Test func whisperModelProfileAndLocalPreferencePersistWithoutProbingDisk() throws {
         let suite = "WhisperLocalPreferenceTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -65,29 +65,34 @@ struct WindowsSpeechAndWhisperSettingsTests {
 
         #expect(WindowsWhisperLocalPreference.modelProfile(defaults: defaults) == .base)
         #expect(WindowsWhisperLocalPreference.modelDirectory(defaults: defaults).isEmpty)
-        #expect(!WindowsWhisperLocalPreference.detectedModelFileExists(defaults: defaults))
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("versailles-whisper-detect-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
 
         WindowsWhisperLocalPreference.setModelProfile(.smallQ5, defaults: defaults)
-        WindowsWhisperLocalPreference.setModelDirectory("  \(tempDir.path)  ", defaults: defaults)
+        WindowsWhisperLocalPreference.setModelDirectory("  model-hint  ", defaults: defaults)
         #expect(WindowsWhisperLocalPreference.modelProfile(defaults: defaults) == .smallQ5)
-        #expect(WindowsWhisperLocalPreference.modelDirectory(defaults: defaults) == tempDir.path)
-        #expect(!WindowsWhisperLocalPreference.detectedModelFileExists(defaults: defaults))
+        #expect(WindowsWhisperLocalPreference.modelDirectory(defaults: defaults) == "model-hint")
 
-        let modelFile = tempDir.appendingPathComponent(WindowsWhisperModelProfile.smallQ5.rawValue)
-        try Data([0x01, 0x02, 0x03]).write(to: modelFile)
-        #expect(WindowsWhisperLocalPreference.detectedModelFileExists(defaults: defaults))
 
-        WindowsWhisperLocalPreference.setModelProfile(.largeV3TurboQ5, defaults: defaults)
-        #expect(!WindowsWhisperLocalPreference.detectedModelFileExists(defaults: defaults))
+    }
+
+    @Test func rejectedModelCannotEnableAzureOrReplaceItsKey() async throws {
+        let (assembly, store, vault, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let previous = WindowsAzureSpeechBinding(tts: false, stt: false, region: "francecentral",
+            voice: .ptPTRaquel, secretRef: .init(name: "az100000000000000001"))
+        var config = ProvidersConfiguration(sessionProviderPolicy: .configured)
+        config.windowsAzureSpeech = previous
+        try store.save(config)
+        let ref = try #require(previous.secretRef)
+        try await vault.setSecret(Secret("old-test-only"), for: ref)
+        let draft: [String: Any] = ["providerType": "invalid-provider", "sessionProviderPolicy": "configured",
+            "azureSpeechEnabled": true, "azureSpeechSttEnabled": true, "azureSpeechKey": "new-test-only"]
+        await assembly.applySettings(json: String(decoding: try JSONSerialization.data(withJSONObject: draft), as: UTF8.self))
+        #expect(try store.load().windowsAzureSpeech == previous)
+        #expect(try await vault.secret(for: ref) == Secret("old-test-only"))
     }
 
     @Test func settingsJSONRoundTripAndLocalOnlyGating() async throws {
-        let (assembly, _, _, dir) = try makeAssembly()
+        let (assembly, assemblyConfiguration, _, dir) = try makeAssembly()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let previousStt = WindowsAzureSpeechPreference.isSttEnabled()
@@ -126,7 +131,7 @@ struct WindowsSpeechAndWhisperSettingsTests {
         #expect(state1["azureSpeechSttEnabled"] as? Bool == true)
         #expect(state1["whisperModelProfile"] as? String == WindowsWhisperModelProfile.smallQ5.rawValue)
         #expect(state1["whisperModelDirectory"] as? String == whisperDir.path)
-        #expect(state1["whisperModelDetected"] as? Bool == true)
+        #expect(state1["whisperModelDetected"] == nil)
 
         // Local-only mode forces Azure STT to false while keeping Whisper Local intact.
         let localPayload: [String: Any] = [
@@ -139,11 +144,11 @@ struct WindowsSpeechAndWhisperSettingsTests {
         let localData = try JSONSerialization.data(withJSONObject: localPayload)
         await assembly.applySettings(json: String(decoding: localData, as: UTF8.self))
 
-        #expect(!WindowsAzureSpeechPreference.isSttEnabled())
+        #expect(try assemblyConfiguration.load().windowsAzureSpeech?.stt == false)
         let state2 = settingsObject(await assembly.settingsStateJSON())
         #expect(state2["azureSpeechSttEnabled"] as? Bool == false)
         #expect(state2["whisperModelProfile"] as? String == WindowsWhisperModelProfile.largeV3TurboQ5.rawValue)
         #expect(state2["whisperModelDirectory"] as? String == whisperDir.path)
-        #expect(state2["whisperModelDetected"] as? Bool == false)
+        #expect(state2["whisperModelDetected"] == nil)
     }
 }

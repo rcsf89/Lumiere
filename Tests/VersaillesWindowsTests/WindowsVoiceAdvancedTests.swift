@@ -246,7 +246,7 @@ struct WindowsWakeAndPreListenTests {
         let controller = WindowsWakeAndPreListenController()
         #expect(!controller.configuration.isEnabled)
         #expect(!controller.canOpenMicrophone)
-        #expect(controller.evaluateTranscript("Olá Lumière, abre o calendário") == .disabled)
+        #expect(controller.evaluateTranscript("Olá Lumière, abre o calendário", generation: 0) == .disabled)
 
         // Attempting to arm while disabled fails and never opens microphone.
         let armWhileDisabled = controller.arm(hasMicrophonePermission: true)
@@ -260,7 +260,23 @@ struct WindowsWakeAndPreListenTests {
         let armWithoutPermission = controller.arm(hasMicrophonePermission: false)
         #expect(armWithoutPermission == .failure(.permissionDenied(.microphone)))
         #expect(!controller.canOpenMicrophone)
-        #expect(controller.evaluateTranscript("Olá Lumière") == .notArmed)
+        #expect(controller.evaluateTranscript("Olá Lumière", generation: 0) == .notArmed)
+    }
+
+    @Test func staleWakeResultsAndWithdrawnPermissionCannotReactivateCapture() throws {
+        let controller = WindowsWakeAndPreListenController(configuration: .init(isEnabled: true))
+        let first = try controller.arm(hasMicrophonePermission: true).get()
+        #expect(controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 4), generation: first))
+        #expect(controller.arm(hasMicrophonePermission: false) == .failure(.permissionDenied(.microphone)))
+        #expect(!controller.canOpenMicrophone)
+        #expect(controller.bufferedByteCount == 0)
+        controller.updateConfiguration(.init(isEnabled: true, preListenMaxBytes: 1024))
+        let next = try controller.arm(hasMicrophonePermission: true).get()
+        #expect(next != first)
+        #expect(controller.evaluateTranscript("Lumière", generation: first) == .notArmed)
+        #expect(!controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 3), generation: first))
+        #expect(controller.ingestAudio(makePCM16Chunk(byteCount: 2048, fill: 6), generation: next))
+        #expect(controller.bufferedByteCount == 1024)
     }
 
     @Test func wakeWordMatchesPortugalPhrasesAndRejectsNonPortugalLocale() {
@@ -279,22 +295,22 @@ struct WindowsWakeAndPreListenTests {
         #expect(controller.canOpenMicrophone)
 
         #expect(controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 7), generation: gen))
-        #expect(controller.preListenBuffer.bufferedByteCount == 512)
+        #expect(controller.bufferedByteCount == 512)
 
-        let directMatch = controller.evaluateTranscript("Olá Lumière, abre o correio")
+        let directMatch = controller.evaluateTranscript("Olá Lumière, abre o correio", generation: gen)
         #expect(directMatch == .matched(phrase: "Olá Lumière", request: "abre o correio"))
 
-        let nameOnlyMatch = controller.evaluateTranscript("Lumière")
+        let nameOnlyMatch = controller.evaluateTranscript("Lumière", generation: gen)
         #expect(nameOnlyMatch == .matched(phrase: "Lumière", request: nil))
 
-        let unrelated = controller.evaluateTranscript("Bom dia, que horas são?")
+        let unrelated = controller.evaluateTranscript("Bom dia, que horas são?", generation: gen)
         #expect(unrelated == .noMatch)
 
         // Switching to pt-BR immediately disarms, wipes audio, and rejects evaluation.
         controller.updateConfiguration(WindowsWakeConfiguration(isEnabled: true, locale: "pt-BR"))
         #expect(!controller.canOpenMicrophone)
-        #expect(controller.preListenBuffer.bufferedByteCount == 0)
-        #expect(controller.evaluateTranscript("Olá Lumière") == .rejectedLocale("pt-BR"))
+        #expect(controller.bufferedByteCount == 0)
+        #expect(controller.evaluateTranscript("Olá Lumière", generation: gen) == .rejectedLocale("pt-BR"))
     }
 }
 
@@ -373,6 +389,47 @@ struct WindowsSpeechResumeStateTests {
         let cloudSnap = state.snapshot()
         #expect(cloudSnap.phase == .failed)
         #expect(cloudSnap.writtenReply == reply)
+    }
+
+    @Test func latePlaybackCancellationDoesNotCancelResumedSpeech() async throws {
+        actor DelayedOutput: AudioOutput {
+            let started: AsyncStream<Int>.Continuation
+            var gates: [Int: CheckedContinuation<Void, Error>] = [:]
+            var next = 0
+            init(_ started: AsyncStream<Int>.Continuation) { self.started = started }
+            var isPlaying: Bool { !gates.isEmpty }
+            func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
+                let id = next
+                next += 1
+                try await withCheckedThrowingContinuation { (gate: CheckedContinuation<Void, Error>) in
+                    gates[id] = gate
+                    started.yield(id)
+                }
+            }
+            func stop() async {} // simulate a device whose old completion is delivered late
+            func finish(_ id: Int, cancelling: Bool) {
+                guard let gate = gates.removeValue(forKey: id) else { return }
+                if cancelling { gate.resume(throwing: CancellationError()) }
+                else { gate.resume() }
+            }
+        }
+        let (starts, signal) = AsyncStream<Int>.makeStream()
+        var arrivals = starts.makeAsyncIterator()
+        let out = DelayedOutput(signal)
+        let state = WindowsSpeechResumeState()
+        let control = WindowsResumableSpeechController(provider: MockTTSProvider(), output: out, state: state)
+        let first = Task { try await control.speak("Bom dia.", locale: "pt-PT", voiceID: "") }
+        let firstID = try #require(await arrivals.next())
+        await control.pause()
+        let resumed = Task { try await control.resume() }
+        let resumedID = try #require(await arrivals.next())
+        await out.finish(firstID, cancelling: true)
+        try await first.value
+        #expect(state.snapshot().phase == .speaking)
+        await out.finish(resumedID, cancelling: false)
+        try await resumed.value
+        #expect(state.snapshot().phase == .completed)
+        signal.finish()
     }
 
     @Test func asyncControllerPausesResumesAndPreservesWrittenReplyOnProviderError() async throws {

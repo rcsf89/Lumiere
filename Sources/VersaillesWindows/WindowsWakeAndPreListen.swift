@@ -62,7 +62,11 @@ public final class WindowsPreListenRingBuffer: @unchecked Sendable {
     /// are kept so the ring never exceeds its memory ceiling.
     @discardableResult
     public func append(_ chunk: AudioChunk, generation: UInt64) -> Bool {
-        guard !chunk.data.isEmpty else { return false }
+        guard !chunk.data.isEmpty, chunk.format.sampleRate.isFinite,
+              (8000...192000).contains(chunk.format.sampleRate),
+              (1...8).contains(chunk.format.channelCount) else { return false }
+        let stride = chunk.format.channelCount * (chunk.format.encoding == .pcmInt16 ? 2 : 4)
+        guard chunk.data.count.isMultiple(of: stride) else { return false }
         return lock.withLock {
             guard isArmedState, generation == currentGeneration else { return false }
             if let activeFormat, activeFormat != chunk.format {
@@ -237,7 +241,17 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
     private var detector: WakePhraseDetector
     private var isArmedState: Bool = false
     private var activeGeneration: UInt64 = 0
-    public let preListenBuffer: WindowsPreListenRingBuffer
+    private var preListenBuffer: WindowsPreListenRingBuffer
+    private var bufferGeneration: UInt64 = 0
+    public var bufferedByteCount: Int { lock.withLock { preListenBuffer.bufferedByteCount } }
+
+    // Keep activeGeneration independent of the ring: replacing the ring resets its
+    // own counter, but must never revalidate callbacks from an earlier capture.
+    private func disarmLocked() {
+        isArmedState = false
+        bufferGeneration = 0
+        preListenBuffer.stopAndWipe()
+    }
 
     public init(configuration: WindowsWakeConfiguration = .disabled) {
         self.currentConfig = configuration
@@ -265,17 +279,15 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
     /// Updates wake configuration. Disabling wake or switching away from PT-PT immediately disarms and wipes audio.
     public func updateConfiguration(_ newConfiguration: WindowsWakeConfiguration) {
         lock.withLock {
+            guard newConfiguration != currentConfig else { return }
+            disarmLocked()
+            preListenBuffer = WindowsPreListenRingBuffer(maxBytes: newConfiguration.preListenMaxBytes)
             currentConfig = newConfiguration
             detector = WakePhraseDetector(
                 phrases: newConfiguration.phrases,
                 sensitivity: newConfiguration.sensitivity,
                 lexicon: WindowsWakeConfiguration.portugalLexicon
             )
-            if !newConfiguration.isEligibleToArm {
-                isArmedState = false
-                activeGeneration = 0
-                preListenBuffer.stopAndWipe()
-            }
         }
     }
 
@@ -295,30 +307,28 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
                 return .failure(.invalidInput("Não existe nenhuma frase de ativação válida configurada."))
             }
             guard hasMicrophonePermission else {
+                disarmLocked()
                 return .failure(.permissionDenied(.microphone))
             }
-            let gen = preListenBuffer.beginSession()
-            activeGeneration = gen
+            bufferGeneration = preListenBuffer.beginSession()
+            activeGeneration &+= 1
+            if activeGeneration == 0 { activeGeneration = 1 }
             isArmedState = true
-            return .success(gen)
+            return .success(activeGeneration)
         }
     }
 
     /// Disarms wake listening and wipes all buffered pre-roll PCM immediately.
     public func disarmAndWipe() {
         lock.withLock {
-            isArmedState = false
-            activeGeneration = 0
-            preListenBuffer.stopAndWipe()
+            disarmLocked()
         }
     }
 
     /// Revokes microphone eligibility, disarms, and wipes all buffered pre-roll PCM immediately.
     public func revokePermissionAndWipe() {
         lock.withLock {
-            isArmedState = false
-            activeGeneration = 0
-            preListenBuffer.revokeAndWipe()
+            disarmLocked()
         }
     }
 
@@ -329,16 +339,16 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
             guard isArmedState, currentConfig.isEligibleToArm, generation == activeGeneration else {
                 return false
             }
-            return preListenBuffer.append(chunk, generation: generation)
+            return preListenBuffer.append(chunk, generation: bufferGeneration)
         }
     }
 
     /// Evaluates a recognized transcript against the PT-PT wake phrases.
-    public func evaluateTranscript(_ text: String, isFinal: Bool = true) -> WindowsWakeMatchResult {
+    public func evaluateTranscript(_ text: String, generation: UInt64, isFinal: Bool = true) -> WindowsWakeMatchResult {
         lock.withLock {
             guard currentConfig.isEnabled else { return .disabled }
             guard currentConfig.isPortugalLocale else { return .rejectedLocale(currentConfig.locale) }
-            guard isArmedState else { return .notArmed }
+            guard isArmedState, generation == activeGeneration else { return .notArmed }
             switch detector.evaluate(text, isFinal: isFinal) {
             case .match(let phrase, let request):
                 return .matched(phrase: phrase, request: request)
@@ -354,7 +364,7 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
     public func consumePreListenAudio(generation: UInt64) -> [AudioChunk] {
         lock.withLock {
             guard isArmedState, generation == activeGeneration else { return [] }
-            return preListenBuffer.drain(generation: generation)
+            return preListenBuffer.drain(generation: bufferGeneration)
         }
     }
 }

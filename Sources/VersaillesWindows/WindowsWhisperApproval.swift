@@ -197,7 +197,7 @@ public enum WindowsWhisperModelProfile: String, CaseIterable, Sendable {
 }
 
 /// User-local preferences for offline Whisper model profile and local folder path.
-/// Never performs network I/O or downloads; detection is a pure local read-only check.
+/// The path is a preference only: never probe it or download a model when opening settings.
 public enum WindowsWhisperLocalPreference {
     public static let modelProfileKey = "Lumiere.whisperModelProfile"
     public static let modelDirectoryKey = "Lumiere.whisperModelDirectory"
@@ -225,11 +225,4 @@ public enum WindowsWhisperLocalPreference {
         }
     }
 
-    public static func detectedModelFileExists(defaults: UserDefaults = .standard) -> Bool {
-        let dir = modelDirectory(defaults: defaults)
-        guard !dir.isEmpty else { return false }
-        let profile = modelProfile(defaults: defaults)
-        let candidate = URL(fileURLWithPath: dir).appendingPathComponent(profile.rawValue).path
-        return FileManager.default.fileExists(atPath: candidate)
-    }
 }

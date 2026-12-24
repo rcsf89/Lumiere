@@ -4,16 +4,18 @@ import VersaillesCore
 /// What OpenCode asks of a text request besides the key.
 public enum OpenCodeSession {
     public static let header = "x-opencode-session"
-    /// Random for each launch: it says nothing about the person or the Mac, and is never saved or logged.
-    static let id = UUID().uuidString
+    /// Anonymous ID for one logical conversation, inherited by its child tasks.
+    /// A caller outside the coordinator gets an independent ID per generation.
+    @TaskLocal public static var conversationID: UUID?
 
-    static func headers(for url: URL) -> [String: String] {
-        guard OpenCodeRefusal.isOpenCode(url) else { return [:] }
+    static func headers(for url: URL, conversation: UUID) -> [String: String] {
+        guard url.scheme?.lowercased() == "https", url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil, OpenCodeRefusal.isOpenCode(url) else { return [:] }
         // Identify this client honestly; never claim to be OpenCode's own app.
         #if os(Windows)
-        return [header: id, "User-Agent": "Lumiere-Windows"]
+        return [header: conversation.uuidString, "User-Agent": "Lumiere-Windows"]
         #else
-        return [header: id, "User-Agent": "Versailles"]
+        return [header: conversation.uuidString, "User-Agent": "Versailles"]
         #endif
     }
 }

@@ -79,50 +79,17 @@ Pedidos em `pt-BR` ou combinações incoerentes entre voz e idioma são recusado
 
 ---
 
-## 3. Opção 2 — Whisper Local Offline (`whisper.cpp`)
+## 3. Ditado local com Whisper: o que funciona nesta versão
 
-> **100% offline, privado e sem limites mensais.**
+Escolher uma pasta ou um perfil nas Definições guarda apenas uma preferência.
+O Lumière não procura ficheiros nessa pasta, não carrega DLLs externas e não descarrega modelos.
+Não é preciso instalar o whisper.cpp à parte: isso não ativa o ditado.
 
-A Lumière suporta transcrição local através do motor **Whisper (`whisper.cpp`)** a correr directamente no teu PC Windows, sem enviar áudio para qualquer servidor externo.
-
-**Importante sobre o repositório:** **nenhum binário nem modelo pesado é incluído no repositório Git** da Lumière. O utilizador descarrega apenas o motor oficial e o modelo GGML que preferir, mantendo o controlo total sobre o espaço ocupado em disco.
-
-### Comparação dos 3 perfis disponíveis nas Definições
-
-| Perfil de modelo | Espaço em disco | Memória RAM (em uso) | Desempenho típico em CPU | Qualidade de transcrição |
-| --- | --- | --- | --- | --- |
-| **`ggml-base.bin`** | ~155 MB | ~300–400 MB | Muito rápido em CPU | Razoável em `pt-PT` (ideal para máquinas com poucos recursos). |
-| **`ggml-small-q5_1.bin`** | ~195 MB | ~450–600 MB | Rápido em CPU | Boa qualidade em `pt-PT` (equilíbrio leve entre tamanho e precisão). |
-| **`ggml-large-v3-turbo-q5_0.bin`** | ~560 MB | ~700 MB–1 GB | ~0,5–1,5 s por frase num CPU moderno multi-core (0% CPU em repouso) | Excelente qualidade em `pt-PT`, `en-GB`, `en-US`, `es-ES` e `fr-FR`. |
-
-### Impacto real no PC em funcionamento
-
-- **0% de CPU em repouso:** enquanto não estás a ditar, o motor Whisper não consome processador em segundo plano.
-- **Pico curto apenas no fim da frase:** o processamento ocorre apenas numa rajada breve quando terminas de falar, libertando o CPU logo após devolver a transcrição.
-- **CPU vs. GPU:**
-  - **Build CPU:** é a opção mais leve em disco, não requer drivers gráficos específicos e funciona em qualquer PC Windows x64.
-  - **Build GPU (CUDA / Vulkan):** oferece transcrições ainda mais rápidas, mas traz DLLs e dependências significativamente maiores em disco.
-
-### Onde obter os ficheiros oficiais
-
-1. **Motor `whisper.cpp` (binários oficiais para Windows):**
-   [https://github.com/ggml-org/whisper.cpp/releases](https://github.com/ggml-org/whisper.cpp/releases)
-2. **Modelos GGML oficiais (`.bin`):**
-   [https://huggingface.co/ggerganov/whisper.cpp/tree/main](https://huggingface.co/ggerganov/whisper.cpp/tree/main)
-
-Descarrega apenas o ficheiro `.bin` correspondente ao perfil escolhido (`ggml-base.bin`, `ggml-small-q5_1.bin` ou `ggml-large-v3-turbo-q5_0.bin`).
-
-### Como configurar nas Definições da Lumière
-
-1. Cria uma pasta local no teu PC, por exemplo:
-   `C:\LumiereWhisper`
-2. Coloca dentro dessa pasta o ficheiro `.bin` do modelo escolhido (e os ficheiros do motor `whisper.cpp`, conforme a instalação local).
-3. Abre o **Lumière** (`Lumiere.exe`) e vai a **Definições → Voz → Whisper Local (Offline)**.
-4. Selecciona o **perfil do modelo** correspondente ao ficheiro descarregado (`ggml-base.bin`, `ggml-small-q5_1.bin` ou `ggml-large-v3-turbo-q5_0.bin`).
-5. Indica a **pasta local** onde colocaste o ficheiro `.bin` (ex.: `C:\LumiereWhisper`).
-6. Guarda as definições.
-
-O Whisper Local funciona integralmente offline, incluindo quando o **Modo Local (`.localOnly`)** está activado.
+O ditado local requer uma distribuição x64 com o motor, o manifesto de aprovação
+e o modelo compatível incorporados. A aplicação verifica o modelo antes de abrir o
+microfone; se não estiver disponível, continua a ser possível escrever. Não muda
+para um serviço remoto. A escolha de um modelo não garante a qualidade em português
+de Portugal. Consulta os [critérios de aprovação](voz-whisper-aprovacao.md).
 
 ---
 
@@ -148,7 +115,7 @@ Tal como a Azure AI Speech, esta opção exige *opt-in* explícito e fica **desa
 | Necessidade | Opção recomendada |
 | --- | --- |
 | Quero voz neural natural em `pt-PT` **e** ditado sem ocupar disco nem pagar | **Azure AI Speech (Free F0)** — 500 000 caracteres/mês TTS + 5 horas/mês STT. |
-| Quero ditado **100% offline**, privado e sem quotas mensais | **Whisper Local Offline (`whisper.cpp`)** — `ggml-large-v3-turbo-q5_0.bin` para máxima qualidade ou `ggml-small-q5_1.bin` para menor consumo. |
+| Quero ditado sem Internet | É necessária uma versão com o motor e o modelo aprovados incorporados. Sem ela, usa a caixa de escrita. |
 | Já tenho conta OpenAI ou Groq e quero usar a mesma API para ditado | **Fornecedor compatível com OpenAI (`/audio/transcriptions`)**. |
 
 ### Documentação relacionada

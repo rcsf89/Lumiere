@@ -204,6 +204,57 @@ struct WindowsAutoUpdateTests {
         }
     }
 
+    @Test func automaticCheckingDoesNotApproveAnyDownload() async throws {
+        let engine = WindowsUpdateEngine(
+            currentVersion: try #require(LumiereSemVer("1.0.0")), currentArchitecture: .x64,
+            currentWindowsVersion: .windows11_21H2, policy: makePolicy(),
+            schedule: .init(enabled: true), downloader: nil
+        )
+        let candidate = try makeManifest()
+        _ = try await engine.evaluateManifest(JSONEncoder().encode(candidate))
+        await #expect(throws: WindowsUpdateEngineError.authenticodeVerificationUnavailable) {
+            _ = try await engine.confirmDownload(of: candidate)
+        }
+        let temporary = FileManager.default.temporaryDirectory
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.stageAndVerify(
+                manifest: candidate, stagingParent: temporary, stagingFolderName: "never-created",
+                installDirectory: temporary, preservedUserDataPaths: [], payloadSource: .remote(approval: UUID())
+            )
+        }
+    }
+
+    @Test func remoteConsentIsCandidateSpecificOneShotAndRevocable() async throws {
+        let verifier = StubAuthenticodeVerifier(evidence: .init(
+            isSigned: false, isChainTrusted: false, hasValidTimestamp: false,
+            publisherName: nil, certificateThumbprintSHA256: nil
+        ))
+        let engine = WindowsUpdateEngine(
+            currentVersion: try #require(LumiereSemVer("1.0.0")), currentArchitecture: .x64,
+            currentWindowsVersion: .windows11_21H2, policy: makePolicy(),
+            authenticodeVerifier: verifier, downloader: nil
+        )
+        let one = try makeManifest()
+        let other = try makeManifest(version: "1.3.0")
+        let data = try JSONEncoder().encode(one)
+        let temporary = FileManager.default.temporaryDirectory
+        @Sendable func stage(_ candidate: WindowsUpdateManifest, _ id: UUID) async throws {
+            _ = try await engine.stageAndVerify(
+                manifest: candidate, stagingParent: temporary, stagingFolderName: "never-created",
+                installDirectory: temporary, preservedUserDataPaths: [], payloadSource: .remote(approval: id)
+            )
+        }
+        _ = try await engine.evaluateManifest(data)
+        let first = try await engine.confirmDownload(of: one)
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) { try await stage(other, first) }
+        await #expect(throws: WindowsUpdateEngineError.payloadSourceUnavailable) { try await stage(one, first) }
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) { try await stage(one, first) }
+        _ = try await engine.evaluateManifest(data)
+        let second = try await engine.confirmDownload(of: one)
+        await engine.revokeDownloadApproval()
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) { try await stage(one, second) }
+    }
+
     // MARK: - SHA-256, Fail-Closed Authenticode, Staging Safety & Checkpoint Isolation
 
     @Test func stageAndVerifyChecksDigestAuthenticodeAndCreatesIsolatedCheckpoint() async throws {
@@ -444,6 +495,7 @@ struct WindowsAutoUpdateTests {
 }
 
 private struct StubAuthenticodeVerifier: WindowsAuthenticodeVerifying {
+    var canVerifyDownloadedUpdates: Bool { true }
     let evidence: WindowsAuthenticodeEvidence
     func verify(fileAt url: URL) throws -> WindowsAuthenticodeEvidence {
         evidence

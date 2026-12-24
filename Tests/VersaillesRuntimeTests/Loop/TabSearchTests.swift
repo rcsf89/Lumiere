@@ -37,6 +37,9 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var leavesOnReturn = false
         /// Return leaves the window as it was.
         var returnDoesNothing = false
+        var reorderAfterDown = false
+        var loseFocusOnSelectAll = false
+        var returnedTitle: String?
         /// The app lists nothing it can be read from.
         var listsNothing = false
         var onSleep: (@Sendable (inout State) -> Void)?
@@ -106,6 +109,7 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
 
     func windowTitle(of app: AppRef) async -> String? {
         with { state in
+            if state.returnedAt != nil, let returnedTitle = state.returnedTitle { return returnedTitle }
             if let returned = state.returnedAt, state.now - returned < state.titleAfter { return "Loading - Browser" }
             return "\(state.tabs[state.current]) - Browser"
         }
@@ -128,7 +132,11 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
             case let .press(combo):
                 state.sent.append((try? Action.press(combo).line) ?? combo.key)
                 guard state.isOpen else { return }
-                if combo.key == "down" { state.selected += 1 }
+                if combo.key == "a", state.loseFocusOnSelectAll { state.isOpen = false }
+                if combo.key == "down" {
+                    state.selected += 1
+                    if state.reorderAfterDown { state.filtered.reverse(); state.listed = state.filtered }
+                }
                 if combo.key == "escape" { state.isOpen = false }
                 if combo.key == "return", !state.returnDoesNothing, state.listed.indices.contains(state.selected),
                    let index = state.tabs.firstIndex(of: state.listed[state.selected]) {
@@ -226,6 +234,36 @@ struct TabSearchTests {
 
         #expect(app.sent == ["type banco do brasil", "press down", "press return"])
         #expect(app.title == "Banco do Brasil - Acesso")
+    }
+
+    @Test func doesNotCommitWhenMatchingRowMovedAfterArrow() async throws {
+        let app = SearchBrowser(["Banco Central do Brasil", "Clima no Brasil hoje", "Banco do Brasil - Acesso"]) {
+            $0.reorderAfterDown = true
+        }
+        let reports = Reports()
+        _ = try await route("vai para a aba do banco do brasil", on: app, reports: reports)
+        #expect(app.sent.contains("press down"))
+        #expect(!app.sent.contains("press return"))
+        #expect(reports.last?.end == .unconfirmed)
+    }
+
+    @Test func doesNotTypeWhenSelectAllLostFocus() async throws {
+        let app = SearchBrowser(["Home", "Work"]) {
+            $0.isOpen = true
+            $0.listed = $0.tabs
+            $0.filtered = $0.tabs
+            $0.loseFocusOnSelectAll = true
+        }
+        let result = try await search(app).run(name: ["work"], query: "work", closing: false, in: browser)
+        #expect(result.end == .focusLost)
+        #expect(!app.sent.contains("type work"))
+    }
+
+    @Test func longerTitleWithSamePrefixIsNotProofToClose() async throws {
+        let app = SearchBrowser(["Home", "Work"]) { $0.returnedTitle = "Work plans - Browser" }
+        let result = try await search(app).run(name: ["work"], query: "work", closing: true, in: browser)
+        #expect(app.sent.contains("press return"))
+        #expect(result.end == .unconfirmed)
     }
 
     @Test func aTabThatIsNotThereEndsAtOnceWithAShortSentence() async throws {

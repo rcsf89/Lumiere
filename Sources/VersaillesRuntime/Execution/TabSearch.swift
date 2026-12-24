@@ -170,6 +170,8 @@ public struct TabSearch: Sendable {
         do {
             guard await holdsFocus(opened, in: app) else { return .focusLost }
             if wasOpen { try await send(.press(Self.key("a", [.command]))) }
+            // Select-all is a separate dispatch and can change the focused control.
+            if wasOpen, !(await holdsFocus(opened, in: app)) { return .focusLost }
             try await send(.typeText(query))
 
             guard let narrowed = try await settled(from: list, field: opened, in: app) else { return .focusLost }
@@ -193,8 +195,10 @@ public struct TabSearch: Sendable {
                 try await send(.press(Self.key("down")))
                 try await clock.sleep(Self.step)
             }
-            guard let now = await surface.rows(listedWith: opened, in: app), await surface.isInFront(app),
-                  now.contains(chosen) else { return .focusLost }
+            guard let now = await surface.rows(listedWith: opened, in: app),
+                  await holdsFocus(opened, in: app) else { return .focusLost }
+            // Arrow keys select a position, not a title. Do not commit using a stale list.
+            guard now == narrowed else { return .unconfirmed }
             try await send(.press(Self.key("return")))
             return try await isInFront(chosen, field: opened, closing: closing, in: app) ? .switched : .unconfirmed
         } catch is CancellationError {
@@ -235,8 +239,13 @@ public struct TabSearch: Sendable {
             try Task.checkCancellation()
             let left = await surface.focus(in: app)?.id != field.id
             let front = await surface.isInFront(app)
-            if left, front, let title = await surface.windowTitle(of: app), Self.comparable(title).starts(with: wanted) {
-                return true
+            if left, front, let title = await surface.windowTitle(of: app) {
+                // A prefix is not an identity: two pages can share the same first words.
+                if closing {
+                    if let page = Self.pageTitle(of: title, in: app), Self.comparable(page) == wanted { return true }
+                } else if Self.comparable(title).starts(with: wanted) {
+                    return true
+                }
             }
             let waited = clock.now() - typed
             if waited >= Self.confirmLimit, closing || !(left && front) { break }
@@ -248,7 +257,8 @@ public struct TabSearch: Sendable {
 
     private func holdsFocus(_ field: TabSearchFocus, in app: AppRef) async -> Bool {
         guard await surface.isInFront(app) else { return false }
-        return await surface.focus(in: app)?.id == field.id
+        guard let current = await surface.focus(in: app) else { return false }
+        return current.id == field.id && Self.isSearchField(current)
     }
 
     private func send(_ primitive: InputPrimitive) async throws {

@@ -103,6 +103,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
     }
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        let conversation = OpenCodeSession.conversationID ?? UUID()
         let richRequest = RichGenerationRequest(base: request)
         let config = configuration
         let selectedModel = request.modelOverride ?? config.model
@@ -119,7 +120,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
                 providerName: "Anthropic",
                 apiKey: attempt.apiKey,
                 requiredTerminator: "message_stop",
-                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: attempt) },
+                buildRequest: { try Self.makeHTTPRequest(for: richRequest, configuration: attempt, conversation: conversation) },
                 transport: transport,
                 initialModel: selectedModel,
                 reasoningEffort: request.reasoningEffort ?? attempt.reasoningEffort,
@@ -143,6 +144,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
 
     /// Streams text, `tool_use` deltas, completed tool calls, and usage accounting.
     public func generateRich(_ request: RichGenerationRequest) -> AsyncThrowingStream<RichGenerationEvent, Error> {
+        let conversation = OpenCodeSession.conversationID ?? UUID()
         let config = configuration
         let selectedModel = request.base.modelOverride ?? config.model
         let transport = transport
@@ -158,7 +160,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
                 providerName: "Anthropic",
                 apiKey: attempt.apiKey,
                 requiredTerminator: "message_stop",
-                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: attempt) },
+                buildRequest: { try Self.makeHTTPRequest(for: request, configuration: attempt, conversation: conversation) },
                 transport: transport,
                 initialModel: selectedModel,
                 reasoningEffort: request.base.reasoningEffort ?? attempt.reasoningEffort,
@@ -177,7 +179,8 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
     /// Builds the portable `HTTPRequest` for Anthropic `/v1/messages`.
     static func makeHTTPRequest(
         for request: RichGenerationRequest,
-        configuration: Configuration
+        configuration: Configuration,
+        conversation: UUID = OpenCodeSession.conversationID ?? UUID()
     ) throws -> HTTPRequest {
         let base = request.base
         let model = (base.modelOverride ?? configuration.model).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -194,7 +197,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
         var headers = configuration.extraHeaders
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "text/event-stream"
-        headers.merge(OpenCodeSession.headers(for: configuration.baseURL)) { _, new in new }
+        headers.merge(OpenCodeSession.headers(for: configuration.baseURL, conversation: conversation)) { _, new in new }
         headers["anthropic-version"] = configuration.apiVersion
         if let apiKey = configuration.apiKey {
             let revealed = apiKey.reveal()
