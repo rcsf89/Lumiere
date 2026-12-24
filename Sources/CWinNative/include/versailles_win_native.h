@@ -237,6 +237,12 @@ void versailles_win_ui_settings_set_go_models(void* handle, const char* request_
 void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk);
 
+// Explicitly provisioned, approved static speech engine. No path, URL, process or DLL input.
+int lumiere_stt_static_available(void);
+void* lumiere_stt_static_open(int model_id);
+char* lumiere_stt_static_decode(void* model, const uint8_t* pcm, size_t byte_count);
+void lumiere_stt_static_close(void* model);
+
 #ifdef __cplusplus
 }
 #endif

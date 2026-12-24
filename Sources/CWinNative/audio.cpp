@@ -24,7 +24,9 @@
 #include <ksmedia.h>
 #include <sapi.h>
 
+#include <algorithm>
 #include <atomic>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -49,252 +51,134 @@ bool createDeviceEnumerator(ComPtr<IMMDeviceEnumerator>& enumerator) {
                                       __uuidof(IMMDeviceEnumerator), ppv(enumerator))) && enumerator;
 }
 
-bool ensureThreadCOM() {
-    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    return hr == S_OK;
-}
-
-// Parsed view of a WAVEFORMATEX / WAVEFORMATEXTENSIBLE we can consume.
-struct PcmFormat {
-    int sampleRate = 0;
-    int channels = 0;
-    bool isFloat = false;   // IEEE float (32-bit expected)
-    bool isPcm16 = false;   // integer PCM, 16-bit
+// Only balance COM initialisations owned by this scope. RPC_E_CHANGED_MODE
+// means that a caller already owns another usable apartment (often UI STA).
+class AudioApartment {
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+public:
+    bool usable() const { return SUCCEEDED(init) || init == RPC_E_CHANGED_MODE; }
+    ~AudioApartment() { if (SUCCEEDED(init)) CoUninitialize(); }
 };
 
-PcmFormat describeFormat(const WAVEFORMATEX* wfx) {
-    PcmFormat out;
-    if (!wfx) return out;
-    out.sampleRate = wfx->nSamplesPerSec;
-    out.channels = wfx->nChannels;
-    if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
-        const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wfx);
-        if (IsEqualGUID(ext->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
-            out.isFloat = wfx->wBitsPerSample == 32;
-        } else if (IsEqualGUID(ext->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
-            out.isPcm16 = wfx->wBitsPerSample == 16;
-        }
-    } else if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
-        out.isFloat = wfx->wBitsPerSample == 32;
-    } else if (wfx->wFormatTag == WAVE_FORMAT_PCM) {
-        out.isPcm16 = wfx->wBitsPerSample == 16;
-    }
-    return out;
+bool microphoneEndpoint(ComPtr<IMMDevice>& device) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    return createDeviceEnumerator(enumerator) &&
+        ((SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out())) && device) ||
+         (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.out())) && device));
 }
 
-void reportError(versailles_win_audio_error_callback onError, void* context, int32_t code, const char* message) {
-    if (onError) onError(code, message, context);
+// The Windows shared-mode engine keeps resampler state across packets.
+// Rounding and independently interpolating each chunk duplicated seams.
+HRESULT openPcmClient(IMMDevice* device, int rate, int channels, ComPtr<IAudioClient>& client) {
+    if (!device || rate < 8000 || rate > 192000 || channels < 1 || channels > 8) return E_INVALIDARG;
+    WAVEFORMATEXTENSIBLE fmt{};
+    auto& w = fmt.Format;
+    w.wFormatTag = channels <= 2 ? WAVE_FORMAT_PCM : WAVE_FORMAT_EXTENSIBLE;
+    w.nChannels = static_cast<WORD>(channels);
+    w.nSamplesPerSec = static_cast<DWORD>(rate);
+    w.wBitsPerSample = 16;
+    w.nBlockAlign = static_cast<WORD>(channels * sizeof(int16_t));
+    w.nAvgBytesPerSec = w.nBlockAlign * w.nSamplesPerSec;
+    if (channels > 2) {
+        // Canonical Windows layouts, in mask order (front, LFE, back, side).
+        constexpr DWORD masks[] = {0, 0, 0, 0x7, 0x33, 0x37, 0x3f, 0x70f, 0x63f};
+        w.cbSize = static_cast<WORD>(sizeof(fmt) - sizeof(w));
+        fmt.Samples.wValidBitsPerSample = 16;
+        fmt.dwChannelMask = masks[channels];
+        fmt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    }
+    const HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ppv(client));
+    if (FAILED(hr) || !client) return FAILED(hr) ? hr : E_NOINTERFACE;
+    return client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        2'000'000, 0, &w, nullptr); // 200 ms, REFERENCE_TIME units.
 }
 
-// Reads `frames` interleaved source frames into a float buffer with
-// `dstChannels` channels at `srcRate` (channel conversion happens here).
-void framesToChannelFloats(const uint8_t* src, size_t frames, const PcmFormat& srcFormat,
-                           int dstChannels, std::vector<float>& out) {
-    out.resize(frames * static_cast<size_t>(dstChannels));
-    const int srcChannels = srcFormat.channels;
-    for (size_t f = 0; f < frames; ++f) {
-        const uint8_t* frame = src + f * static_cast<size_t>(srcChannels) * (srcFormat.isFloat ? 4 : 2);
-        float mono = 0.0f;
-        for (int c = 0; c < srcChannels; ++c) {
-            float v;
-            if (srcFormat.isFloat) {
-                std::memcpy(&v, frame + static_cast<size_t>(c) * 4, 4);
-                // Invalid float frames from a device are silence, not a loud
-                // sample capable of triggering endpointing or an interruption.
-                v = std::isfinite(v) ? std::max(-1.0f, std::min(v, 1.0f)) : 0.0f;
-            } else {
-                int16_t s = 0;
-                std::memcpy(&s, frame + static_cast<size_t>(c) * 2, 2);
-                v = static_cast<float>(s) / 32768.0f;
-            }
-            mono += v;
-            // Per-channel copy only pays off when counts already match.
-            if (dstChannels == srcChannels) out[f * dstChannels + c] = v;
-        }
-        mono /= static_cast<float>(srcChannels > 0 ? srcChannels : 1);
-        if (dstChannels == 1) {
-            out[f] = mono;
-        } else if (dstChannels != srcChannels) {
-            for (int c = 0; c < dstChannels; ++c) out[f * dstChannels + c] = mono;
-        }
-    }
-}
-
-// Linear-interpolating resampler: srcRate -> dstRate, per channel.
-void resampleLinear(const std::vector<float>& src, size_t srcFrames, int channels,
-                    int srcRate, int dstRate, std::vector<float>& dst) {
-    if (srcRate <= 0 || dstRate <= 0 || srcFrames == 0) {
-        dst.clear();
-        return;
-    }
-    const double ratio = static_cast<double>(srcRate) / static_cast<double>(dstRate);
-    const size_t dstFrames = static_cast<size_t>(std::ceil(static_cast<double>(srcFrames) / ratio));
-    dst.resize(dstFrames * static_cast<size_t>(channels));
-    for (size_t o = 0; o < dstFrames; ++o) {
-        const double pos = static_cast<double>(o) * ratio;
-        const size_t i0 = std::min(static_cast<size_t>(pos), srcFrames - 1);
-        const size_t i1 = std::min(i0 + 1, srcFrames - 1);
-        const double frac = pos - static_cast<double>(i0);
-        for (int c = 0; c < channels; ++c) {
-            const float a = src[i0 * channels + c];
-            const float b = src[i1 * channels + c];
-            dst[o * channels + c] = static_cast<float>(a + (b - a) * frac);
-        }
-    }
-}
-
-float rmsLevel(const std::vector<float>& samples) {
-    if (samples.empty()) return 0.0f;
-    double sum = 0.0;
-    for (float v : samples) {
-        const double d = std::min(1.0, std::max(-1.0, static_cast<double>(v)));
-        sum += d * d;
-    }
-    return static_cast<float>(std::min(1.0, std::sqrt(sum / static_cast<double>(samples.size()))));
-}
-
-int16_t floatToPcm16(float v) {
-    const float clamped = std::min(1.0f, std::max(-1.0f, v));
-    return static_cast<int16_t>(clamped * 32767.0f);
+float rmsLevel(const std::vector<int16_t>& samples) {
+    double sum = 0;
+    for (const int16_t v : samples) sum += static_cast<double>(v) * v;
+    return samples.empty() ? 0.0f : static_cast<float>(std::sqrt(sum / samples.size()) / 32768.0);
 }
 
 // ---------------------------------------------------------------- input ----
 
 struct AudioInputState {
     std::atomic<bool> stop{false};
-    HANDLE thread = nullptr;
-    DWORD threadId = 0;
-    HANDLE startup = nullptr;
+    std::atomic<unsigned> owners{1}; // caller and, after launch, worker
+    std::mutex callbackGate;
+    HANDLE thread = nullptr;  // closed by the caller
+    HANDLE startup = nullptr; // worker may signal this after stop has returned
     std::atomic<bool> ready{false};
     int targetRate = 0;
     int targetChannels = 0;
     versailles_win_audio_chunk_callback onChunk = nullptr;
     versailles_win_audio_error_callback onError = nullptr;
     void* context = nullptr;
+    void release() {
+        if (owners.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            if (startup) CloseHandle(startup);
+            delete this;
+        }
+    }
+    void fail(int32_t code, const char* message) {
+        std::lock_guard<std::mutex> gate(callbackGate);
+        if (!stop.load(std::memory_order_acquire) && onError) onError(code, message, context);
+    }
 };
 
-DWORD WINAPI audioInputThreadProc(LPVOID param) {
-    auto* state = static_cast<AudioInputState*>(param);
-    const bool didInitCOM = ensureThreadCOM();
-
-    ComPtr<IMMDeviceEnumerator> enumerator;
+void captureOnOwner(AudioInputState& state) {
+    AudioApartment apartment;
     ComPtr<IMMDevice> device;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
-    WAVEFORMATEX* mixWfx = nullptr;
+    if (!apartment.usable() || !microphoneEndpoint(device)) return state.fail(1, "audio input: no capture endpoint");
+    if (FAILED(openPcmClient(device.get(), state.targetRate, state.targetChannels, client)))
+        return state.fail(5, "audio input: IAudioClient::Initialize failed");
+    if (FAILED(client->GetService(__uuidof(IAudioCaptureClient), ppv(capture))) || !capture)
+        return state.fail(6, "audio input: IAudioCaptureClient unavailable");
+    if (state.stop.load(std::memory_order_acquire)) return;
+    if (FAILED(client->Start())) return state.fail(7, "audio input: IAudioClient::Start failed");
+    state.ready.store(true, std::memory_order_release);
+    SetEvent(state.startup);
 
-    auto fail = [&](int32_t code, const char* message) {
-        reportError(state->onError, state->context, code, message);
-    };
-
-    if (!createDeviceEnumerator(enumerator)) {
-        fail(1, "audio input: MMDeviceEnumerator unavailable");
-        goto done;
-    }
-    {
-        HRESULT hr = enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out());
-        if (FAILED(hr) || !device) {
-            hr = enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.out());
+    std::vector<int16_t> pcm;
+    while (!state.stop.load(std::memory_order_acquire)) {
+        BYTE* data = nullptr;
+        UINT32 frames = 0;
+        DWORD flags = 0;
+        const HRESULT hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+        if (FAILED(hr)) { state.fail(8, "audio input: GetBuffer failed"); break; }
+        if (hr == AUDCLNT_S_BUFFER_EMPTY) { Sleep(5); continue; }
+        if (frames == 0) {
+            if (FAILED(capture->ReleaseBuffer(0))) { state.fail(9, "audio input: ReleaseBuffer failed"); break; }
+            Sleep(5);
+            continue;
         }
-        if (FAILED(hr) || !device) {
-            fail(1, "audio input: no capture endpoint");
-            goto done;
-        }
-    }
-    if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                reinterpret_cast<void**>(client.out()))) || !client) {
-        fail(2, "audio input: IAudioClient activation failed");
-        goto done;
-    }
-    if (FAILED(client->GetMixFormat(&mixWfx)) || !mixWfx) {
-        fail(3, "audio input: GetMixFormat failed");
-        goto done;
-    }
-    {
-        const PcmFormat srcFormat = describeFormat(mixWfx);
-        if ((!srcFormat.isFloat && !srcFormat.isPcm16) || srcFormat.sampleRate <= 0 || srcFormat.channels <= 0) {
-            fail(4, "audio input: unsupported mix format");
-            goto done;
-        }
-        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mixWfx, nullptr))) {
-            fail(5, "audio input: IAudioClient::Initialize failed");
-            goto done;
-        }
-        if (FAILED(client->GetService(__uuidof(IAudioCaptureClient),
-                                      reinterpret_cast<void**>(capture.out()))) || !capture) {
-            fail(6, "audio input: IAudioCaptureClient unavailable");
-            goto done;
-        }
-        if (FAILED(client->Start())) {
-            fail(7, "audio input: IAudioClient::Start failed");
-            goto done;
-        }
-
-        // Publish readiness only after WASAPI has actually started the endpoint.
-        state->ready.store(true, std::memory_order_release);
-        SetEvent(state->startup);
-        const int targetChannels = state->targetChannels > 0 ? state->targetChannels : 1;
-        std::vector<float> channelFloats;
-        std::vector<float> resampled;
-        std::vector<int16_t> pcm;
-
-        while (!state->stop.load(std::memory_order_relaxed)) {
-            BYTE* data = nullptr;
-            UINT32 frames = 0;
-            DWORD flags = 0;
-            UINT64 devicePosition = 0;
-            UINT64 qpcPosition = 0;
-            const HRESULT hr = capture->GetBuffer(&data, &frames, &flags, &devicePosition, &qpcPosition);
-            if (hr == AUDCLNT_S_BUFFER_EMPTY) {
-                Sleep(5);
-                continue;
-            }
-            if (FAILED(hr)) {
-                if (!state->stop.load(std::memory_order_relaxed)) {
-                    fail(8, "audio input: GetBuffer failed");
-                }
-                break;
-            }
-            if (frames == 0) {
-                capture->ReleaseBuffer(0);
-                continue;
-            }
-
-            const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nullptr;
-            const size_t srcFrameBytes = static_cast<size_t>(srcFormat.channels) * (srcFormat.isFloat ? 4 : 2);
-            std::vector<uint8_t> silenceStorage;
-            const uint8_t* effectiveSrc = data;
-            if (silent) {
-                silenceStorage.assign(frames * srcFrameBytes, 0);
-                effectiveSrc = silenceStorage.data();
-            }
-
-            framesToChannelFloats(effectiveSrc, frames, srcFormat, targetChannels, channelFloats);
-            resampleLinear(channelFloats, frames, targetChannels,
-                           srcFormat.sampleRate, state->targetRate, resampled);
-
-            const size_t outSamples = resampled.size();
-            pcm.resize(outSamples);
-            for (size_t i = 0; i < outSamples; ++i) {
-                pcm[i] = floatToPcm16(resampled[i]);
-            }
-            if (state->onChunk && outSamples > 0) {
-                state->onChunk(pcm.data(), outSamples, rmsLevel(resampled),
-                               state->targetRate, targetChannels, state->context);
-            }
+        // Never allow an invalid size to escape the worker or reach Swift.
+        const size_t channels = static_cast<size_t>(state.targetChannels);
+        if (frames > static_cast<UINT32>(state.targetRate) || frames > pcm.max_size() / channels) {
             capture->ReleaseBuffer(frames);
+            state.fail(10, "audio input: invalid packet size"); break;
         }
-        client->Stop();
+        pcm.resize(static_cast<size_t>(frames) * channels);
+        if (data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data(), data, pcm.size() * sizeof(int16_t));
+        else std::fill(pcm.begin(), pcm.end(), 0);
+        // Release the WASAPI packet before AEC, stream delivery, or client callbacks.
+        if (FAILED(capture->ReleaseBuffer(frames))) { state.fail(9, "audio input: ReleaseBuffer failed"); break; }
+        const float rms = rmsLevel(pcm);
+        std::lock_guard<std::mutex> gate(state.callbackGate);
+        if (!state.stop.load(std::memory_order_acquire))
+            state.onChunk(pcm.data(), pcm.size(), rms, state.targetRate, state.targetChannels, state.context);
     }
+    client->Stop();
+}
 
-done:
-    SetEvent(state->startup);
-    if (mixWfx) CoTaskMemFree(mixWfx);
-    capture.reset();
-    client.reset();
-    device.reset();
-    enumerator.reset();
-    if (didInitCOM) CoUninitialize();
+DWORD WINAPI audioInputThreadProc(LPVOID param) {
+    auto* state = static_cast<AudioInputState*>(param);
+    try { captureOnOwner(*state); }
+    catch (...) { state->fail(10, "audio input: capture interrupted"); }
+    SetEvent(state->startup); // release startup waiter even on an early failure
+    state->release();
     return 0;
 }
 
@@ -305,51 +189,11 @@ struct AudioOutputState {
     std::mutex mutex;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioRenderClient> render;
-    WAVEFORMATEX* mixWfx = nullptr;
-    PcmFormat mixFormat;
     UINT32 bufferFrames = 0;
     bool didInitCOM = false;
     int srcRate = 0;
     int srcChannels = 0;
 };
-
-// Converts interleaved int16 input (srcRate/srcChannels) into interleaved
-// float at the mix format's rate/channels.
-void pcm16ToMixFloats(const int16_t* samples, size_t sampleCount, int srcRate, int srcChannels,
-                      const PcmFormat& mix, std::vector<float>& out) {
-    const size_t frames = srcChannels > 0 ? sampleCount / static_cast<size_t>(srcChannels) : 0;
-    std::vector<float> srcFloat(frames * static_cast<size_t>(srcChannels));
-    for (size_t i = 0; i < srcFloat.size(); ++i) {
-        srcFloat[i] = static_cast<float>(samples[i]) / 32768.0f;
-    }
-    PcmFormat srcAsFloat = mix;  // reuse channel logic with float source
-    srcAsFloat.isFloat = true;
-    srcAsFloat.isPcm16 = false;
-    srcAsFloat.sampleRate = srcRate;
-    srcAsFloat.channels = srcChannels;
-
-    // framesToChannelFloats expects raw bytes; feed via a byte view.
-    std::vector<uint8_t> bytes(srcFloat.size() * 4);
-    for (size_t i = 0; i < srcFloat.size(); ++i) {
-        std::memcpy(bytes.data() + i * 4, &srcFloat[i], 4);
-    }
-    std::vector<float> channelFloats;
-    framesToChannelFloats(bytes.data(), frames, srcAsFloat, mix.channels, channelFloats);
-    resampleLinear(channelFloats, frames, mix.channels, srcRate, mix.sampleRate, out);
-}
-
-void quantizeMixFloats(const std::vector<float>& floats, size_t srcOffset, const PcmFormat& mix,
-                       uint8_t* dst, size_t frames) {
-    const size_t total = frames * static_cast<size_t>(mix.channels);
-    if (mix.isFloat) {
-        std::memcpy(dst, floats.data() + srcOffset, total * 4);
-        return;
-    }
-    for (size_t i = 0; i < total; ++i) {
-        const int16_t v = floatToPcm16(floats[srcOffset + i]);
-        std::memcpy(dst + i * 2, &v, 2);
-    }
-}
 
 } // namespace
 
@@ -372,10 +216,11 @@ void* versailles_win_audio_input_start(
         state->context = context;
         state->startup = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!state->startup) { delete state; return nullptr; }
-        state->thread = CreateThread(nullptr, 0, audioInputThreadProc, state, 0, &state->threadId);
+        state->owners.fetch_add(1, std::memory_order_relaxed);
+        state->thread = CreateThread(nullptr, 0, audioInputThreadProc, state, 0, nullptr);
         if (!state->thread) {
-            CloseHandle(state->startup);
-            delete state;
+            state->release(); // worker never started
+            state->release(); // caller
             return nullptr;
         }
         if (WaitForSingleObject(state->startup, 5000) != WAIT_OBJECT_0 ||
@@ -393,38 +238,27 @@ void versailles_win_audio_input_stop(void* handle) {
     try {
         auto* state = static_cast<AudioInputState*>(handle);
         if (!state) return;
-        state->stop.store(true, std::memory_order_relaxed);
-        if (state->thread) {
-            // Swift owns the callback context until this returns. Never free it
-            // on a timeout while this worker may still be inside a driver call.
-            WaitForSingleObject(state->thread, INFINITE);
-            CloseHandle(state->thread);
+        state->stop.store(true, std::memory_order_release);
+        {
+            // All reads of Swift's context are inside this gate. Wait for any
+            // in-flight callback, then detach it before waiting on a driver.
+            std::lock_guard<std::mutex> gate(state->callbackGate);
+            state->onError = nullptr;
+            state->onChunk = nullptr;
+            state->context = nullptr;
         }
-        CloseHandle(state->startup);
-        delete state;
+        WaitForSingleObject(state->thread, 1000);
+        CloseHandle(state->thread);
+        state->release(); // a stuck driver retains only its worker state, never the Swift context
     } catch (...) {
     }
 }
 
 int versailles_win_has_microphone(void) {
     try {
-        if (!ensureThreadCOM()) return 0;
-        ComPtr<IMMDeviceEnumerator> enumerator;
+        AudioApartment apartment;
         ComPtr<IMMDevice> device;
-        int result = 0;
-        if (createDeviceEnumerator(enumerator)) {
-            if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.out())) && device) {
-                result = 1;
-            } else {
-                if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out())) && device) {
-                    result = 1;
-                }
-            }
-        }
-        device.reset();
-        enumerator.reset();
-        CoUninitialize();
-        return result;
+        return apartment.usable() && microphoneEndpoint(device) ? 1 : 0;
     } catch (...) {
         return 0;
     }
@@ -444,12 +278,7 @@ static void* outputOpenOnOwner(int sample_rate, int channels) {
         ComPtr<IMMDevice> device;
         if (!createDeviceEnumerator(enumerator)) goto fail;
         if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.out())) || !device) goto fail;
-        if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                    reinterpret_cast<void**>(state->client.out()))) || !state->client) goto fail;
-        if (FAILED(state->client->GetMixFormat(&state->mixWfx)) || !state->mixWfx) goto fail;
-        state->mixFormat = describeFormat(state->mixWfx);
-        if ((!state->mixFormat.isFloat && !state->mixFormat.isPcm16) || state->mixFormat.sampleRate <= 0) goto fail;
-        if (FAILED(state->client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, state->mixWfx, nullptr))) goto fail;
+        if (FAILED(openPcmClient(device.get(), sample_rate, channels, state->client))) goto fail;
         if (FAILED(state->client->GetService(__uuidof(IAudioRenderClient),
                                              reinterpret_cast<void**>(state->render.out()))) || !state->render) goto fail;
         if (FAILED(state->client->GetBufferSize(&state->bufferFrames)) || state->bufferFrames == 0) goto fail;
@@ -457,7 +286,6 @@ static void* outputOpenOnOwner(int sample_rate, int channels) {
         return state;
 
     fail:
-        if (state->mixWfx) { CoTaskMemFree(state->mixWfx); state->mixWfx = nullptr; }
         state->render.reset();
         state->client.reset();
         device.reset();
@@ -475,18 +303,11 @@ static int outputWriteOnOwner(void* handle, const int16_t* samples, size_t sampl
         auto* state = static_cast<AudioOutputState*>(handle);
         if (!state || !samples || state->srcChannels <= 0) return -1;
         if (sample_count == 0) return 0;
-        const size_t frames = sample_count / static_cast<size_t>(state->srcChannels);
-        if (frames == 0) return 0;
-        const size_t consumed = frames * static_cast<size_t>(state->srcChannels);
-
-        std::vector<float> mixFloats;
-        std::lock_guard<std::mutex> lock(state->mutex);
-        pcm16ToMixFloats(samples, consumed, state->srcRate, state->srcChannels,
-                         state->mixFormat, mixFloats);
-        const size_t mixChannels = static_cast<size_t>(state->mixFormat.channels);
+        const size_t channels = static_cast<size_t>(state->srcChannels);
+        if (sample_count % channels != 0 || sample_count > static_cast<size_t>((std::numeric_limits<int>::max)())) return -1;
+        const size_t totalFrames = sample_count / channels;
         size_t producedFrames = 0;
-        const size_t totalFrames = mixFloats.size() / mixChannels;
-
+        std::lock_guard<std::mutex> lock(state->mutex);
         auto lastWrite = std::chrono::steady_clock::now();
         while (producedFrames < totalFrames && !state->stop.load(std::memory_order_relaxed)) {
             UINT32 padding = 0;
@@ -500,14 +321,13 @@ static int outputWriteOnOwner(void* handle, const int16_t* samples, size_t sampl
             const size_t chunkFrames = std::min<size_t>(avail, totalFrames - producedFrames);
             BYTE* dest = nullptr;
             if (FAILED(state->render->GetBuffer(static_cast<UINT32>(chunkFrames), &dest)) || !dest) return -1;
-            quantizeMixFloats(mixFloats, producedFrames * mixChannels, state->mixFormat,
-                              dest, chunkFrames);
+            std::memcpy(dest, samples + producedFrames * channels, chunkFrames * channels * sizeof(int16_t));
             if (FAILED(state->render->ReleaseBuffer(static_cast<UINT32>(chunkFrames), 0))) return -1;
             producedFrames += chunkFrames;
             lastWrite = std::chrono::steady_clock::now();
         }
         if (state->stop.load(std::memory_order_relaxed) || producedFrames < totalFrames) return -1;
-        return static_cast<int>(consumed);
+        return static_cast<int>(sample_count);
     } catch (...) {
         return -1;
     }
@@ -517,8 +337,8 @@ static void outputDrainOnOwner(void* handle) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
         if (!state) return;
-        const double bufferSeconds = state->mixFormat.sampleRate > 0
-            ? static_cast<double>(state->bufferFrames) / state->mixFormat.sampleRate
+        const double bufferSeconds = state->srcRate > 0
+            ? static_cast<double>(state->bufferFrames) / state->srcRate
             : 1.0;
         const auto deadline = std::chrono::steady_clock::now() +
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -526,7 +346,13 @@ static void outputDrainOnOwner(void* handle) {
         std::lock_guard<std::mutex> lock(state->mutex);
         while (!state->stop.load(std::memory_order_relaxed)) {
             UINT32 padding = 0;
-            if (FAILED(state->client->GetCurrentPadding(&padding)) || padding == 0) break;
+            if (FAILED(state->client->GetCurrentPadding(&padding))) return;
+            if (padding == 0) {
+                // Some shared-mode devices still hold the final ~50 ms after
+                // padding falls to zero. A stop interrupts this short tail.
+                for (int i = 0; i < 8 && !state->stop.load(std::memory_order_relaxed); ++i) Sleep(10);
+                return;
+            }
             if (std::chrono::steady_clock::now() >= deadline) break;
             Sleep(10);
         }
@@ -557,10 +383,6 @@ static void outputCloseOnOwner(void* handle) {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->render.reset();
             state->client.reset();
-        }
-        if (state->mixWfx) {
-            CoTaskMemFree(state->mixWfx);
-            state->mixWfx = nullptr;
         }
         if (state->didInitCOM) CoUninitialize();
         delete state;

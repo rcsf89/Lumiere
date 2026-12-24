@@ -78,7 +78,15 @@ IUIAutomation* sharedUIA() {
         (void)ignored;
         IUIAutomation* raw = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, reinterpret_cast<void**>(&raw)))) {
-            uia.ptr = raw;
+            // UIA can race its first provider/root and control-walker initialization.
+            // Warm both up before another caller can obtain the shared object.
+            if (raw) {
+                ComPtr<IUIAutomationElement> first;
+                ComPtr<IUIAutomationTreeWalker> walker;
+                raw->GetRootElement(first.out());
+                raw->get_ControlViewWalker(walker.out());
+                uia.ptr = raw;
+            }
         }
     });
     return uia.get();
@@ -757,9 +765,21 @@ bool isInRootTree(IUIAutomation* uia, IUIAutomationTreeWalker* walker, IUIAutoma
     return false;
 }
 
+// Some legacy providers expose a shared mutable sibling cursor. A desktop
+// walk also visits those providers. Serialize overlapping subtree enumerations
+// irrespective of the reported framework (including nested WinForms hosts).
+// A stalled provider must not queue a stale read or produce a partial tree
+// that looks complete: callers fail closed and keep their usual scope checks.
+std::unique_lock<std::timed_mutex> treeReadTurn() {
+    static std::timed_mutex lock;
+    return std::unique_lock<std::timed_mutex>(lock, std::chrono::milliseconds(200));
+}
+
 char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, int maxDepth, int interactiveOnly, int includeOffscreen) {
     IUIAutomation* uia = sharedUIA();
     if (!uia || !root) return nullptr;
+    auto turn = treeReadTurn();
+    if (!turn.owns_lock()) return nullptr;
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return nullptr;
     auto cache = makeCacheRequest(uia);
@@ -857,6 +877,8 @@ bool resolveElement(const std::string& runtimeId, ComPtr<IUIAutomationElement>& 
     if (FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return false;
     ComPtr<IUIAutomationElement> root;
     if (FAILED(uia->GetRootElement(root.out())) || !root) return false;
+    auto turn = treeReadTurn();
+    if (!turn.owns_lock()) return false;
     int budget = 20000;
     if (!findByRuntimeId(walker.get(), root.get(), runtimeId, budget, found)) return false;
     elementHandleCache().put(runtimeId, found.get());
@@ -1194,6 +1216,8 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
         if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, type, isDocument.out()))
             || FAILED(uia->CreatePropertyCondition(UIA_IsOffscreenPropertyId, no, isShown.out()))
             || FAILED(uia->CreateAndCondition(isDocument.get(), isShown.get(), both.out()))) return nullptr;
+        auto turn = treeReadTurn();
+        if (!turn.owns_lock()) return nullptr;
         ComPtr<IUIAutomationElement> page;
         if (FAILED(root->FindFirst(TreeScope_Subtree, both.get(), page.out())) || !page) return nullptr;
         auto cache = makeCacheRequest(uia);

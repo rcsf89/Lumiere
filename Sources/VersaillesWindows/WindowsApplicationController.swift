@@ -47,6 +47,9 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         guard Self.isPlainApplicationName(trimmed) else { return nil }
         let catalog = self.catalog()
         let lowered = trimmed.lowercased()
+        if let stem = Self.officeStem(for: lowered) {
+            return Self.officeExecutable(stem: stem, in: catalog)
+        }
         let candidates = [lowered, lowered.hasSuffix(".exe") ? lowered : lowered + ".exe"]
         for candidate in candidates {
             if let hit = catalog[candidate] { return hit }
@@ -194,6 +197,37 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         return apps
     }
 
+    /// Only exact whole Office application names are aliases. Text such as
+    /// "o Excel de vendas" is not a request for the program itself.
+    private static let officeApplications: [String: (String, [String])] = [
+        "winword": ("Word", ["Microsoft Word"]),
+        "excel": ("Excel", ["Microsoft Excel"]),
+        "powerpnt": ("PowerPoint", ["Microsoft PowerPoint"]),
+        "onenote": ("OneNote", ["Microsoft OneNote"]),
+    ]
+
+    static func officeStem(for name: String) -> String? {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return officeApplications.first { entry in
+            ([entry.value.0] + entry.value.1).contains { $0.lowercased() == key }
+        }?.key
+    }
+
+    /// Do not turn a document shortcut or a guessed path into an Office launch.
+    /// Two different installations are ambiguous; never select one by iteration order.
+    static func officeExecutable(stem: String, in catalog: [String: ResolvedApplication]) -> ResolvedApplication? {
+        guard let office = officeApplications[stem] else { return nil }
+        var result: ResolvedApplication?
+        for item in catalog.values where !item.isShortcut && item.path.lowercased().hasSuffix(".exe")
+            && executableStem(ofPath: item.path).lowercased() == stem {
+            if let existing = result, applicationIdentity(ofPath: existing.path) != applicationIdentity(ofPath: item.path) {
+                return nil
+            }
+            result = ResolvedApplication(path: item.path, displayName: office.0, isShortcut: false)
+        }
+        return result
+    }
+
     /// exe-stem -> (displayName, alternateNames) for known Windows apps.
     private static let knownApplications: [String: (String, [String])] = [
         "notepad": ("Notepad", ["Bloco de Notas"]),
@@ -201,12 +235,12 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         "calculator": ("Calculator", ["Calculadora"]),
         "mspaint": ("Paint", ["Microsoft Paint"]),
         "paint": ("Paint", []),
-        "explorer": ("File Explorer", ["Explorer", "Explorador de Arquivos"]),
-        "cmd": ("Command Prompt", ["Prompt de Comando"]),
+        "explorer": ("File Explorer", ["Explorer", "Explorador de Ficheiros", "Explorador de Arquivos"]),
+        "cmd": ("Command Prompt", ["Linha de Comandos", "Prompt de Comando"]),
         "powershell": ("Windows PowerShell", ["PowerShell"]),
         "pwsh": ("PowerShell", []),
-        "regedit": ("Registry Editor", ["Editor do Registro"]),
-        "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
+        "regedit": ("Registry Editor", ["Editor de Registo", "Editor do Registro"]),
+        "taskmgr": ("Task Manager", ["Gestor de Tarefas", "Gerenciador de Tarefas"]),
         "msedge": ("Microsoft Edge", ["Edge"]),
         "chrome": ("Google Chrome", ["Chrome"]),
         "firefox": ("Mozilla Firefox", ["Firefox"]),
@@ -221,16 +255,37 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     /// with well-known Windows apps getting canonical display names and
     /// localized alternate names.
     public func installedApplications() -> [InstalledApp] {
+        Self.installedApplications(in: catalog())
+    }
+
+    static func installedApplications(in catalog: [String: ResolvedApplication]) -> [InstalledApp] {
         var byPath: [String: InstalledApp] = [:]
-        for resolved in catalog().values {
+        // Prefer a friendly shortcut label over the raw filename; choose one
+        // deterministically when several shortcuts point to the same executable.
+        let ordered = catalog.values.sorted { a, b in
+            let aRaw = a.displayName.caseInsensitiveCompare(executableStem(ofPath: a.path)) == .orderedSame
+            let bRaw = b.displayName.caseInsensitiveCompare(executableStem(ofPath: b.path)) == .orderedSame
+            if aRaw != bRaw { return !aRaw }
+            return (a.displayName, a.path) < (b.displayName, b.path)
+        }
+        for resolved in ordered {
             let path = resolved.path
             let lowered = path.lowercased()
             guard lowered.hasSuffix(".exe") || lowered.hasSuffix(".lnk") else { continue }
-            let entry = Self.knownApplications[executableStem(ofPath: path).lowercased()]
+            let stem = executableStem(ofPath: path).lowercased()
+            if let claimed = officeStem(for: resolved.displayName) ?? officeStem(for: stem),
+               resolved.isShortcut || !lowered.hasSuffix(".exe") || stem != claimed {
+                // A shortcut to a document or to another program cannot supply
+                // one of the reserved Office application names to the router.
+                continue
+            }
+            let office = !resolved.isShortcut && lowered.hasSuffix(".exe") ? officeApplications[stem] : nil
+            let entry = office ?? knownApplications[stem]
             let displayName = entry?.0 ?? resolved.displayName
             // The exe file name itself ("calc.exe") is an alternate name so
             // spoken aliases that resolve to exe names still match.
             var alternates = Set(entry?.1 ?? [])
+            if resolved.displayName != displayName { alternates.insert(resolved.displayName) }
             alternates.insert((path as NSString).lastPathComponent)
             let identity = applicationIdentity(ofPath: path)
             if var existing = byPath[identity] {
@@ -249,7 +304,10 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                 )
             }
         }
-        return byPath.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        return byPath.values.sorted {
+            let comparison = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+            return comparison == .orderedSame ? $0.bundleID < $1.bundleID : comparison == .orderedAscending
+        }
     }
 
     // MARK: - Name validation

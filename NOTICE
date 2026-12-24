@@ -31,3 +31,10 @@ Attribution: FluidInference / Moondream / NVIDIA.
 Sotto (https://github.com/evertjr/Sotto), Copyright (c) 2026 Evert Junior,
 was studied as an integration reference under the MIT License. No source
 code was copied.
+
+Windows local transducer catalogue and optional adapter:
+Adapted from the Versailles Windows implementation by the Versailles contributors (Apache-2.0).
+Parakeet TDT 0.6B v3: NVIDIA; INT8 ONNX conversion by the sherpa-onnx project.
+Fluid Speech Pro: FluidVoice-Labs, based on Parakeet. Model weights: CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). No weights are distributed here.
+Optional runtime: sherpa-onnx (Apache-2.0) and ONNX Runtime (MIT); not bundled or fetched.

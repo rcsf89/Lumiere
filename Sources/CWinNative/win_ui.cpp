@@ -134,8 +134,10 @@ const Gdiplus::Color kInfoBadgeBorder = Gdiplus::Color(72, 59, 130, 246);
 // ---------------------------------------------------------------------------
 
 enum class GlassDensity : DWORD { original = 0, dense = 1, opaque = 2 };
+enum class BarTheme : DWORD { dark = 0, system = 1, light = 2 };
 constexpr wchar_t kAppearanceKey[] = L"Software\\Lumiere\\Appearance";
 constexpr wchar_t kGlassDensityValue[] = L"GlassDensity";
+constexpr wchar_t kBarThemeValue[] = L"BarTheme";
 
 struct UiEngine {
     // Threading
@@ -184,6 +186,8 @@ struct UiEngine {
     unsigned int pillAnimPhase = 0;
     bool animatePill = false, contrastPill = false, allowGlass = false, systemAllowsGlass = false;
     GlassDensity glassDensity = GlassDensity::original;
+    BarTheme barTheme = BarTheme::dark; // preserves the approved original appearance
+    bool windowsLightTheme = false;
     ULONGLONG readUntil = 0; // Protect a new card from stale WM_TIMER messages.
     bool pillHolding = false; // a failure or a notice still being read
 
@@ -244,6 +248,8 @@ struct UiEngine {
     HWND invocationHwnd = nullptr;
     HWND invocationLabel = nullptr, invocationEdit = nullptr;
     bool invocationComposing = false;
+    int invocationRows = 1;
+    bool pasteRefused = false;
     HWND invocationVoiceBtn = nullptr;
     std::string invocationStatusText;
     bool invocationShown = false;
@@ -272,6 +278,8 @@ struct UiEngine {
     HWND settingsShareDecision = nullptr; // Sharing a key is not consent to capture.
     HWND settingsVision = nullptr; // Explicit opt-in; disabled initially.
     HWND settingsSttEnabled = nullptr;// coss::Switch
+    HWND settingsLocalEngineLabel = nullptr, settingsLocalEngine = nullptr;
+    bool localEngineEdited = false, localTransducerRuntime = false;
     HWND settingsSttModel = nullptr;   // EDIT child
     HWND settingsPersonalWords = nullptr; // EDIT child (comma-separated)
     HWND settingsAzureEnabled = nullptr;  // coss::Switch
@@ -398,6 +406,52 @@ bool writeGlassDensity(GlassDensity density) {
     return result==ERROR_SUCCESS;
 }
 
+BarTheme readBarTheme() {
+    DWORD value=0,bytes=sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER,kAppearanceKey,kBarThemeValue,RRF_RT_REG_DWORD,
+        nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value) || value>static_cast<DWORD>(BarTheme::light))
+        return BarTheme::dark;
+    return static_cast<BarTheme>(value);
+}
+
+bool writeBarTheme(BarTheme theme) {
+    // Change only our own HKCU appearance value, only on the explicit theme command.
+    HKEY key=nullptr;
+    const DWORD value=static_cast<DWORD>(theme);
+    if (value>static_cast<DWORD>(BarTheme::light)) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,kAppearanceKey,0,nullptr,REG_OPTION_NON_VOLATILE,
+        KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
+    const LONG result=RegSetValueExW(key,kBarThemeValue,0,REG_DWORD,
+        reinterpret_cast<const BYTE*>(&value),sizeof(value));
+    RegCloseKey(key);
+    return result==ERROR_SUCCESS;
+}
+
+bool lightBarTheme(const UiEngine* e) {
+    return e && !e->contrastPill && (e->barTheme==BarTheme::light ||
+        (e->barTheme==BarTheme::system && e->windowsLightTheme));
+}
+
+// High contrast still uses the system colours directly. New light palette only;
+// none of the established dark palette, settings or confirmation colours change.
+constexpr COLORREF kLightBarBg = RGB(245,245,249);
+constexpr COLORREF kLightBarFg = RGB(24,25,30);
+constexpr COLORREF kLightBarSecondary = RGB(39,44,55);
+constexpr COLORREF kLightBarMuted = RGB(52,56,66);
+constexpr COLORREF kLightBarBorder = RGB(105,111,125);
+constexpr COLORREF kLightBarMotion = RGB(22,70,102);
+
+COLORREF barSurface(const UiEngine* e) {
+    return e && e->contrastPill ? GetSysColor(COLOR_WINDOW) :
+        lightBarTheme(e) ? kLightBarBg : coss::kPillBg;
+}
+
+COLORREF barText(const UiEngine* e, bool secondary=false) {
+    if (e && e->contrastPill) return GetSysColor(COLOR_WINDOWTEXT);
+    if (lightBarTheme(e)) return secondary ? kLightBarSecondary : kLightBarFg;
+    return secondary ? coss::kFgSecondary : coss::kFg;
+}
+
 void refreshEffectiveGlass(UiEngine* e) {
     e->allowGlass=e->systemAllowsGlass && e->glassDensity!=GlassDensity::opaque;
 }
@@ -414,6 +468,12 @@ void readVisualPreferences(UiEngine* e) {
     e->systemAllowsGlass = !e->contrastPill && SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition
                  && ((read == ERROR_FILE_NOT_FOUND) || (read == ERROR_SUCCESS && setting != 0));
     e->glassDensity=readGlassDensity();
+    e->barTheme=readBarTheme();
+    DWORD useLight=0,lightBytes=sizeof(useLight);
+    // Do not change the Windows theme. An unavailable or malformed value is dark.
+    e->windowsLightTheme=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&useLight,&lightBytes)==ERROR_SUCCESS
+        && lightBytes==sizeof(useLight) && useLight==1;
     refreshEffectiveGlass(e);
 }
 
@@ -1368,7 +1428,7 @@ HWND createCossInput(HWND parent, int id, const RECT& box, bool password, HFONT 
 // Paints all coss::Input containers belonging to `parent`.
 void paintInputBoxes(UiEngine* e, HWND parent, Graphics& g) {
     for (auto& box : e->inputBoxes) {
-        if (box.parent != parent) continue;
+        if (box.parent != parent || (box.edit==e->settingsSttModel && e->localOnly)) continue;
         RectF rc(static_cast<REAL>(box.box.left), static_cast<REAL>(box.box.top),
                  static_cast<REAL>(box.box.right - box.box.left),
                  static_cast<REAL>(box.box.bottom - box.box.top));
@@ -1463,8 +1523,8 @@ std::string editTextUtf8(HWND hwnd) {
     int len = GetWindowTextLengthW(hwnd);
     if (len <= 0) return {};
     std::wstring buf(static_cast<size_t>(len + 1), L'\0');
-    GetWindowTextW(hwnd, buf.data(), len + 1);
-    buf.resize(static_cast<size_t>(len));
+    const int copied = GetWindowTextW(hwnd, buf.data(), len + 1);
+    buf.resize(static_cast<size_t>(copied));
     return utf8FromWide(buf);
 }
 
@@ -1599,6 +1659,11 @@ void updateProviderFields(UiEngine* e) {
     // Swift settings snapshot. A UI refresh must not replace a saved loopback port.
     // The URL remains read-only here and Swift revalidates it on save and on test.
     if (localPreset && !editTextUtf8(e->settingsApiKey).empty()) setEditTextUtf8(e->settingsApiKey, "");
+    // The local-engine combo and the remote-STT controls occupy the same row.
+    for (HWND local : {e->settingsLocalEngineLabel,e->settingsLocalEngine})
+        if (local) ShowWindow(local, e->localOnly ? SW_SHOWNOACTIVATE : SW_HIDE);
+    for (HWND remote : {e->settingsSttEnabled,e->settingsSttModel})
+        if (remote) ShowWindow(remote, e->localOnly ? SW_HIDE : SW_SHOWNOACTIVATE);
     bool supportsConfiguredStt = !none && !e->localOnly && !localPreset;
     if (e->settingsSttEnabled) {
         EnableWindow(e->settingsSttEnabled, supportsConfiguredStt);
@@ -2030,9 +2095,12 @@ void drawBadge(Graphics& g, const RectF& rc, const std::wstring& text, Font& fon
 
 // Four compass points and four stepped Art Deco wings, reconstructed from symbol 07.
 // No clock input: the mark remains stationary (also while listening).
-void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast) {
-    const COLORREF ink = highContrast ? GetSysColor(COLOR_WINDOWTEXT) : RGB(232,183,91);
-    SolidBrush wing(highContrast ? colorFromRgb(ink) : Color(255,198,150,71)), core(colorFromRgb(ink));
+void drawLumiereStar(Graphics& g, REAL x, REAL y, REAL r, bool highContrast, bool lightSurface=false) {
+    // Same beam/star geometry; burnished gold keeps it visible on light glass.
+    const COLORREF ink=highContrast ? GetSysColor(COLOR_WINDOWTEXT) :
+        lightSurface ? RGB(134,88,18) : RGB(232,183,91);
+    SolidBrush wing(highContrast ? colorFromRgb(ink) : lightSurface ? Color(255,102,70,19) : Color(255,198,150,71)),
+        core(colorFromRgb(ink));
     for (int q = 0; q < 4; ++q) {
         const auto saved = g.Save();
         g.TranslateTransform(x,y); g.RotateTransform(90.0f*q);
@@ -2134,14 +2202,18 @@ bool renderPill(UiEngine* e) {
 
     // Card surface: #16161A at high alpha + 1px border + top sheen.
     const bool highContrast = e->contrastPill;
-    const COLORREF background = highContrast ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
+    // Never change a pending confirmation or error's approved dark/opaque treatment.
+    const bool lightTheme=lightBarTheme(e) && e->pillState!=4 && e->pillState!=7;
+    const COLORREF background=highContrast ? GetSysColor(COLOR_WINDOW) :
+        lightTheme ? kLightBarBg : coss::kPillBg;
     // Maintain contrast for decisions and errors. The neutral veil of normal states
     // lets the actual wallpaper through; white rim/reflection do not tint it gold.
     // Confirmation/error stay opaque under every appearance preference.
     const BYTE alpha = e->allowGlass && e->pillState != 4 && e->pillState != 7
         ? (e->glassDensity==GlassDensity::dense ? 218 : 177) : 255;
     SolidBrush veil(colorFromRgb(background, alpha)); g.FillPath(&veil,&cardPath);
-    Pen rim(highContrast ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) : Color(110,215,221,231),px(1));
+    Pen rim(highContrast ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) :
+        lightTheme ? colorFromRgb(kLightBarBorder,150) : Color(110,215,221,231),px(1));
     g.DrawPath(&rim,&cardPath);
     if (e->allowGlass && e->pillState != 4) {
         const auto saved = g.Save(); g.SetClip(&cardPath);
@@ -2162,9 +2234,9 @@ bool renderPill(UiEngine* e) {
     Font monoFont(&monoFam, px(11), FontStyleRegular, UnitPixel);
 
     const COLORREF hcText = GetSysColor(COLOR_WINDOWTEXT);
-    SolidBrush fgBrush(colorFromRgb(highContrast ? hcText : coss::kFg));
-    SolidBrush mutedBrush(colorFromRgb(highContrast ? hcText : coss::kMutedFg));
-    SolidBrush secondaryBrush(colorFromRgb(highContrast ? hcText : coss::kFgSecondary));
+    SolidBrush fgBrush(colorFromRgb(highContrast ? hcText : lightTheme ? kLightBarFg : coss::kFg));
+    SolidBrush mutedBrush(colorFromRgb(highContrast ? hcText : lightTheme ? kLightBarMuted : coss::kMutedFg));
+    SolidBrush secondaryBrush(colorFromRgb(highContrast ? hcText : lightTheme ? kLightBarSecondary : coss::kFgSecondary));
 
     // Convert card-local rects to surface coords for button hit storage.
     auto toSurface = [&](const RECT& rc) {
@@ -2302,13 +2374,13 @@ bool renderPill(UiEngine* e) {
         drawActionButton(layout.denyButton, L"Recusar", false, 3);
         drawActionButton(layout.approveButton, L"Aprovar", true, 2);
     } else {
-        const COLORREF text = highContrast ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFg;
-        const COLORREF light = highContrast ? text : RGB(182,224,246);
+        const COLORREF text=highContrast ? GetSysColor(COLOR_WINDOWTEXT) : lightTheme ? kLightBarFg : coss::kFg;
+        const COLORREF light=highContrast ? text : lightTheme ? kLightBarMotion : RGB(182,224,246);
         SolidBrush waves(colorFromRgb(light)), titleBrush(colorFromRgb(text));
-        SolidBrush detailBrush(colorFromRgb(highContrast ? text : coss::kFgSecondary));
+        SolidBrush detailBrush(colorFromRgb(highContrast ? text : lightTheme ? kLightBarSecondary : coss::kFgSecondary));
         const REAL mid = card.Y+card.Height/2, starX = card.X+px(27);
         const float phase = e->animatePill ? static_cast<float>(e->pillAnimPhase % 44)/44.0f : 0.0f;
-        drawLumiereStar(g,starX,mid,px(14),highContrast);
+        drawLumiereStar(g,starX,mid,px(14),highContrast,lightTheme);
         if (e->pillState == 2) {
             const REAL r=px(19);
             Pen bright(colorFromRgb(light),px(1.6f)), dim(colorFromRgb(light,148),px(1));
@@ -2355,9 +2427,10 @@ bool renderPill(UiEngine* e) {
             const REAL x=card.X+layout.stopButton.left, y=card.Y+layout.stopButton.top;
             const REAL d=static_cast<REAL>(layout.stopButton.right-layout.stopButton.left);
             SolidBrush back(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNFACE) :
+                lightTheme ? (e->pillHoverButton==1 ? RGB(195,202,214) : RGB(220,225,233)) :
                 (e->pillHoverButton==1 ? RGB(74,76,83) : RGB(51,53,60))));
             g.FillEllipse(&back,x,y,d,d);
-            SolidBrush ink(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNTEXT) : coss::kFg));
+            SolidBrush ink(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNTEXT) : lightTheme ? kLightBarFg : coss::kFg));
             RectF sq(x+d/2-px(4),y+d/2-px(4),px(8),px(8)); GraphicsPath sp;
             roundRectPath(sp,sq,px(1.6f)); g.FillPath(&ink,&sp);
         }
@@ -2517,14 +2590,14 @@ void renderAnswer(UiEngine* e) {
         SolidBrush shadow(Color(16 - i * 5, 0, 0, 0));
         g.FillPath(&shadow, &shadowPath);
     }
-    const COLORREF background = e->contrastPill ? GetSysColor(COLOR_WINDOW) : coss::kPillBg;
-    const COLORREF foreground = e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary;
+    const COLORREF background=barSurface(e);
+    const COLORREF foreground=barText(e,true);
     // Fade only the background, never the text. Opaque/accessibility mode
     // remains solid. A longer answer uses slightly denser glass than the pill.
     const BYTE answerAlpha=e->allowGlass ? (e->glassDensity==GlassDensity::dense ? 228 : 198) : 255;
     SolidBrush cardBrush(colorFromRgb(background, answerAlpha));
     g.FillPath(&cardBrush, &cardPath);
-    Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : coss::kPillBorder), 1.0f);
+    Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : lightBarTheme(e) ? kLightBarBorder : coss::kPillBorder), 1.0f);
     g.DrawPath(&cardBorder, &cardPath);
     if (e->allowGlass) {
         Pen sheenPen(coss::kSheen, 1.0f);
@@ -2669,17 +2742,17 @@ struct InvocationLayout {
     RECT btnVoice{}, btnSend{};
 };
 
-InvocationLayout computeInvocationLayout(HWND hwnd,int widthLimit=0) {
+InvocationLayout computeInvocationLayout(HWND hwnd,int widthLimit=0,int rows=1) {
     InvocationLayout L;
     L.w = widthLimit>0 ? min(S(hwnd,446),max(S(hwnd,230),widthLimit)) : S(hwnd,446);
-    L.h = S(hwnd, 64);
+    L.h = S(hwnd, 64 + 20 * (rows - 1));
     const int glyph = S(hwnd, 36), edge = S(hwnd, 15), gap = S(hwnd, 4);
     const int y = (L.h - glyph) / 2;
     L.btnSend = { L.w - edge - glyph, y, L.w - edge, y + glyph };
     L.btnVoice = { L.btnSend.left - gap - glyph, y, L.btnSend.left - gap, y + glyph };
     const int x = S(hwnd, 55), end = L.btnVoice.left - S(hwnd, 8);
     L.label = { x, S(hwnd, 10), x + S(hwnd, 68), S(hwnd, 25) };
-    L.edit = { x, S(hwnd, 29), end, S(hwnd, 53) };
+    L.edit = { x, S(hwnd, 29), end, L.h - S(hwnd, 11) };
     return L;
 }
 
@@ -2687,9 +2760,54 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 void hideInvocationBar(UiEngine* e);
 void showInvocationBar(UiEngine* e, int focusVoice);
 
+constexpr size_t kInvocationLimit = 32767;
+
+// Called only on an explicit paste in this editor; never read the clipboard at startup,
+// focus or submission. Reject the entire paste if it would replace the selection with
+// a truncated command. Normalize line endings for the native multiline EDIT, not to spaces.
+bool pasteInvocationText(HWND edit) {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return true;
+    DWORD start=0, end=0;
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    const auto length = static_cast<size_t>(GetWindowTextLengthW(edit));
+    if (start > end || end > length || length > kInvocationLimit) return false;
+    const size_t room = kInvocationLimit - (length - (end - start));
+    std::wstring result;
+    {
+        if (!OpenClipboard(edit)) return false;
+        struct ClipboardScope { ~ClipboardScope() { CloseClipboard(); } } scope;
+        HGLOBAL data = static_cast<HGLOBAL>(GetClipboardData(CF_UNICODETEXT));
+        if (!data) return false;
+        const size_t count = GlobalSize(data) / sizeof(wchar_t);
+        const auto* src = static_cast<const wchar_t*>(GlobalLock(data));
+        if (!src) return false;
+        struct Locked { HGLOBAL handle; ~Locked() { GlobalUnlock(handle); } } locked{data};
+        size_t i=0;
+        while (i<count && src[i]) {
+            const wchar_t c=src[i++];
+            if (c==L'\r' || c==L'\n') {
+                if (room-result.size()<2) return false;
+                if (c==L'\r' && i<count && src[i]==L'\n') ++i;
+                result.append(L"\r\n");
+            } else {
+                if (result.size()==room) return false;
+                result.push_back(c);
+            }
+        }
+        if (i==count) return false;
+    }
+    if (!result.empty()) SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(result.c_str()));
+    return true;
+}
+
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
+    if (msg == WM_PASTE) {
+        e->pasteRefused = !pasteInvocationText(hwnd);
+        InvalidateRect(e->invocationHwnd,nullptr,FALSE);
+        return 0;
+    }
     if (msg == WM_IME_STARTCOMPOSITION) e->invocationComposing = true;
     if (msg == WM_IME_ENDCOMPOSITION || msg == WM_KILLFOCUS) e->invocationComposing = false;
     if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
@@ -2710,7 +2828,10 @@ void applyInvocationAppearance(UiEngine* e) {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (e->allowGlass && !e->contrastPill) {
         if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-        const BYTE alpha = e->glassDensity == GlassDensity::dense ? 233 : 192;
+        // The entire EDIT HWND is blended rather than just its background. Light-theme
+        // controls need a stronger minimum opacity over arbitrary wallpapers.
+        const BYTE alpha = lightBarTheme(e) ? (e->glassDensity==GlassDensity::dense ? 241 : 224)
+            : (e->glassDensity==GlassDensity::dense ? 233 : 192);
         if (!SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
     } else if (style & WS_EX_LAYERED) {
@@ -2730,7 +2851,7 @@ void applyInvocationAppearance(UiEngine* e) {
 void positionInvocationBar(HWND hwnd) {
     UiEngine* e = g_engine;
     RECT workArea = monitorWorkArea(activeMonitor());
-    InvocationLayout L = computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16));
+    InvocationLayout L = computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16),e ? e->invocationRows : 1);
     int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
     int y = workArea.bottom - L.h - S(hwnd, 32);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, L.w, L.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2769,12 +2890,15 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
 }
 
 void hideInvocationBar(UiEngine* e) {
+    // Clearing the EDIT generates EN_CHANGE. Do not redisplay it during teardown.
+    e->invocationShown = false;
+    e->invocationRows = 1;
+    e->pasteRefused = false;
     if (e->invocationHwnd) {
         ShowWindow(e->invocationHwnd, SW_HIDE);
         if (e->invocationEdit) SetWindowTextW(e->invocationEdit,L"");
     }
     e->invocationComposing=false;
-    e->invocationShown = false;
 }
 
 // The native EDIT, STATIC and BUTTON children share the exact same base colour.
@@ -2783,8 +2907,8 @@ void hideInvocationBar(UiEngine* e) {
 void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationLayout& L) {
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
     Font font(&family, S(hwnd, 10.5f), FontStyleRegular, UnitPixel);
-    SolidBrush ink(colorFromRgb(e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary));
-    const std::wstring status = e->invocationStatusText.empty()
+    SolidBrush ink(colorFromRgb(barText(e,true)));
+    const std::wstring status = e->pasteRefused ? L"Texto n\u00e3o colado. Reduz o texto ou volta a tentar." : e->invocationStatusText.empty()
         ? L"Enter para enviar \u00b7 Esc para fechar" : wideFromUtf8(e->invocationStatusText);
     StringFormat fmt;
     fmt.SetLineAlignment(StringAlignmentCenter);
@@ -2808,23 +2932,25 @@ bool drawComposerAction(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* item) {
     Graphics g(buffer.dc());
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     const bool hc=e->contrastPill, send=item->CtlID==ID_INV_SEND;
-    g.Clear(colorFromRgb(hc ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput));
+    const bool lightTheme=lightBarTheme(e);
+    g.Clear(colorFromRgb(barSurface(e)));
     const auto it=e->controls.find(item->hwndItem);
     const bool hovered=it!=e->controls.end() && it->second.hovered;
     const bool pressed=(item->itemState & ODS_SELECTED)!=0 || (it!=e->controls.end() && it->second.pressed);
     const REAL cx=w/2.0f, cy=h/2.0f, inset=S(parent,3.0f), diam=min(w,h)-2.0f*inset;
     if (send || hovered || pressed) {
         const COLORREF tint=hc ? GetSysColor(COLOR_BTNFACE) :
+            lightTheme ? (pressed ? RGB(183,190,204) : hovered ? RGB(197,204,217) : RGB(217,223,232)) :
             (pressed ? RGB(95,95,101) : hovered ? RGB(74,74,80) : RGB(57,57,63));
         SolidBrush face(colorFromRgb(tint));
         g.FillEllipse(&face,cx-diam/2,cy-diam/2,diam,diam);
     }
     if ((item->itemState & ODS_FOCUS)!=0 || item->hwndItem==GetFocus()) {
-        Pen ring(colorFromRgb(hc ? GetSysColor(COLOR_HIGHLIGHT) : coss::kFgSecondary),S(parent,1.3f));
+        Pen ring(colorFromRgb(hc ? GetSysColor(COLOR_HIGHLIGHT) : barText(e,true)),S(parent,1.3f));
         const REAL d=diam+S(parent,3.0f);
         g.DrawEllipse(&ring,cx-d/2,cy-d/2,d,d);
     }
-    const COLORREF mark=hc ? GetSysColor((send || hovered || pressed) ? COLOR_BTNTEXT : COLOR_WINDOWTEXT) : coss::kFg;
+    const COLORREF mark=hc ? GetSysColor((send || hovered || pressed) ? COLOR_BTNTEXT : COLOR_WINDOWTEXT) : barText(e);
     const REAL u=S(parent,1.0f);
     Pen stroke(colorFromRgb(mark),1.75f*u);
     stroke.SetStartCap(LineCapRound); stroke.SetEndCap(LineCapRound); stroke.SetLineJoin(LineJoinRound);
@@ -2879,11 +3005,11 @@ void createInvocationBar(UiEngine* e) {
 
     // Borderless edit over the painted input area.
     e->invocationEdit = CreateWindowExW(0, L"EDIT", L"",
-                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL,
                                         L.edit.left, L.edit.top,
                                         L.edit.right - L.edit.left, L.edit.bottom - L.edit.top,
                                         e->invocationHwnd, reinterpret_cast<HMENU>(ID_INV_EDIT), wc.hInstance, nullptr);
-    SendMessageW(e->invocationEdit, EM_SETLIMITTEXT, 32767, 0);
+    SendMessageW(e->invocationEdit, EM_SETLIMITTEXT, kInvocationLimit, 0);
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
 #ifdef EM_SETCUEBANNER
     SendMessageW(e->invocationEdit, EM_SETCUEBANNER, TRUE,
@@ -2921,12 +3047,25 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg==WM_LBUTTONDOWN && eng && eng->invocationEdit && GetForegroundWindow()==hwnd) {
         // Clicking the glass padding beside the input also focuses the native field.
         RECT client{}; GetClientRect(hwnd,&client);
-        const auto layout=computeInvocationLayout(hwnd,client.right);
+        const auto layout=computeInvocationLayout(hwnd,client.right,eng->invocationRows);
         if (GET_X_LPARAM(lParam)<layout.btnVoice.left) SetFocus(eng->invocationEdit);
         return 0;
     }
     if (msg == WM_COMMAND && eng) {
         int id = LOWORD(wParam);
+        if (id==ID_INV_EDIT && HIWORD(wParam)==EN_CHANGE && eng->invocationShown &&
+            reinterpret_cast<HWND>(lParam)==eng->invocationEdit) {
+            eng->pasteRefused=false;
+            const auto lines=SendMessageW(eng->invocationEdit,EM_GETLINECOUNT,0,0);
+            const int rows=lines>3 ? 3 : lines>1 ? static_cast<int>(lines) : 1;
+            if (rows!=eng->invocationRows) {
+                eng->invocationRows=rows;
+                positionInvocationBar(hwnd);
+                applyInvocationAppearance(eng);
+            }
+            InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
+        }
         if (id == ID_INV_SEND && HIWORD(wParam)==BN_CLICKED && eng->invocationShown) {
             const std::string text = editTextUtf8(eng->invocationEdit);
             if (text.find_first_not_of(" \t\r\n")==std::string::npos) {
@@ -2934,8 +3073,11 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 return 0;
             }
             closeTrainingPreview(eng);
-            fireAction(eng, 5, text.c_str());
+            // A rejected paste leaves the previous draft intact. Do not silently send that
+            // previous draft instead: the user must edit, paste successfully or cancel.
+            if (eng->pasteRefused) { SetFocus(eng->invocationEdit); return 0; }
             hideInvocationBar(eng);
+            fireAction(eng, 5, text.c_str());
             return 0;
         }
         if (id == ID_INV_VOICE && HIWORD(wParam)==BN_CLICKED && eng->invocationShown) {
@@ -2959,10 +3101,11 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             Graphics g(buffer.dc());
             g.SetSmoothingMode(SmoothingModeAntiAlias);
             g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-            InvocationLayout L = computeInvocationLayout(hwnd,w);
+            InvocationLayout L = computeInvocationLayout(hwnd,w,eng ? eng->invocationRows : 1);
             // One neutral smoked-glass capsule, not a separate rectangular command palette.
             const bool contrast = eng && eng->contrastPill;
-            const COLORREF fill = contrast ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput;
+            const bool lightTheme=lightBarTheme(eng);
+            const COLORREF fill=barSurface(eng);
             SolidBrush body(Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
             g.FillRectangle(&body, 0, 0, w, h);
             if (eng && eng->allowGlass && !contrast) {
@@ -2974,9 +3117,9 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             const RectF outline(1.0f,1.0f,static_cast<REAL>(w)-2.0f,static_cast<REAL>(h)-2.0f);
             GraphicsPath frame;
             if (!contrast) roundRectPath(frame, outline, outline.Height/2.0f); else frame.AddRectangle(outline);
-            Pen outer(contrast ? Color(255, GetRValue(GetSysColor(COLOR_WINDOWTEXT)), GetGValue(GetSysColor(COLOR_WINDOWTEXT)), GetBValue(GetSysColor(COLOR_WINDOWTEXT))) : Color(105,225,230,235), 1.0f);
+            Pen outer(contrast ? Color(255, GetRValue(GetSysColor(COLOR_WINDOWTEXT)), GetGValue(GetSysColor(COLOR_WINDOWTEXT)), GetBValue(GetSysColor(COLOR_WINDOWTEXT))) : lightTheme ? colorFromRgb(kLightBarBorder,150) : Color(105,225,230,235), 1.0f);
             g.DrawPath(&outer,&frame);
-            drawLumiereStar(g, S(hwnd, 29.0f), h/2.0f, S(hwnd, 12.0f), contrast);
+            drawLumiereStar(g, S(hwnd, 29.0f), h/2.0f, S(hwnd, 12.0f), contrast,lightTheme);
             // Keyboard hints share the message header.
             if (eng) drawInvocationChrome(eng, hwnd, g, L);
             g.Flush(FlushIntentionSync);
@@ -2988,10 +3131,12 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         HDC hdc = reinterpret_cast<HDC>(wParam);
         const bool contrast = eng && eng->contrastPill;
         const bool label=eng && reinterpret_cast<HWND>(lParam)==eng->invocationLabel;
-        SetTextColor(hdc, contrast ? GetSysColor(COLOR_WINDOWTEXT) : (label ? coss::kFgSecondary : coss::kFg));
-        SetBkColor(hdc, contrast ? GetSysColor(COLOR_WINDOW) : coss::kInvocationInput);
-        static HBRUSH inputBrush = CreateSolidBrush(coss::kInvocationInput);
-        return reinterpret_cast<LRESULT>(contrast ? GetSysColorBrush(COLOR_WINDOW) : inputBrush);
+        SetTextColor(hdc,barText(eng,label));
+        SetBkColor(hdc,barSurface(eng));
+        static HBRUSH inputBrush=CreateSolidBrush(coss::kInvocationInput);
+        static HBRUSH lightBrush=CreateSolidBrush(kLightBarBg);
+        return reinterpret_cast<LRESULT>(contrast ? GetSysColorBrush(COLOR_WINDOW) :
+            lightBarTheme(eng) ? lightBrush : inputBrush);
     }
     if (msg == WM_ERASEBKGND) {
         return 1;
@@ -3039,6 +3184,7 @@ constexpr int ID_SET_AZURE_VOICE = 3025;
 constexpr int ID_SET_AZURE_STT_ENABLED = 3026;
 constexpr int ID_SET_WHISPER_MODEL = 3027;
 constexpr int ID_SET_WHISPER_DIR = 3028;
+constexpr int ID_SET_LOCAL_ENGINE = 3029;
 
 struct AzureVoiceOption {
     const char* id;
@@ -3142,6 +3288,36 @@ void populateSapiChoice(UiEngine* e,const std::string& json) {
     EnableWindow(combo,e->settingsSapiChoices.size()>1);
 }
 
+// Item data, rather than a localized label or list position, identifies the engine.
+constexpr const char* kLocalEngineIDs[] = {"whisper","parakeet-v3","fluid-speech-pro"};
+void populateLocalEngine(UiEngine* e,const std::string& json) {
+    e->localEngineEdited=false;
+    HWND combo=e->settingsLocalEngine;
+    if (!combo) return;
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    EnableWindow(combo,FALSE);
+    size_t pos=topJsonMember(json,"localTransducerRuntimeAvailable");
+    e->localTransducerRuntime=pos!=std::string::npos && json.compare(pos,4,"true")==0;
+    pos=topJsonMember(json,"localSpeechEngine");
+    std::string stored;
+    if (pos!=std::string::npos && !readVoiceJsonString(json,pos,stored,40)) stored.clear();
+    auto add=[&](const wchar_t* label,int code) -> int {
+        const auto ix=SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
+        if (ix<0 || SendMessageW(combo,CB_SETITEMDATA,ix,code)==CB_ERR) return -1;
+        return static_cast<int>(ix);
+    };
+    int selected=-1;
+    const wchar_t* const labels[]={L"Whisper",L"Parakeet V3",L"Fluid Speech Pro"};
+    for (int i=0;i<(e->localTransducerRuntime ? 3 : 1);++i) {
+        int ix=add(labels[i],i);
+        if (ix<0) return;
+        if ((i==0 && stored.empty()) || stored==kLocalEngineIDs[i]) selected=ix;
+    }
+    if (selected<0) selected=add(L"Motor guardado indispon\u00edvel",-1);
+    SendMessageW(combo,CB_SETCURSEL,selected,0);
+    EnableWindow(combo,SendMessageW(combo,CB_GETCOUNT,0,0)>1);
+}
+
 std::string settingsFormJSON(UiEngine* e) {
     auto checkedOf = [&](HWND hwnd) -> bool {
         if (!hwnd || !e) return false;
@@ -3155,6 +3331,12 @@ std::string settingsFormJSON(UiEngine* e) {
     if (!e->goModelsLoadedID.empty()) json += "\"catalogRequestID\":\""+e->goModelsLoadedID+"\",";
     json += "\"speechLanguage\":\"" + std::string(kSpeechChoices[language].wire) + "\",";
     // Merely opening/saving settings must not change a saved local or remote voice.
+    if (e->localOnly && e->localEngineEdited && e->settingsLocalEngine) {
+        const auto ix=SendMessageW(e->settingsLocalEngine,CB_GETCURSEL,0,0);
+        const auto code=ix==CB_ERR ? CB_ERR : SendMessageW(e->settingsLocalEngine,CB_GETITEMDATA,ix,0);
+        if (code>=0 && code<(e->localTransducerRuntime ? 3 : 1))
+            json += "\"localSpeechEngine\":\"" + std::string(kLocalEngineIDs[code]) + "\",";
+    }
     if (e->settingsSapiChanged && e->settingsSapiVoice) {
         const auto choice=SendMessageW(e->settingsSapiVoice,CB_GETCURSEL,0,0);
         if(choice>=0 && static_cast<size_t>(choice)<e->settingsSapiChoices.size() && e->settingsSapiChoices[choice].local)
@@ -3207,6 +3389,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int vIdx = azureVoiceIndexForId(jsonGetString(json, "azureSpeechVoice", "pt-PT-RaquelNeural"));
         SendMessageW(e->settingsAzureVoice, CB_SETCURSEL, vIdx, 0);
     }
+    populateLocalEngine(e,json);
     setEditTextUtf8(e->settingsWhisperDir, jsonGetString(json, "whisperModelDirectory", ""));
     if (e->settingsWhisperModel) {
         int wIdx = whisperModelIndexForId(jsonGetString(json, "whisperModelProfile", "ggml-base.bin"));
@@ -3454,6 +3637,7 @@ void relayoutSettings(UiEngine* e) {
         e->settingsShareDecision,e->settingsVision, e->settingsSttModel, e->settingsPersonalWords,
         e->settingsAzureEnabled, e->settingsAzureRegion, e->settingsAzureKey, e->settingsAzureVoice,
         e->settingsAzureSttEnabled, e->settingsWhisperModel, e->settingsWhisperDir,
+        e->settingsLocalEngineLabel, e->settingsLocalEngine,
         e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage,
         e->settingsSapiVoiceLabel,e->settingsSapiVoice,e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound,
@@ -3489,6 +3673,8 @@ void relayoutSettings(UiEngine* e) {
     if(e->settingsSapiVoice) SendMessageW(e->settingsSapiVoice,CB_SETDROPPEDWIDTH,S(hwnd,360),0);
     move(e->settingsAzureVoice, L.listAzureVoice);
     if (e->settingsAzureVoice) SendMessageW(e->settingsAzureVoice, CB_SETDROPPEDWIDTH, S(hwnd, 220), 0);
+    move(e->settingsLocalEngineLabel,{L.rowStt.left,L.rowStt.top+S(hwnd,2),L.boxSttModel.left-S(hwnd,4),L.rowStt.bottom});
+    move(e->settingsLocalEngine,{L.boxSttModel.left,L.boxSttModel.top,L.swStt.right,L.boxSttModel.top+S(hwnd,130)});
     move(e->settingsWhisperModel, L.listWhisperModel);
     if (e->settingsWhisperModel) SendMessageW(e->settingsWhisperModel, CB_SETDROPPEDWIDTH, S(hwnd, 240), 0);
     for (auto& box : e->inputBoxes) {
@@ -3747,7 +3933,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
         : isLocalPreset(e->selectedProvider) ? L"Para ditado local, escolhe o modo local."
         : e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled) ? L"Ditado pelo fornecedor configurado."
         : L"Escolhe um fornecedor para o ditado.";
-    drawRowLabel(L.rowStt,L"Reconhecimento de voz",dictationHint);
+    if (!e->localOnly) drawRowLabel(L.rowStt,L"Reconhecimento de voz",dictationHint);
     drawRowLabel(L.rowPersonalWords, L"Vocabul\u00e1rio pessoal", L"Separa os nomes com v\u00edrgulas");
     drawRowLabel(L.rowAzure, L"Voz Azure Neural", e->localOnly ? L"Dispon\u00edvel no modo configurado" : L"Regi\u00e3o, chave F0 e voz");
     drawRowLabel(L.rowAzureStt, L"Ouvir com Azure (STT)",
@@ -3897,6 +4083,11 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             refreshVisionControl(e);
             return 0;
         }
+        if (id==ID_SET_LOCAL_ENGINE && HIWORD(wParam)==CBN_SELCHANGE && e->localOnly &&
+            reinterpret_cast<HWND>(lParam)==e->settingsLocalEngine && IsWindowEnabled(e->settingsLocalEngine)) {
+            e->localEngineEdited=true;
+            return 0;
+        }
         if (id == ID_SET_SAPI_VOICE && HIWORD(wParam) == CBN_SELCHANGE &&
             reinterpret_cast<HWND>(lParam) == e->settingsSapiVoice) {
             e->settingsSapiChanged=true;
@@ -4015,6 +4206,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsPolicyLabel = e->settingsPolicyCombo = nullptr;
             e->settingsSpeechLabel = nullptr;
             e->settingsSpeechLanguage = nullptr;
+            e->settingsLocalEngineLabel=e->settingsLocalEngine=nullptr;
             e->settingsSapiVoiceLabel=e->settingsSapiVoice=nullptr;
             e->settingsSapiChoices.clear(); e->settingsSapiChanged=false;
             e->settingsTestButton = e->settingsGoModelsButton = nullptr;
@@ -4143,6 +4335,11 @@ void createSettingsWindow(UiEngine* e) {
             SendMessageW(e->settingsAzureVoice, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(opt.label));
         SendMessageW(e->settingsAzureVoice, CB_SETCURSEL, 0, 0);
     }
+    e->settingsLocalEngineLabel=CreateWindowExW(0,L"STATIC",L"&Motor de ditado local:",
+        WS_CHILD | SS_CENTERIMAGE,0,0,0,0,hwnd,nullptr,inst,nullptr);
+    e->settingsLocalEngine=CreateWindowExW(0,L"COMBOBOX",L"",
+        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        0,0,0,0,hwnd,reinterpret_cast<HMENU>(ID_SET_LOCAL_ENGINE),inst,nullptr);
     e->settingsWhisperModel = CreateWindowExW(
         0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
@@ -4293,6 +4490,9 @@ constexpr UINT ID_TRAY_GLASS_ORIGINAL = 1012;
 constexpr UINT ID_TRAY_GLASS_DENSE = 1013;
 constexpr UINT ID_TRAY_GLASS_OPAQUE = 1014;
 constexpr UINT ID_TRAY_HOTKEY_FIRST = 1015;
+constexpr UINT ID_TRAY_BAR_DARK = 1020;
+constexpr UINT ID_TRAY_BAR_SYSTEM = 1021;
+constexpr UINT ID_TRAY_BAR_LIGHT = 1022;
 struct ShortcutChoice { UINT mods,vk; const wchar_t* name; const char* wire; };
 constexpr ShortcutChoice kShortcutChoices[] = {
     { MOD_CONTROL|MOD_ALT,VK_SPACE,L"Ctrl+Alt+Espa\u00e7o (predefinido)","3,32" },
@@ -4373,6 +4573,23 @@ void changeGlassDensity(UiEngine* e,GlassDensity density) {
     if (e->answerVisible) renderAnswer(e);
 }
 
+void changeBarTheme(UiEngine* e,BarTheme theme) {
+    // The popup has a nested message loop: a new confirmation could have arrived.
+    if (!e || e->stopRequested.load()) return;
+    if (e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd) {
+        appearanceNotice(e,L"Termina o pedido atual antes de alterar a apar\u00eancia."); return;
+    }
+    if (theme==e->barTheme) return;
+    if (!writeBarTheme(theme)) {
+        appearanceNotice(e,L"N\u00e3o consegui guardar o tema. Mantive o anterior."); return;
+    }
+    e->barTheme=theme;
+    // Do not modify the Windows theme, density, privacy, capture rights or layout.
+    if (e->invocationHwnd) applyInvocationAppearance(e);
+    if (e->pillHwnd && e->pillVisible.load()) renderPill(e);
+    if (e->answerVisible) renderAnswer(e);
+}
+
 void showTrayMenu(UiEngine* e) {
     HMENU menu = CreatePopupMenu();
     const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
@@ -4404,11 +4621,23 @@ void showTrayMenu(UiEngine* e) {
                 reinterpret_cast<UINT_PTR>(keys),L"Atalho de &teclado")) DestroyMenu(keys);
     }
     if (HMENU appearance=CreatePopupMenu()) {
+        AppendMenuW(appearance,MF_STRING|MF_GRAYED,0,L"Tema das barras");
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_DARK,L"Vidro escuro (predefinido)");
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_SYSTEM,L"Seguir o tema do Windows");
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_LIGHT,L"Vidro claro");
+        CheckMenuRadioItem(appearance,ID_TRAY_BAR_DARK,ID_TRAY_BAR_LIGHT,
+            ID_TRAY_BAR_DARK+static_cast<UINT>(e->barTheme),MF_BYCOMMAND);
+        AppendMenuW(appearance,MF_SEPARATOR,0,nullptr);
+        AppendMenuW(appearance,MF_STRING|MF_GRAYED,0,L"Transpar\u00eancia");
         AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_ORIGINAL,L"Vidro original (predefinido)");
         AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_DENSE,L"Vidro mais denso (maior legibilidade)");
         AppendMenuW(appearance,MF_STRING,ID_TRAY_GLASS_OPAQUE,L"Fundo opaco");
         CheckMenuRadioItem(appearance,ID_TRAY_GLASS_ORIGINAL,ID_TRAY_GLASS_OPAQUE,
             ID_TRAY_GLASS_ORIGINAL+static_cast<UINT>(e->glassDensity),MF_BYCOMMAND);
+        if (e->contrastPill) {
+            AppendMenuW(appearance,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(appearance,MF_STRING|MF_GRAYED,0,L"O contraste do Windows tem prioridade");
+        }
         if (!e->systemAllowsGlass) {
             AppendMenuW(appearance,MF_SEPARATOR,0,nullptr);
             AppendMenuW(appearance,MF_STRING | MF_GRAYED,0,L"O Windows exige fundo opaco neste momento");
@@ -4463,6 +4692,9 @@ void showTrayMenu(UiEngine* e) {
     case ID_TRAY_TRAINING_TEXT: requestTrainingPreview(e,"text"); break;
     case ID_TRAY_TRAINING_NAVIGATION: requestTrainingPreview(e,"navigation"); break;
     case ID_TRAY_TRAINING_SENSITIVE: requestTrainingPreview(e,"sensitive"); break;
+    case ID_TRAY_BAR_DARK: changeBarTheme(e,BarTheme::dark); break;
+    case ID_TRAY_BAR_SYSTEM: changeBarTheme(e,BarTheme::system); break;
+    case ID_TRAY_BAR_LIGHT: changeBarTheme(e,BarTheme::light); break;
     case ID_TRAY_GLASS_ORIGINAL: changeGlassDensity(e,GlassDensity::original); break;
     case ID_TRAY_GLASS_DENSE: changeGlassDensity(e,GlassDensity::dense); break;
     case ID_TRAY_GLASS_OPAQUE: changeGlassDensity(e,GlassDensity::opaque); break;
@@ -5083,6 +5315,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     switch (msg) {
     case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_DISPLAYCHANGE:
     case WM_DWMCOMPOSITIONCHANGED:
@@ -5728,6 +5961,9 @@ void versailles_win_ui_show_settings(void* handle, const char* initial_state_jso
             if (y + h > work.bottom - margin) y = work.bottom - margin - h;
             SetWindowPos(e->settingsHwnd, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
             ShowWindow(e->settingsHwnd, SW_SHOW);
+            // The first ShowWindow can inherit SW_HIDE/SW_SHOWMINIMIZED from the launcher.
+            if (IsIconic(e->settingsHwnd)) ShowWindow(e->settingsHwnd,SW_RESTORE);
+            else if (!IsWindowVisible(e->settingsHwnd)) ShowWindow(e->settingsHwnd,SW_SHOW);
             SetForegroundWindow(e->settingsHwnd);
         }
     });

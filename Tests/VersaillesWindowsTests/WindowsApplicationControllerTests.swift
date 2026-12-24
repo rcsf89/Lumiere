@@ -72,3 +72,63 @@ struct WindowsInstalledApplicationsTests {
         }
     }
 }
+
+@Suite("Windows Office names do not describe documents")
+struct WindowsOfficeAliasTests {
+    private typealias Resolved = WindowsApplicationController.ResolvedApplication
+
+    private static let entries: [String: Resolved] = [
+        "winword.exe": Resolved(path: #"C:\Office\WINWORD.EXE"#, displayName: "WINWORD", isShortcut: false),
+        "word": Resolved(path: #"C:\Office\WINWORD.EXE"#, displayName: "Word", isShortcut: false),
+        "excel.exe": Resolved(path: #"C:\Office\EXCEL.EXE"#, displayName: "EXCEL", isShortcut: false),
+        "powerpnt.exe": Resolved(path: #"C:\Office\POWERPNT.EXE"#, displayName: "POWERPNT", isShortcut: false),
+        "onenote.exe": Resolved(path: #"C:\Office\ONENOTE.EXE"#, displayName: "ONENOTE", isShortcut: false),
+    ]
+
+    @Test(arguments: [
+        ("abre o Word", "Word"), ("abre o Microsoft Excel", "Excel"),
+        ("abre o PowerPoint", "PowerPoint"), ("open Microsoft OneNote", "OneNote"),
+    ])
+    func opensTheInstalledApp(_ spoken: String, _ expected: String) {
+        #expect(Self.actions(for: spoken) == [.openApplication(name: expected)])
+    }
+
+    @Test(arguments: ["abre o excel de vendas de julho", "open the word document on the desktop"])
+    func longerDocumentRequestsAreNotAppAliases(_ spoken: String) {
+        #expect(Self.actions(for: spoken).isEmpty)
+    }
+
+    @Test func registeredExecutableRequiredAndAmbiguityRejected() {
+        let document = Resolved(path: #"C:\Links\Word.lnk"#, displayName: "Word", isShortcut: true)
+        let renamed = Resolved(path: #"C:\Links\other.exe"#, displayName: "Microsoft Word", isShortcut: false)
+        let impostors = ["word": document, "microsoft word": renamed]
+        #expect(WindowsApplicationController.installedApplications(in: impostors).isEmpty)
+        #expect(WindowsApplicationController.officeExecutable(stem: "winword", in: impostors) == nil)
+        #expect(WindowsApplicationController.officeStem(for: "Microsoft Word") == "winword")
+        #expect(WindowsApplicationController.officeStem(for: "Word.docx") == nil)
+        #expect(WindowsApplicationController.officeExecutable(stem: "winword", in: Self.entries)?.displayName == "Word")
+        var ambiguous = Self.entries
+        ambiguous["other"] = Resolved(path: #"D:\Office\WINWORD.EXE"#, displayName: "Word", isShortcut: false)
+        #expect(WindowsApplicationController.officeExecutable(stem: "winword", in: ambiguous) == nil)
+    }
+
+    @Test func humanReadableLabelWinsForSameExecutable() {
+        let path = #"C:\Example\ex1.exe"#
+        let entries = [
+            "ex1": Resolved(path: path, displayName: "ex1", isShortcut: false),
+            "example": Resolved(path: path, displayName: "Exemplo", isShortcut: false),
+        ]
+        let apps = WindowsApplicationController.installedApplications(in: entries)
+        #expect(apps.map(\.displayName) == ["Exemplo"])
+        #expect(apps.first?.alternateNames.contains("ex1") == true)
+    }
+
+    private static func actions(for text: String) -> [Action] {
+        let apps = WindowsApplicationController.installedApplications(in: entries)
+        let catalog = InstalledAppsCatalog(initialApps: apps)
+        let said = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-PT", startedAt: .now, updatedAt: .now,
+                              providerID: FastPathEngine.typedProviderID)
+        return FastPathEngine(config: .default, appResolver: catalog)
+            .evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil).actions
+    }
+}

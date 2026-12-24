@@ -577,7 +577,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let textToSpeech: (any TextToSpeechProvider)?
         if configuration.sessionProviderPolicy == .localOnly {
             // No remote recognition is consulted for a local session.
-            speechToText = OfflinePortugalSpeechProvider(decoder: offlinePortugalDecoder)
+            speechToText = OfflinePortugalSpeechProvider(decoder: WindowsLocalSpeechEngine.decoder(whisper: offlinePortugalDecoder))
         } else if azure.stt {
             let azureRegion = azure.region
             let azureKey = await savedAzureKey(azure)
@@ -1004,7 +1004,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "sttEnabled": speech != nil,
             // A packaged adapter exists. Approval and model checks still run
             // on an explicit listen; opening Settings never opens a microphone.
-            "offlinePortugalDictationAvailable": offlinePortugalDecoder != nil,
+            "offlinePortugalDictationAvailable": WindowsLocalSpeechEngine.decoder(whisper: offlinePortugalDecoder) != nil,
+            "localSpeechEngine": WindowsLocalSpeechEngine.savedRaw,
+            "localTransducerRuntimeAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "sttModel": speech?.model ?? "",
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
             "silentMode": isSilentMode,
@@ -1105,7 +1107,27 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // A failed or interrupted settings save can never leave old image
         // access in force. Only the exact, successfully saved destination below
         // can regain access; no provider gets it by declaring a capability.
-        UserDefaults.standard.removeObject(forKey: Self.imageConsentKey)
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: Self.imageConsentKey)
+        let historyChoice = object["useBrowserHistory"].map { ($0 as? Bool) == true }
+        // Revocations apply even when a later validation fails. A new opt-in waits
+        // for the provider configuration to commit; an invalid form must not index history.
+        if historyChoice == false {
+            PrivacySettings(useBrowserHistory: false).save()
+            BrowserHistorySites.shared.withdrawConsent()
+        }
+        _ = defaults.synchronize()
+        func acknowledgeSaved(_ message: String) {
+            if historyChoice == true {
+                PrivacySettings(useBrowserHistory: true).save()
+                BrowserHistorySites.shared.setupFinished()
+            }
+            // swift-corelibs Foundation may defer writing defaults on Windows.
+            // Provider JSON and credentials use their own existing writers.
+            let flushed = defaults.synchronize()
+            uiHost?.settingsSetTestResult(message: flushed ? message :
+                "O fornecedor foi guardado, mas não foi possível confirmar a gravação das preferências.", ok: flushed)
+        }
         await stop()
         // The native UI omits this field when it was not explicitly changed.
         // Validate it before any settings change and save only after a
@@ -1136,16 +1158,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if let raw = object["speechLanguage"] as? String, let language = SpeechLanguage(rawValue: raw) {
             UserDefaults.standard.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
         }
-        // Both are read again at every use, so they apply at once.
-        if object["useBrowserHistory"] != nil {
-            let optIn = object["useBrowserHistory"] as? Bool == true
-            PrivacySettings(useBrowserHistory: optIn).save()
-            if optIn {
-                BrowserHistorySites.shared.setupFinished()
-            } else {
-                BrowserHistorySites.shared.withdrawConsent()
-            }
-        }
         if object["lowersSound"] != nil {
             UserDefaults.standard.set(Self.boolValue(object, "lowersSound"), forKey: ListeningVolume.enabledKey)
         }
@@ -1160,6 +1172,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let label = Self.stringValue(object, "providerType")
         guard let policy = Self.draftPolicy(object) else {
             uiHost?.settingsSetTestResult(message: "Modo de fornecedor desconhecido. Nada foi alterado nos fornecedores.", ok: false)
+            return
+        }
+        // The field is absent unless the person explicitly changes the local STT selector.
+        let requestedEngine = object["localSpeechEngine"] as? String
+        if let requestedEngine, policy != .localOnly || !WindowsLocalSpeechEngine.canSelect(requestedEngine) {
+            uiHost?.settingsSetTestResult(message: "Este motor local não está disponível nesta versão. Nada foi alterado nos fornecedores.", ok: false)
             return
         }
         // A draft may read its existing key, but it never writes to the vault or changes consent.
@@ -1226,8 +1244,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if let requestedLocalVoiceID {
                 UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
             }
+            if let requestedEngine {
+                UserDefaults.standard.set(requestedEngine, forKey: WindowsLocalSpeechEngine.key)
+            }
             // Changing the policy does not prewarm or start the new model.
-            uiHost?.settingsSetTestResult(message: "Definições guardadas.", ok: true)
+            acknowledgeSaved("Definições guardadas.")
             return
         }
         guard policy == .configured else {
@@ -1373,7 +1394,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         let message = !keyText.isEmpty ? "Definições guardadas. A chave ficou no Gestor de Credenciais do Windows."
             : provider.secretRef != nil ? "Definições guardadas. A chave não foi alterada." : "Definições guardadas."
-        uiHost?.settingsSetTestResult(message: message, ok: true)
+        acknowledgeSaved(message)
         // The next user invocation creates the new session, never the settings window.
     }
 
