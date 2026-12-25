@@ -4742,7 +4742,10 @@ void changeBarTheme(UiEngine* e,BarTheme theme) {
 }
 
 void showTrayMenu(UiEngine* e) {
+    if (!e || !e->hostHwnd || !e->trayAdded || e->stopRequested.load()) return;
+    const HWND owner = e->hostHwnd;
     HMENU menu = CreatePopupMenu();
+    if (!menu) return;
     const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
     if (!pending.empty()) {
         AppendMenuW(menu, MF_STRING, ID_TRAY_REVIEW, L"&Ler e decidir com o teclado\u2026");
@@ -4812,11 +4815,45 @@ void showTrayMenu(UiEngine* e) {
     AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar o assistente");
     AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, L"Sair");
 
+    // Win+B / Shift+F10 can invoke the menu with the pointer on another
+    // display. Anchor to this notification icon, not the mouse; keep the
+    // old pointer fallback only when Explorer cannot provide its bounds.
+    NOTIFYICONIDENTIFIER icon{};
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = owner;
+    icon.uID = 1;
+    TPMPARAMS popup{};
+    popup.cbSize = sizeof(popup);
+    const bool haveIcon = Shell_NotifyIconGetRect(&icon, &popup.rcExclude) == S_OK
+        && !IsRectEmpty(&popup.rcExclude);
     POINT pt{};
-    GetCursorPos(&pt);
-    SetForegroundWindow(e->hostHwnd);
-    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, e->hostHwnd, nullptr);
+    if (haveIcon) {
+        pt.x = popup.rcExclude.left;
+        pt.y = popup.rcExclude.bottom;
+    } else if (!GetCursorPos(&pt)) {
+        DestroyMenu(menu);
+        return;
+    }
+    SetForegroundWindow(owner);
+    int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        pt.x, pt.y, owner, haveIcon ? &popup : nullptr);
     DestroyMenu(menu);
+    if (e->stopRequested.load() || e->hostHwnd != owner || !IsWindow(owner)) return;
+    // Complete the menu loop before another invocation (TrackPopupMenu remarks).
+    PostMessageW(owner, WM_NULL, 0, 0);
+    if (!cmd) {
+        // Escape should return control to the tray, but never take focus back
+        // from a different application, a new review window or a pending decision.
+        if (e->trayAdded && !e->reviewHwnd && !e->queuedConfirmations.load()
+            && e->pillState != 4 && GetForegroundWindow() == owner) {
+            NOTIFYICONDATAW nid{};
+            nid.cbSize = sizeof(nid);
+            nid.hWnd = owner;
+            nid.uID = icon.uID;
+            Shell_NotifyIconW(NIM_SETFOCUS, &nid);
+        }
+        return;
+    }
 
     if (cmd>=static_cast<int>(ID_TRAY_HOTKEY_FIRST) && cmd<static_cast<int>(ID_TRAY_HOTKEY_FIRST+kShortcutCount)) {
         // Recheck after the menu's nested message loop. Changing a shortcut may
