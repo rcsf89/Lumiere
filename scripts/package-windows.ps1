@@ -53,14 +53,29 @@ function Assert-ApprovedSource {
         if ($line -notmatch '^!! \.build(?:/|$)') { throw 'Modified, untracked or unexpected ignored source file. Start from the approved clean checkout.' }
     }
 }
+function Test-VS64SetupPresent([string]$Root) {
+    return [IO.File]::Exists((Join-Path $Root 'VC\Auxiliary\Build\vcvars64.bat'))
+}
 function Find-VSRoot {
+    # Keep the standalone build wrapper untouched. Reject ambiguous images rather
+    # than letting build-windows.cmd and this packager apply different priorities.
+    $found = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
         foreach ($edition in @('BuildTools','Community','Professional','Enterprise')) {
-            $root = Join-Path $base "Microsoft Visual Studio\2022\$edition"
-            if ([IO.File]::Exists((Join-Path $root 'VC\Auxiliary\Build\vcvars64.bat'))) { return $root }
+            $root = [IO.Path]::GetFullPath((Join-Path $base "Microsoft Visual Studio\2022\$edition"))
+            if (!(Test-VS64SetupPresent $root)) { continue }
+            # The wrapper probes all four editions in ProgramFiles, but only
+            # BuildTools in ProgramFiles(x86). Never accept a packaging-only root.
+            $eligible = $base -ieq $env:ProgramFiles -or $edition -eq 'BuildTools'
+            $found[$root] = $eligible -or ($found.ContainsKey($root) -and $found[$root])
         }
     }
-    throw 'Visual Studio 2022 C++ tools not found.'
+    if ($found.Count -ne 1) { throw 'Expected exactly one VS 2022 x64 setup in the clean packaging image.' }
+    foreach ($entry in $found.GetEnumerator()) {
+        if (!$entry.Value) { throw 'The sole VS 2022 installation is not supported by the build wrapper.' }
+        Require-PlainFile (Join-Path $entry.Key 'VC\Auxiliary\Build\vcvars64.bat')
+        return $entry.Key
+    }
 }
 function Find-SingleDirectory([string]$Root, [string]$Suffix, [string]$Evidence) {
     Assert-PlainPath $Root
@@ -196,13 +211,13 @@ if ($RepoRoot -match '[%!"&|<>^]' -or $RepoRoot.Contains("`r") -or $RepoRoot.Con
 $script:GitExe = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 Require-PlainFile $script:GitExe
 Assert-ApprovedSource
+$vs = Find-VSRoot
 $build = Ensure-PlainChild $RepoRoot '.build'
 $dist = Ensure-PlainChild $build 'lumiere-dist'
 $run = Ensure-PlainChild $dist ('run-' + [guid]::NewGuid().ToString('N')) -Fresh
 $stage = Ensure-PlainChild $run 'stage' -Fresh
 $out = Ensure-PlainChild $run 'out' -Fresh
 $scratch = Ensure-PlainChild $run 'swiftpm' -Fresh
-$vs = Find-VSRoot
 $runtime = Find-SingleDirectory (Join-Path $env:LOCALAPPDATA 'Programs\Swift\Runtimes') 'usr\bin' 'Foundation.dll'
 $crtRoot = Join-Path $vs 'VC\Redist\MSVC'
 Assert-PlainPath $crtRoot
