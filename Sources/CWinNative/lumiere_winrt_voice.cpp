@@ -49,20 +49,28 @@ std::string taggedID(const VoiceInformation& v) {
     return id.empty() ? std::string{} : "winrt:" + id;
 }
 
+using SpeechClock = std::chrono::steady_clock;
+
+// One polling budget per utterance, not one fresh budget for every read.
+// WinRT cancellation is a request, not a guarantee of driver termination.
+int speechStopReason(SpeechClock::time_point deadline, lumiere_win_speech_cancelled cancelled, void* context) {
+    if (cancelled && cancelled(context)) return 4;
+    return SpeechClock::now() >= deadline ? 2 : 0;
+}
+
 template <typename Op>
-auto resultOf(const Op& op, lumiere_win_speech_cancelled cancelled, void* context) {
+auto resultOf(const Op& op, SpeechClock::time_point deadline, lumiere_win_speech_cancelled cancelled, void* context) {
     using winrt::Windows::Foundation::AsyncStatus;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
     for (;;) {
-        if (cancelled && cancelled(context)) {
-            op.Cancel();
-            throw hresult_canceled();
-        }
-        if (op.Status() != AsyncStatus::Started) return op.GetResults();
-        if (std::chrono::steady_clock::now() >= deadline) {
-            op.Cancel();
+        const int reason = speechStopReason(deadline, cancelled, context);
+        if (reason) {
+            // The async operation may have raced to completion. A failed
+            // Cancel must not erase the user's cancellation or timeout.
+            try { op.Cancel(); } catch (...) {}
+            if (reason == 4) throw hresult_canceled();
             throw hresult_error(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
         }
+        if (op.Status() != AsyncStatus::Started) return op.GetResults();
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
 }
@@ -166,20 +174,30 @@ extern "C" int lumiere_win_onecore_portugal_synthesize(const char* text, const c
         auto actual = synth.Voice();
         if (!isPortugal(actual) || taggedID(actual) != selectedID) return 3;
         if (cancelled && cancelled(context)) return 4;
-        auto stream = resultOf(synth.SynthesizeTextToStreamAsync(to_hstring(text)), cancelled, context);
+        const auto deadline = SpeechClock::now() + std::chrono::seconds(45);
+        auto stream = resultOf(synth.SynthesizeTextToStreamAsync(to_hstring(text)), deadline, cancelled, context);
+        if (const int reason = speechStopReason(deadline, cancelled, context)) return reason;
         const uint64_t size = stream.Size();
         if (!size || size > 32u * 1024u * 1024u) return 2;
         DataReader reader(stream.GetInputStreamAt(0));
         std::vector<uint8_t> data(static_cast<size_t>(size));
         size_t used = 0;
         while (used < size) {
+            if (const int reason = speechStopReason(deadline, cancelled, context)) return reason;
             const auto part = static_cast<uint32_t>((std::min)(size - used, uint64_t{64 * 1024}));
-            const uint32_t got = resultOf(reader.LoadAsync(part), cancelled, context);
+            const uint32_t got = resultOf(reader.LoadAsync(part), deadline, cancelled, context);
             if (!got || got > part) return 2;
             reader.ReadBytes(array_view<uint8_t>(data.data() + used, data.data() + used + got));
             used += got;
         }
-        return wavePCM(data, samples, count, rate) ? 0 : 2;
+        if (const int reason = speechStopReason(deadline, cancelled, context)) return reason;
+        if (!wavePCM(data, samples, count, rate)) return 2;
+        if (const int reason = speechStopReason(deadline, cancelled, context)) {
+            std::free(*samples);
+            *samples = nullptr; *count = 0; *rate = 0;
+            return reason;
+        }
+        return 0;
     } catch (const winrt::hresult_canceled&) { return 4; }
       catch (...) { return 2; }
 }
