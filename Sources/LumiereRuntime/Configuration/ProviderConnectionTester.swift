@@ -1227,8 +1227,7 @@ public struct ProviderConnectionTester: Sendable {
         if type == .chatGPTSubscription {
             return ChatGPTSubscriptionSupport.parseModels(from: body).map { ModelPage(models: $0) }
         }
-        let geminiTextOnly = type == .gemini
-        guard let models = parseModels(from: body, geminiTextOnly: geminiTextOnly),
+        guard let models = parseModels(from: body, type: type),
               let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             return nil
         }
@@ -1247,17 +1246,21 @@ public struct ProviderConnectionTester: Sendable {
     /// Parses OpenAI-style (`data`), Anthropic-style (`data`), Gemini-style (`models`)
     /// and Ollama-style (`models[].name`) list payloads, including per-model
     /// spec-sheet fields when present.
-    static func parseModels(from body: Data, geminiTextOnly: Bool = false) -> [ProviderModelInfo]? {
+    static func parseModels(from body: Data, type: ConfiguredProviderType = .openAICompatible) -> [ProviderModelInfo]? {
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
             return nil
         }
+        // Only Gemini returns resource names in the form models/{model}.
+        // On OpenAI-compatible servers, including local model namespaces,
+        // a literal models/ prefix is part of the actual model identifier.
+        let geminiResourceNames = type == .gemini || type == .geminiDecision
         let entries: [[String: Any]]
         if let data = object["data"] as? [[String: Any]] {
             entries = data
         } else if let models = object["models"] as? [[String: Any]] {
             entries = models
         } else if let bare = object["models"] as? [String] {
-            return bare.map { ProviderModelInfo(id: normalizedModelID($0)) }
+            return bare.map { ProviderModelInfo(id: normalizedModelID($0, geminiResourceName: geminiResourceNames)) }
         } else {
             return nil
         }
@@ -1265,7 +1268,7 @@ public struct ProviderConnectionTester: Sendable {
         // at all, so the filter is strict whenever the page declares methods anywhere. A
         // Gemini-shaped proxy that never declares them is left unfiltered.
         let pageDeclaresMethods = entries.contains { $0["supportedGenerationMethods"] is [String] }
-        let filterToTextGenerators = geminiTextOnly && pageDeclaresMethods
+        let filterToTextGenerators = type == .gemini && pageDeclaresMethods
         return entries.compactMap { entry in
             guard let rawID = (entry["id"] as? String) ?? (entry["name"] as? String),
                   !rawID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1285,10 +1288,10 @@ public struct ProviderConnectionTester: Sendable {
             }) || boolHint(in: entry, keys: ["cloud", "is_cloud", "remote", "is_remote", "hosted", "is_hosted"]) {
                 hints.append(SessionProviderPolicy.remoteCatalogHint)
             }
-            let id = normalizedModelID(rawID)
+            let id = normalizedModelID(rawID, geminiResourceName: geminiResourceNames)
             let rawName = (entry["display_name"] as? String)
                 ?? (entry["displayName"] as? String)
-                ?? ((entry["name"] as? String).flatMap { $0.hasPrefix("models/") ? nil : $0 })
+                ?? ((entry["name"] as? String).flatMap { geminiResourceNames && $0.hasPrefix("models/") ? nil : $0 })
             let kind = (entry["type"] as? String).flatMap { $0 == "model" ? nil : $0 }
             return ProviderModelInfo(
                 id: id,
@@ -1318,8 +1321,8 @@ public struct ProviderConnectionTester: Sendable {
         return ["input", "output"].allSatisfy { ((text[$0] as? [String: Any])?["price"] as? NSNumber)?.doubleValue == 0 }
     }
 
-    private static func normalizedModelID(_ raw: String) -> String {
-        raw.hasPrefix("models/") ? String(raw.dropFirst("models/".count)) : raw
+    private static func normalizedModelID(_ raw: String, geminiResourceName: Bool) -> String {
+        geminiResourceName && raw.hasPrefix("models/") ? String(raw.dropFirst("models/".count)) : raw
     }
 
     /// Folds accents and case so pt-BR spec-sheet keys (`visão`, `ferramentas`) match.

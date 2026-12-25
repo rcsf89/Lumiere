@@ -359,6 +359,65 @@ import LumiereTestSupport
         #expect(requests.allSatisfy { $0.headers.keys.allSatisfy { $0.lowercased() != "authorization" } })
     }
 
+    @Test func localCatalogPreservesNamespacesAndDoesNotTransferHostedMetadata() async throws {
+        for entry in [ConfiguredProvider.ollama(model: "models/demo:latest"),
+                      ConfiguredProvider.lmStudio(model: "models/demo:latest")] {
+            let base = try #require(entry.baseURL)
+            let endpoint = try #require(SessionProviderPolicy.numericLoopback(base)).appendingPathComponent("models")
+            let transport = MockHTTPTransport()
+            transport.addResponse(json("""
+              {"data":[{"id":"models/demo:latest","object":"model"},
+                       {"id":"demo:latest","remote_host":"https://synthetic.invalid"}]}
+              """), for: endpoint)
+            let probe = try await tester(for: entry, key: nil, transport: transport)
+            let catalog = loaded(await probe.catalog(for: entry))
+            #expect(catalog.map(\.id) == ["demo:latest", "models/demo:latest"])
+            #expect(catalog.first?.capabilityHints.contains(SessionProviderPolicy.remoteCatalogHint) == true)
+            #expect(catalog.last?.capabilityHints.contains(SessionProviderPolicy.remoteCatalogHint) == false)
+            #expect(loaded(await probe.listModels(for: entry)).map(\.id) == ["models/demo:latest"])
+            let correct = await probe.test(entry)
+            #expect(correct.isSuccess)
+            var other = entry
+            other.model = "demo:latest"
+            #expect(!(await probe.test(other)).isSuccess)
+            #expect(transport.recordedRequests().count == 4)
+            #expect(transport.recordedRequests().allSatisfy {
+                $0.url == endpoint && $0.method == "GET" && $0.body == nil && $0.headers["Authorization"] == nil
+            })
+        }
+    }
+
+    @Test func nativeOllamaCatalogFallbackKeepsLiteralNamespaceAndDefaultTag() async throws {
+        let v1 = try #require(URL(string: "http://127.0.0.1:11434/v1/models"))
+        let native = try #require(URL(string: "http://127.0.0.1:11434/api/tags"))
+        let transport = MockHTTPTransport()
+        transport.addResponse(HTTPResponse(statusCode: 404), for: v1)
+        transport.addResponse(json("""
+          {"models":[{"name":"models/demo:latest","model":"models/demo:latest"},
+                     {"name":"demo:latest","model":"demo:latest"}]}
+          """), for: native)
+        let entry = ConfiguredProvider.ollama(model: "models/demo")
+        let probe = try await tester(for: entry, key: nil, transport: transport)
+        let catalog = loaded(await probe.listModels(for: entry))
+        #expect(catalog.map(\.id) == ["demo:latest", "models/demo:latest"])
+        #expect(catalog.allSatisfy { $0.displayName == nil })
+        #expect((await probe.test(entry)).isSuccess)
+        #expect(transport.recordedRequests().map(\.url) == [v1, native, v1, native])
+    }
+
+    @Test func onlyGeminiResourceNamesDropTheModelsPrefix() {
+        let bare = Data(#"{"models":["models/demo","demo"]}"#.utf8)
+        let pair = Data(#"{"models":[{"name":"models/demo"},{"name":"demo"}]}"#.utf8)
+        for body in [bare, pair] {
+            #expect(ProviderConnectionTester.parseModelPage(from: body, type: .openAICompatible)?.models.map(\.id)
+                == ["models/demo", "demo"])
+            #expect(ProviderConnectionTester.parseModelPage(from: body, type: .gemini)?.models.map(\.id)
+                == ["demo", "demo"])
+            #expect(ProviderConnectionTester.parseModelPage(from: body, type: .geminiDecision)?.models.map(\.id)
+                == ["demo", "demo"])
+        }
+    }
+
     @Test func localPaymentRefusalDoesNotSuggestAddingCredit() async throws {
         let endpoint = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
         let transport = MockHTTPTransport()
