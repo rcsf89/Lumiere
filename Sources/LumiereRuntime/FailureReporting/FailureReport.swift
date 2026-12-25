@@ -56,7 +56,7 @@ public struct FailureReportEnvironment: Hashable, Codable, Sendable {
     }
 }
 
-/// The exact user-visible payload assembled before any send is attempted.
+/// The exact user-visible payload assembled for copying or saving.
 public struct FailureReportPackage: Hashable, Codable, Sendable {
     public static let currentSchemaVersion = 1
 
@@ -97,7 +97,7 @@ public struct FailureReportPackage: Hashable, Codable, Sendable {
         )
     }
 
-    /// Canonical JSON bytes used both for preview and HTTP transmission.
+    /// Canonical JSON bytes shown in the preview and written when the report is saved.
     public func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -105,7 +105,7 @@ public struct FailureReportPackage: Hashable, Codable, Sendable {
         return try encoder.encode(self)
     }
 
-    /// UTF-8 preview of every byte that the sender will transmit.
+    /// UTF-8 preview of every byte of the report.
     public func preview() throws -> String {
         String(decoding: try encoded(), as: UTF8.self)
     }
@@ -186,7 +186,7 @@ public struct FailureReportBuilder: Sendable {
         self.now = now
     }
 
-    /// Builds the previewable package. It never clears or sends local logs.
+    /// Builds the previewable package. It never clears local logs or sends anything.
     public func makePackage(comment: String? = nil, includeLogAttachment: Bool = true) async throws -> FailureReportPackage {
         let errors = try await store.recentEntries(limit: maximumErrorCount)
         let attachment: FailureLogAttachment?
@@ -210,5 +210,34 @@ public struct FailureReportBuilder: Sendable {
             comment: comment,
             logAttachment: attachment
         )
+    }
+}
+
+/// Immutable report body whose preview, copied text and saved file are the same byte sequence.
+/// There is no network sender: the person copies or saves the report and shares it themselves.
+public struct PreparedFailureReport: Hashable, Sendable {
+    public static let defaultMaximumPackageBytes = 256 * 1_024
+
+    public let package: FailureReportPackage
+    public let body: Data
+
+    public init(package: FailureReportPackage, maximumBytes: Int = defaultMaximumPackageBytes) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let canonicalPackage = try package.encoded()
+        let validatedPackage = try decoder.decode(FailureReportPackage.self, from: canonicalPackage)
+        let validatedBody = try validatedPackage.encoded()
+        guard validatedBody == canonicalPackage else {
+            throw LumiereError.invalidInput("Failure report did not survive canonical validation")
+        }
+        guard validatedBody.count <= maximumBytes else {
+            throw LumiereError.invalidInput("Failure report exceeds the configured size limit")
+        }
+        self.package = validatedPackage
+        self.body = validatedBody
+    }
+
+    public func preview() -> String {
+        String(decoding: body, as: UTF8.self)
     }
 }

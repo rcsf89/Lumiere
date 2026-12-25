@@ -8,7 +8,7 @@ import LumiereRuntime
 
 @MainActor
 final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let reports = FailureReportWindow(endpoint: FailureReportWindow.configuredEndpoint())
+    private let reports = FailureReportWindow()
     private let idleDemo = CommandLine.arguments.contains("--demo-idle")
     private var once: Bool { idleDemo || CommandLine.arguments.contains("--demo") }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

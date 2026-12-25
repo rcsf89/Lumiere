@@ -1,8 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-import LumiereCore
 
 /// User-facing failure-reporting copy, ready for the future onboarding and report windows.
 /// Portuguese is used when the first preferred system language is Portuguese; otherwise English.
@@ -36,68 +32,19 @@ public enum FailureReportStrings: Sendable {
     }
 
     public static func previewTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        localized("Revise antes de enviar", "Review before sending", preferredLanguages)
+        localized("Revise antes de copiar ou salvar", "Review before copying or saving", preferredLanguages)
     }
 
     public static func previewBody(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         localized(
-            "Veja tudo o que será enviado. Nada sai deste Mac sem você tocar em Enviar. Não inclua dados pessoais no comentário.",
-            "Review everything that will be sent. Nothing leaves this Mac until you tap Send. Do not include personal data in your comment.",
+            "Veja todo o conteúdo do relatório. Nada sai deste Mac: você copia ou salva o arquivo e decide onde partilhá-lo. Não inclua dados pessoais no comentário.",
+            "Review the whole report. Nothing leaves this Mac: you copy or save the file and decide where to share it. Do not include personal data in your comment.",
             preferredLanguages
         )
     }
 
     public static func commentPlaceholder(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         localized("O que você estava tentando fazer? (opcional)", "What were you trying to do? (optional)", preferredLanguages)
-    }
-
-    public static func sendAction(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        localized("Enviar relato", "Send report", preferredLanguages)
-    }
-
-    public static func cancelAction(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        localized("Cancelar", "Cancel", preferredLanguages)
-    }
-
-    public static func sentConfirmation(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        localized("Relato enviado. Obrigado.", "Report sent. Thank you.", preferredLanguages)
-    }
-
-    /// What happened to a send, and what the person can still do with the report.
-    public static func sendFailure(_ error: any Error, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        let (portuguese, english) = sendFailureReason(error)
-        return localized(portuguese, english, preferredLanguages) + " " + localized(
-            "Você pode copiar ou salvar o relatório.", "You can copy or save the report.", preferredLanguages)
-    }
-
-    private static func sendFailureReason(_ error: any Error) -> (String, String) {
-        let tookTooLong = ("O serviço demorou demais para responder.", "The service took too long to answer.")
-        switch error {
-        case let error as URLError:
-            switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
-                return ("Sem conexão com a internet.", "No internet connection.")
-            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
-                return ("Não foi possível alcançar o serviço. Confira a internet.",
-                        "Could not reach the service. Check your internet connection.")
-            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
-                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
-                return ("A conexão segura com o serviço falhou.", "The secure connection to the service failed.")
-            case .timedOut:
-                return tookTooLong
-            default: break
-            }
-        case LumiereError.timeout:
-            return tookTooLong
-        case LumiereError.http(status: 429, bodyPreview: _):
-            return ("O limite de relatos foi atingido. Tente amanhã.", "The report limit was reached. Try again tomorrow.")
-        case LumiereError.http(status: 500..<600, bodyPreview: _):
-            return ("O serviço não conseguiu registrar o relato agora.", "The service couldn't record the report right now.")
-        case LumiereError.http(status: let status, bodyPreview: _):
-            return ("O serviço recusou o relato (erro \(status)).", "The service refused the report (error \(status)).")
-        default: break
-        }
-        return ("Não foi possível enviar.", "Could not send.")
     }
 
     private static func localized(

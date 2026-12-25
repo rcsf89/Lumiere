@@ -3,8 +3,6 @@ import Testing
 @testable import LumiereRuntime
 import LumiereCore
 import LumierePlatform
-import LumiereProviders
-import LumiereTestSupport
 
 @Suite("FailureReport")
 struct FailureReportTests {
@@ -59,14 +57,7 @@ struct FailureReportTests {
         #expect(abs(decoded.createdAt.timeIntervalSince(package.createdAt)) < 1)
     }
 
-    @Test func sendingWorksWithRealLoopbackHTTPServer() async throws {
-        let server = try LocalHTTPServer { _ in
-            LocalHTTPServer.StubResponse(
-                status: 201,
-                body: #"{"reference":"loopback-1","issueURL":"https://github.com/example/issues/2"}"#
-            )
-        }
-        defer { server.stop() }
+    @Test func preparedReportPreviewMatchesBodyAndRejectsOversize() throws {
         let package = FailureReportPackage(
             createdAt: Date(timeIntervalSince1970: 0),
             environment: environment(),
@@ -74,83 +65,15 @@ struct FailureReportTests {
             comment: "Safe comment",
             logAttachment: nil
         )
-        let sender = try HTTPFailureReportSender(endpoint: server.url("/failures"))
-
         let prepared = try PreparedFailureReport(package: package)
-        let receipt = try await sender.send(prepared)
-        #expect(receipt.reference == "loopback-1")
-        #expect(receipt.issueURL?.absoluteString == "https://github.com/example/issues/2")
-    }
-
-    @Test func sendingPostsExactPreviewWithoutCredentials() async throws {
-        let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = FailureLogStore(directoryURL: directory, appVersion: "2", isEnabled: true)
-        try await store.record(area: .action, code: "failed", message: "Action failed")
-        let package = try await FailureReportBuilder(store: store, environment: environment()).makePackage()
-        let endpoint = URL(string: "https://reports.example.com/v1/failures")!
-        let transport = MockHTTPTransport()
-        transport.addResponse(
-            HTTPResponse(
-                statusCode: 201,
-                body: Data(#"{"reference":"report-123","issueURL":"https://github.com/example/issues/1"}"#.utf8)
-            ),
-            for: endpoint
-        )
-        let sender = try HTTPFailureReportSender(endpoint: endpoint, transport: transport)
-
-        let prepared = try PreparedFailureReport(package: package)
-        let receipt = try await sender.send(prepared)
-        #expect(receipt.reference == "report-123")
-        let requests = transport.recordedRequests()
-        let expectedBody = prepared.body
-        let expectedPreview = prepared.preview()
-        #expect(requests.count == 1)
-        #expect(requests[0].method == "POST")
-        #expect(requests[0].body == expectedBody)
-        #expect(requests[0].headers["Authorization"] == nil)
-        #expect(requests[0].headers.keys.allSatisfy { !$0.lowercased().contains("key") && !$0.lowercased().contains("token") })
-        #expect(String(decoding: requests[0].body!, as: UTF8.self) == expectedPreview)
-    }
-
-    @Test func senderRejectsOversizeInsecureEndpointAndHTTPError() async throws {
-        let package = FailureReportPackage(
-            createdAt: Date(timeIntervalSince1970: 0),
-            environment: environment(),
-            errors: [],
-            comment: nil,
-            logAttachment: nil
-        )
+        #expect(Data(prepared.preview().utf8) == prepared.body)
+        #expect(prepared.package.comment == "Safe comment")
         #expect(throws: LumiereError.self) {
-            try HTTPFailureReportSender(
-                endpoint: URL(string: "http://reports.example.com/failures")!,
-                transport: MockHTTPTransport()
-            )
+            try PreparedFailureReport(package: package, maximumBytes: 10)
         }
-        #expect(throws: LumiereError.self) {
-            try HTTPFailureReportSender(
-                endpoint: URL(string: "https://user:secret@reports.example.com/failures")!,
-                transport: MockHTTPTransport()
-            )
-        }
-
-        let endpoint = URL(string: "https://reports.example.com/v1/failures")!
-        let smallSender = try HTTPFailureReportSender(
-            endpoint: endpoint,
-            transport: MockHTTPTransport(),
-            maximumPackageBytes: 10
-        )
-        let prepared = try PreparedFailureReport(package: package)
-        await #expect(throws: LumiereError.self) { try await smallSender.send(prepared) }
-
-        let transport = MockHTTPTransport()
-        transport.addResponse(HTTPResponse(statusCode: 429, body: Data("too many".utf8)), for: endpoint)
-        let sender = try HTTPFailureReportSender(endpoint: endpoint, transport: transport)
-        await #expect(throws: LumiereError.self) { try await sender.send(prepared) }
-        #expect(transport.recordedRequests().count == 1)
     }
 
-    @Test func decodingReappliesRedactionAndValidatesAttachmentAndReceipt() throws {
+    @Test func decodingReappliesRedactionAndValidatesAttachment() throws {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let hostileEntry = Data(#"{"occurredAt":"2026-01-01T00:00:00Z","appVersion":"1","area":"other","code":"x","message":"pessoa@example.com /Users/maria/secret.txt"}"#.utf8)
@@ -168,10 +91,6 @@ struct FailureReportTests {
         #expect(throws: DecodingError.self) {
             try decoder.decode(FailureLogAttachment.self, from: wrongFilename)
         }
-        let unsafeReceipt = Data(#"{"reference":"bad reference","issueURL":"http://example.com/issues/1"}"#.utf8)
-        #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(FailureReportReceipt.self, from: unsafeReceipt)
-        }
     }
 
     @Test func stringsFollowSystemLanguageAndExposeFutureUI() {
@@ -179,8 +98,8 @@ struct FailureReportTests {
         let english = ["en-US", "pt-BR"]
         #expect(FailureReportStrings.consentTitle(preferredLanguages: portuguese) == "Guardar registros de erro neste Mac?")
         #expect(FailureReportStrings.consentTitle(preferredLanguages: english) == "Keep error logs on this Mac?")
-        #expect(FailureReportStrings.previewTitle(preferredLanguages: portuguese) == "Revise antes de enviar")
-        #expect(FailureReportStrings.previewTitle(preferredLanguages: english) == "Review before sending")
+        #expect(FailureReportStrings.previewTitle(preferredLanguages: portuguese) == "Revise antes de copiar ou salvar")
+        #expect(FailureReportStrings.previewTitle(preferredLanguages: english) == "Review before copying or saving")
         #expect(FailureReportStrings.reportAction(preferredLanguages: english) == "Report a problem")
     }
 }

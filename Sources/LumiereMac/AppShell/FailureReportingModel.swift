@@ -67,9 +67,4 @@ struct FailureDraft {
             comment: comment.isEmpty ? nil : comment, logAttachment: log?.logAttachment
         ))
     }
-
-    static func sender(endpoint: URL?) -> HTTPFailureReportSender? {
-        guard let endpoint, endpoint.scheme?.lowercased() == "https" else { return nil }
-        return try? HTTPFailureReportSender(endpoint: endpoint)
-    }
 }
