@@ -433,3 +433,9 @@ and notice requirements. The independent verification and binary
 distribution gates remain mandatory. No compiler, vcvars setup,
 installer, application or VM was run during this check; no new
 candidate payload exists as a result of it.
+
+## Addendum: reject ambiguous local Swift discovery before packaging
+
+At `25f76a2` the Swift packaging preflight counted runtime directories but not local compiler or SDK candidates. A single runtime with two eligible compilers or two SDKs could pass that check; the standalone wrapper sets its selection for every match. With no local toolchain tree, the wrapper also has a `PATH`/`SDKROOT` route that does not tie those inputs to the staged runtime. These are source-level counterexamples; no such package was observed.
+
+The unsigned QA packager now requires exactly one local marker per family before staging. The standalone wrapper is unchanged. The [selector fixture](../../scripts/tests/lumiere-packaging-swift-roots.Tests.ps1) passed in PowerShell 7 and Windows PowerShell 5.1: 27 synthetic compiler/SDK/runtime inventories (one accepted, 26 refused), plus 20 marker/path checks. Mocked probes test resolver decisions; they are not real tool discovery or a compiler/installer run. See the [provenance gate](qa-build-proveniencia.md#windows-packager-local-swift-discovery) for the remaining version, byte provenance, trusted environment and licensing requirements.

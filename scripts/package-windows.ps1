@@ -77,15 +77,32 @@ function Find-VSRoot {
         return $entry.Key
     }
 }
-function Find-SingleDirectory([string]$Root, [string]$Suffix, [string]$Evidence) {
+function Find-SingleSwiftMarker([string]$Root, [string]$RelativeMarker, [bool]$WantDirectory) {
+    # Mirror the three local for /d + if exist probes in build-windows.cmd.
+    # An absent Toolchains root must fail here, not fall back to PATH + SDKROOT.
     Assert-PlainPath $Root
-    $matches = @(foreach ($ver in Get-ChildItem -LiteralPath $Root -Directory) {
-        $path = Join-Path $ver.FullName $Suffix
-        if ([IO.File]::Exists((Join-Path $path $Evidence))) { $path }
+    $matches = @(foreach ($ver in Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction Stop) {
+        Assert-PlainPath $ver.FullName
+        $candidate = Join-Path $ver.FullName $RelativeMarker
+        try { $item = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { continue }
+        # cmd's if exist is not a type check. Refuse impostors rather than
+        # silently excluding a match the standalone wrapper could select.
+        if ($item.PSIsContainer -ne $WantDirectory -or ($ver.Attributes -band
+                ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System))) {
+            throw 'Unexpected type or hidden/system Swift installation entry.'
+        }
+        Assert-PlainPath $item.FullName
+        $item.FullName
     })
-    if ($matches.Count -ne 1) { throw "Expected one compatible toolset below $Root; found $($matches.Count). Use a clean, pinned build image." }
-    Assert-PlainPath $matches[0]
+    if ($matches.Count -ne 1) { throw 'Expected exactly one local Swift match per compiler, SDK and runtime on the clean packaging image.' }
     return $matches[0]
+}
+function Get-PackagingSwiftRuntime([string]$SwiftRoot) {
+    $null = Find-SingleSwiftMarker (Join-Path $SwiftRoot 'Toolchains') 'usr\bin\swift.exe' $false
+    $null = Find-SingleSwiftMarker (Join-Path $SwiftRoot 'Platforms') 'Windows.platform\Developer\SDKs\Windows.sdk' $true
+    $foundation = Find-SingleSwiftMarker (Join-Path $SwiftRoot 'Runtimes') 'usr\bin\Foundation.dll' $false
+    return [IO.Path]::GetDirectoryName($foundation)
 }
 function Find-ISCC {
     foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, (Join-Path $env:LOCALAPPDATA 'Programs'))) {
@@ -212,13 +229,13 @@ $script:GitExe = (Get-Command git.exe -CommandType Application -ErrorAction Stop
 Require-PlainFile $script:GitExe
 Assert-ApprovedSource
 $vs = Find-VSRoot
+$runtime = Get-PackagingSwiftRuntime (Join-Path $env:LOCALAPPDATA 'Programs\Swift')
 $build = Ensure-PlainChild $RepoRoot '.build'
 $dist = Ensure-PlainChild $build 'lumiere-dist'
 $run = Ensure-PlainChild $dist ('run-' + [guid]::NewGuid().ToString('N')) -Fresh
 $stage = Ensure-PlainChild $run 'stage' -Fresh
 $out = Ensure-PlainChild $run 'out' -Fresh
 $scratch = Ensure-PlainChild $run 'swiftpm' -Fresh
-$runtime = Find-SingleDirectory (Join-Path $env:LOCALAPPDATA 'Programs\Swift\Runtimes') 'usr\bin' 'Foundation.dll'
 $crtRoot = Join-Path $vs 'VC\Redist\MSVC'
 Assert-PlainPath $crtRoot
 # Only versioned redistributables are candidates; omit toolset aliases such as v143.
