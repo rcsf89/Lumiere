@@ -401,7 +401,10 @@ import LumiereTestSupport
         let catalog = loaded(await probe.listModels(for: entry))
         #expect(catalog.map(\.id) == ["demo:latest", "models/demo:latest"])
         #expect(catalog.allSatisfy { $0.displayName == nil })
-        #expect((await probe.test(entry)).isSuccess)
+        let report = await probe.test(entry)
+        #expect(report.isSuccess)
+        #expect(report.checkedEndpoint == "/api/tags")
+        #expect(report.httpStatus == 200)
         #expect(transport.recordedRequests().map(\.url) == [v1, native, v1, native])
     }
 
@@ -415,6 +418,91 @@ import LumiereTestSupport
                 == ["demo", "demo"])
             #expect(ProviderConnectionTester.parseModelPage(from: body, type: .geminiDecision)?.models.map(\.id)
                 == ["demo", "demo"])
+        }
+    }
+
+    @Test func localCatalogueDistinguishesEmptyMissingIneligibleAndUnverifiedGeneration() async throws {
+        let endpoint = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
+        let entry = ConfiguredProvider.lmStudio(model: "local-chat")
+        let cases: [(String, ProviderConnectionFailure?, String)] = [
+            (#"{"data":[]}"#, .invalidConfiguration, appText("não anunciou nenhum modelo disponível", "advertised no available models")),
+            (#"{"data":[{"id":"other-local"}]}"#, .invalidConfiguration, appText("não anunciou o modelo escolhido", "did not advertise the selected model")),
+            (#"{"data":[{"id":"local-chat","remote_host":"https://synthetic.invalid"}]}"#, .invalidConfiguration,
+             appText("não o confirma como utilizável para conversa local", "does not establish that it is suitable for local chat")),
+            (#"{"data":[{"id":"local-chat"}]}"#, nil, appText("não confirma geração de texto, visão ou funcionamento offline", "does not verify text generation, vision or offline operation")),
+            ("<html>not an API</html>", .decoding, appText("não devolveu uma lista de modelos reconhecível", "did not return a recognisable model list")),
+        ]
+        for (body, failure, fragment) in cases {
+            let transport = MockHTTPTransport()
+            transport.addResponse(json(body), for: endpoint)
+            let probe = try await tester(for: entry, key: nil, transport: transport)
+            let report = await probe.test(entry)
+            #expect(report.failure == failure)
+            #expect(report.isSuccess == (failure == nil))
+            #expect(report.messagePtBR.contains(fragment))
+            #expect(report.httpStatus == 200)
+            #expect(report.checkedEndpoint == "/v1/models")
+            #expect(!report.messagePtBR.contains("synthetic.invalid"))
+            #expect(transport.recordedRequests().count == 1)
+            #expect(transport.recordedRequests().allSatisfy {
+                $0.url == endpoint && $0.method == "GET" && $0.body == nil && $0.headers["Authorization"] == nil
+            })
+        }
+        let emptyTransport = MockHTTPTransport()
+        emptyTransport.addResponse(json(#"{"data":[]}"#), for: endpoint)
+        let emptyProbe = try await tester(for: entry, key: nil, transport: emptyTransport)
+        let missing = unavailable(await emptyProbe.listModels(for: entry))
+        #expect(missing?.messagePtBR.contains(appText("não anunciou nenhum modelo disponível", "advertised no available models")) == true)
+    }
+
+    @Test func renamedLocalPresetKeepsLocalStatusMessagesWithoutExposingErrorBody() async throws {
+        var entry = ConfiguredProvider.lmStudio(model: "local-chat")
+        entry.id = ProviderID(rawValue: "local-studio-alias")
+        let endpoint = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
+        let cases: [(Int, ProviderConnectionFailure, String)] = [
+            (401, .invalidConfiguration, appText("não envia chaves", "does not send keys")),
+            (402, .requestRejected, appText("servidor local recusou", "local server refused")),
+            (403, .invalidConfiguration, appText("não autorizou o pedido", "did not authorise the request")),
+            (404, .endpointNotFound, appText("não encontrou este endereço", "did not find this endpoint")),
+            (408, .timeout, appText("erro de tempo limite", "request timeout")),
+            (422, .requestRejected, appText("servidor local recusou", "local server refused")),
+            (503, .serverError, appText("temporariamente indisponível", "temporarily unavailable")),
+        ]
+        for (status, failure, fragment) in cases {
+            let transport = MockHTTPTransport()
+            transport.addResponse(HTTPResponse(statusCode: status,
+                body: Data(#"{"error":{"message":"synthetic private detail"}}"#.utf8)), for: endpoint)
+            let probe = try await tester(for: entry, key: nil, transport: transport)
+            let report = await probe.test(entry)
+            #expect(report.failure == failure && !report.isSuccess)
+            #expect(report.messagePtBR.contains(fragment))
+            #expect(report.httpStatus == status && report.checkedEndpoint == "/v1/models")
+            #expect(!report.messagePtBR.contains("synthetic private detail"))
+            #expect(!report.messagePtBR.localizedCaseInsensitiveContains("credit"))
+            #expect(!report.messagePtBR.localizedCaseInsensitiveContains("crédito"))
+            #expect(transport.recordedRequests().count == 1)
+        }
+    }
+
+    @Test func noCatalogueResponseNeverBecomesEvidenceOfModelAbsence() async throws {
+        var entry = ConfiguredProvider.ollama(model: "local-chat")
+        entry.id = ProviderID(rawValue: "local-ollama-alias")
+        let endpoint = try #require(URL(string: "http://127.0.0.1:11434/v1/models"))
+        let cases: [(LumiereError, ProviderConnectionFailure, String)] = [
+            (.network("synthetic private URL"), .unreachable, appText("contactar o servidor local", "reach the local server")),
+            (.timeout, .timeout, appText("demorou demasiado a responder", "took too long to respond")),
+            (.decoding("synthetic private body"), .decoding, appText("lista de modelos reconhecível", "recognisable model list")),
+            (.http(status: 402, bodyPreview: "synthetic private body"), .requestRejected, appText("servidor local recusou", "local server refused")),
+        ]
+        for (error, failure, fragment) in cases {
+            let transport = MockHTTPTransport(routes: [MockHTTPRoute(url: endpoint, error: error)])
+            let probe = try await tester(for: entry, key: nil, transport: transport)
+            let report = await probe.test(entry)
+            #expect(report.failure == failure && !report.isSuccess)
+            #expect(report.messagePtBR.contains(fragment))
+            #expect(!report.messagePtBR.contains("synthetic private"))
+            #expect(!report.messagePtBR.contains(appText("não anunciou", "did not advertise")))
+            #expect(transport.recordedRequests().count == 1)
         }
     }
 

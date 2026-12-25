@@ -174,23 +174,11 @@ public struct ProviderConnectionTester: Sendable {
                     message: appText("A configuração do modelo local é inválida. Usa um endereço de loopback sem chave.",
                                      "Invalid local model settings. Use a loopback address without a key."))
             }
-            switch await collectModels(for: local, endpoint: endpoint, secret: nil) {
+            let read = await readModelCatalog(for: local, endpoint: endpoint, secret: nil)
+            switch read.result {
             case let .unavailable(report): return report
             case let .loaded(models):
-                let requested = local.model
-                let usesDefaultTag = local.options["localServer"] == "ollama"
-                    && requested.split(separator: "/").last.map { !$0.contains(":") } == true
-                guard let selected = models.first(where: { $0.id == requested
-                    || (usesDefaultTag && $0.id == requested + ":latest") }), selected.serves(local) else {
-                    return Self.report(providerID: local.id, failure: .invalidConfiguration, message: appText(
-                        "O servidor local respondeu, mas não anunciou o modelo de texto escolhido. Confirma o nome e a versão no Ollama ou no LM Studio. Não foi enviado nenhum pedido de geração.",
-                        "The local server responded but did not list the selected text model. Check its name and tag in Ollama or LM Studio. No inference request was sent."),
-                        checkedEndpoint: endpoint.path)
-                }
-                return Self.report(providerID: local.id, isSuccess: true, message: appText(
-                    "O servidor local listou o modelo escolhido. Não foram enviados texto nem imagens; esta verificação não confirma a capacidade de visão.",
-                    "The local server listed the selected model. No text or images were sent; this check does not verify vision support."),
-                    checkedEndpoint: endpoint.path)
+                return Self.localModelReport(for: local, models: models, endpoint: read.checkedEndpoint, status: read.httpStatus)
             }
         }
         if entry.openCodePlan == .go {
@@ -546,13 +534,50 @@ public struct ProviderConnectionTester: Sendable {
         }
         if isNamedLocal(entry) {
             return .unavailable(report(providerID: entry.id, failure: .invalidConfiguration,
-                message: appText("O catálogo não anunciou modelos locais adequados à conversa. Confirma os modelos instalados no Ollama ou no LM Studio.",
-                                 "The catalog did not list suitable local conversation models. Check the models installed in Ollama or LM Studio.")))
+                message: models.isEmpty ? localEmptyCatalogMessage : appText(
+                    "O servidor respondeu e listou modelos, mas o catálogo não anunciou nenhum modelo adequado à conversa local. Confirma os modelos disponíveis no Ollama ou no LM Studio.",
+                    "The server responded and listed models, but the catalog did not advertise any suitable local chat model. Check the models available in Ollama or LM Studio.")))
         }
         return .unavailable(report(
             providerID: entry.id, failure: .decoding,
             message: appText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name.")
         ))
+    }
+
+    /// A model list is evidence only of what the selected server advertises;
+    /// for LM Studio, visibility depends in part on JIT loading. It is not
+    /// proof that a model is absent from disk or can actually run inference.
+    private static var localEmptyCatalogMessage: String {
+        appText("O servidor local respondeu, mas não anunciou nenhum modelo disponível. Confirma se tem modelos disponíveis no Ollama ou no LM Studio. Não foi enviado nenhum pedido de geração.",
+                "The local server responded but advertised no available models. Check the models available in Ollama or LM Studio. No inference request was sent.")
+    }
+
+    private static func localModelReport(for entry: ConfiguredProvider, models: [ProviderModelInfo],
+                                         endpoint: String, status: Int?) -> ProviderConnectionReport {
+        guard !models.isEmpty else {
+            return report(providerID: entry.id, failure: .invalidConfiguration,
+                          message: localEmptyCatalogMessage, httpStatus: status, checkedEndpoint: endpoint)
+        }
+        let requested = entry.model
+        let usesDefaultTag = entry.options["localServer"] == "ollama"
+            && requested.split(separator: "/").last.map { !$0.contains(":") } == true
+        guard let selected = models.first(where: { $0.id == requested
+            || (usesDefaultTag && $0.id == requested + ":latest") }) else {
+            return report(providerID: entry.id, failure: .invalidConfiguration, message: appText(
+                "O servidor local respondeu, mas não anunciou o modelo escolhido. Confirma o nome, a versão e se está disponível no servidor. Não foi enviado nenhum pedido de geração.",
+                "The local server responded but did not advertise the selected model. Check its name, tag and server availability. No inference request was sent."),
+                httpStatus: status, checkedEndpoint: endpoint)
+        }
+        guard selected.serves(entry) else {
+            return report(providerID: entry.id, failure: .invalidConfiguration, message: appText(
+                "O servidor anunciou o modelo escolhido, mas o catálogo não o confirma como utilizável para conversa local. Escolhe um modelo de texto local. Não foi enviado nenhum pedido de geração.",
+                "The server advertised the selected model, but the catalog does not establish that it is suitable for local chat. Choose a local text model. No inference request was sent."),
+                httpStatus: status, checkedEndpoint: endpoint)
+        }
+        return report(providerID: entry.id, isSuccess: true, message: appText(
+            "O servidor local anunciou o modelo escolhido. Foi consultada apenas a lista: esta verificação não confirma geração de texto, visão ou funcionamento offline.",
+            "The local server advertised the selected model. Only the list was checked: this does not verify text generation, vision or offline operation."),
+            httpStatus: status, checkedEndpoint: endpoint)
     }
 
     /// Everything the provider lists, whatever each model does.
@@ -635,23 +660,40 @@ public struct ProviderConnectionTester: Sendable {
     private func collectModels(
         for entry: ConfiguredProvider, endpoint: URL, secret: Secret?
     ) async -> ModelListResult {
+        (await readModelCatalog(for: entry, endpoint: endpoint, secret: secret)).result
+    }
+
+    private struct ModelCatalogRead {
+        let result: ModelListResult
+        let checkedEndpoint: String
+        let httpStatus: Int?
+    }
+
+    /// Keep the actual catalogue path, including an Ollama /api/tags fallback.
+    private func readModelCatalog(
+        for entry: ConfiguredProvider, endpoint: URL, secret: Secret?
+    ) async -> ModelCatalogRead {
         var collected: [ProviderModelInfo] = []
         var cursor: String?
         var seenCursors = Set<String>()
         var currentEndpoint = endpoint
         var lastStatus: Int?
         var triedOllamaFallback = false
+        let localCatalog = Self.isNamedLocal(entry)
+        func read(_ result: ModelListResult) -> ModelCatalogRead {
+            ModelCatalogRead(result: result, checkedEndpoint: currentEndpoint.path, httpStatus: lastStatus)
+        }
 
         for _ in 0..<Self.maxModelPages {
             guard let pageURL = Self.pageURL(for: entry, base: currentEndpoint, cursor: cursor) else {
                 break
             }
             let request = makeModelsRequest(endpoint: pageURL, entry: entry, secret: secret)
-            switch await perform(request, providerID: entry.id, secret: secret) {
+            switch await perform(request, providerID: entry.id, secret: secret, localCatalog: localCatalog) {
             case let .failure(report):
                 if cursor != nil, !collected.isEmpty {
                     // A later page failed: keep what was already loaded rather than lose it.
-                    return .loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription))
+                    return read(.loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription)))
                 }
                 if report.httpStatus == 404, !triedOllamaFallback, collected.isEmpty,
                    let native = Self.ollamaNativeEndpoint(for: entry) {
@@ -659,26 +701,29 @@ public struct ProviderConnectionTester: Sendable {
                     currentEndpoint = native
                     continue
                 }
-                return .unavailable(await explainingChatGPT(report, for: entry, token: secret))
+                return read(.unavailable(await explainingChatGPT(report, for: entry, token: secret)))
             case .success(response: let response):
                 lastStatus = response.statusCode
                 guard let page = Self.parseModelPage(from: response.body, type: entry.type) else {
-                    if !collected.isEmpty { return .loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription)) }
-                    return .unavailable(Self.report(
+                    if !collected.isEmpty { return read(.loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription))) }
+                    return read(.unavailable(Self.report(
                         providerID: entry.id, failure: .decoding,
-                        message: Self.unexpectedBodyMessage(for: response.body),
+                        message: localCatalog ? appText(
+                            "O endereço local respondeu, mas não devolveu uma lista de modelos reconhecível. Confirma o endereço da API. Não foi possível verificar o modelo.",
+                            "The local address responded but did not return a recognisable model list. Check the API address. The model could not be verified.")
+                            : Self.unexpectedBodyMessage(for: response.body),
                         httpStatus: response.statusCode,
-                        checkedEndpoint: endpoint.path
-                    ))
+                        checkedEndpoint: currentEndpoint.path
+                    )))
                 }
                 collected.append(contentsOf: page.models)
                 guard let next = page.nextCursor, !next.isEmpty, seenCursors.insert(next).inserted else {
-                    return finish(collected, entry: entry, endpoint: endpoint, status: lastStatus)
+                    return read(finish(collected, entry: entry, endpoint: currentEndpoint, status: lastStatus))
                 }
                 cursor = next
             }
         }
-        return finish(collected, entry: entry, endpoint: endpoint, status: lastStatus)
+        return read(finish(collected, entry: entry, endpoint: currentEndpoint, status: lastStatus))
     }
 
     private func finish(
@@ -940,7 +985,8 @@ public struct ProviderConnectionTester: Sendable {
         case failure(ProviderConnectionReport)
     }
 
-    private func perform(_ request: HTTPRequest, providerID: ProviderID, secret: Secret? = nil) async -> PerformOutcome {
+    private func perform(_ request: HTTPRequest, providerID: ProviderID, secret: Secret? = nil,
+                         localCatalog: Bool = false) async -> PerformOutcome {
         let transport = self.transport
         let deadline = self.timeout
         do {
@@ -963,29 +1009,35 @@ public struct ProviderConnectionTester: Sendable {
             ) {
                 return .failure(Self.report(refusal, providerID: providerID, status: response.statusCode, endpoint: request.url.path))
             }
-            return mapStatus(response, checkedEndpoint: request.url.path, providerID: providerID, secret: secret)
+            return mapStatus(response, checkedEndpoint: request.url.path, providerID: providerID,
+                             secret: secret, localCatalog: localCatalog)
         } catch {
-            return .failure(mapError(error, providerID: providerID, checkedEndpoint: request.url.path))
+            return .failure(mapError(error, providerID: providerID, checkedEndpoint: request.url.path, localCatalog: localCatalog))
         }
     }
 
     private func mapStatus(
-        _ response: HTTPResponse, checkedEndpoint: String, providerID: ProviderID, secret: Secret? = nil
+        _ response: HTTPResponse, checkedEndpoint: String, providerID: ProviderID, secret: Secret? = nil,
+        localCatalog: Bool = false
     ) -> PerformOutcome {
         var status = response.statusCode
         if (200..<300).contains(status) {
             return .success(response: response)
         }
-        if ["ollama", "lmstudio"].contains(providerID.rawValue.lowercased()) {
+        if localCatalog {
             // Local models have no API balance or key. Never suggest buying credit or
             // echo the server's potentially sensitive error body for a local test.
             let failure: ProviderConnectionFailure
             let message: String
             switch status {
-            case 401, 403:
+            case 401:
                 failure = .invalidConfiguration
-                message = appText("O servidor local exige autenticação (\(status)). O modo local não envia chaves.",
-                                  "The local server requires authentication (\(status)). Local mode does not send keys.")
+                message = appText("O servidor local devolveu 401 (autenticação exigida ou recusada). O modo local não envia chaves.",
+                                  "The local server returned 401 (authentication required or refused). Local mode does not send keys.")
+            case 403:
+                failure = .invalidConfiguration
+                message = appText("O servidor local não autorizou o pedido (403). Confirma a configuração de acesso local. O modo local não envia chaves.",
+                                  "The local server did not authorise the request (403). Check its local access settings. Local mode does not send keys.")
             case 402:
                 failure = .requestRejected
                 message = appText("O servidor local recusou o pedido (402). Confirma que está a servir modelos instalados localmente.",
@@ -994,18 +1046,26 @@ public struct ProviderConnectionTester: Sendable {
                 failure = .endpointNotFound
                 message = appText("O servidor local não encontrou este endereço (\(status)). Confirma o endereço da API no Ollama ou no LM Studio.",
                                   "The local server did not find this endpoint (\(status)). Check the API address in Ollama or LM Studio.")
+            case 408:
+                failure = .timeout
+                message = appText("O servidor local devolveu um erro de tempo limite (408). Não foi possível verificar o modelo.",
+                                  "The local server returned a request timeout (408). The model could not be verified.")
             case 429:
                 failure = .rateLimited
                 message = appText("O servidor local pediu para esperar (429). Tenta novamente mais tarde.",
                                   "The local server asked to wait (429). Try again later.")
+            case 503:
+                failure = .serverError
+                message = appText("O servidor local respondeu, mas está temporariamente indisponível (503). Tenta novamente mais tarde.",
+                                  "The local server responded but is temporarily unavailable (503). Try again later.")
             case 400...499:
                 failure = .requestRejected
                 message = appText("O servidor local recusou o pedido (\(status)). Confirma a configuração do modelo.",
                                   "The local server refused the request (\(status)). Check the model settings.")
             default:
                 failure = .serverError
-                message = appText("O servidor local não respondeu como esperado (\(status)). Confirma se está a correr.",
-                                  "The local server did not respond as expected (\(status)). Check that it is running.")
+                message = appText("O servidor local devolveu um erro (\(status)). Não foi possível verificar o modelo.",
+                                  "The local server returned an error (\(status)). The model could not be verified.")
             }
             return .failure(Self.report(providerID: providerID, failure: failure, message: message,
                 httpStatus: status, checkedEndpoint: checkedEndpoint))
@@ -1046,7 +1106,8 @@ public struct ProviderConnectionTester: Sendable {
         ))
     }
 
-    private func mapError(_ error: any Error, providerID: ProviderID, checkedEndpoint: String) -> ProviderConnectionReport {
+    private func mapError(_ error: any Error, providerID: ProviderID, checkedEndpoint: String,
+                          localCatalog: Bool = false) -> ProviderConnectionReport {
         if LocalModelProxyPolicy.rejected(error) {
             return Self.report(providerID: providerID, failure: .invalidConfiguration,
                 message: appText("O pedido local foi bloqueado antes de sair: existe um proxy no ambiente do Lumière.",
@@ -1062,11 +1123,12 @@ public struct ProviderConnectionTester: Sendable {
         if let lumiereError = error as? LumiereError {
             switch lumiereError {
             case .timeout:
-                return timeoutReport(providerID: providerID, checkedEndpoint: checkedEndpoint)
+                return timeoutReport(providerID: providerID, checkedEndpoint: checkedEndpoint, localCatalog: localCatalog)
             case let .http(status, _):
                 // Reuse the status mapping without leaking the body preview.
                 let mapped = mapStatus(
-                    HTTPResponse(statusCode: status), checkedEndpoint: checkedEndpoint, providerID: providerID
+                    HTTPResponse(statusCode: status), checkedEndpoint: checkedEndpoint, providerID: providerID,
+                    localCatalog: localCatalog
                 )
                 if case let .failure(report) = mapped { return report }
                 return Self.report(
@@ -1082,7 +1144,10 @@ public struct ProviderConnectionTester: Sendable {
             case .decoding:
                 return Self.report(
                     providerID: providerID, failure: .decoding,
-                    message: appText("O provedor respondeu, mas num formato que o Lumiere não entende. Confira o modelo e o endereço.", "The provider responded, but in a format Lumiere doesn't understand. Check the model and the address."),
+                    message: localCatalog ? appText(
+                        "O endereço local não devolveu uma lista de modelos reconhecível. Não foi possível verificar o modelo.",
+                        "The local address did not return a recognisable model list. The model could not be verified.")
+                        : appText("O provedor respondeu, mas num formato que o Lumiere não entende. Confira o modelo e o endereço.", "The provider responded, but in a format Lumiere doesn't understand. Check the model and the address."),
                     checkedEndpoint: checkedEndpoint
                 )
             default:
@@ -1092,7 +1157,7 @@ public struct ProviderConnectionTester: Sendable {
         if let urlError = error as? URLError {
             switch urlError.code {
             case .timedOut:
-                return timeoutReport(providerID: providerID, checkedEndpoint: checkedEndpoint)
+                return timeoutReport(providerID: providerID, checkedEndpoint: checkedEndpoint, localCatalog: localCatalog)
             case .cancelled:
                 return Self.report(
                     providerID: providerID, failure: .cancelled,
@@ -1103,7 +1168,7 @@ public struct ProviderConnectionTester: Sendable {
             }
         }
         // Fixed text only: transport error details can embed URLs, so never echo them.
-        if ["ollama", "lmstudio"].contains(providerID.rawValue.lowercased()) {
+        if localCatalog {
             return Self.report(providerID: providerID, failure: .unreachable,
                 message: appText("Não foi possível contactar o servidor local. Confirma que o Ollama ou o LM Studio está a correr e que o endereço está correto. Este teste dirige-se ao endereço local configurado.",
                                  "Could not reach the local server. Check that Ollama or LM Studio is running and the address is correct. This check targets the configured local address."),
@@ -1116,8 +1181,9 @@ public struct ProviderConnectionTester: Sendable {
         )
     }
 
-    private func timeoutReport(providerID: ProviderID, checkedEndpoint: String) -> ProviderConnectionReport {
-        if ["ollama", "lmstudio"].contains(providerID.rawValue.lowercased()) {
+    private func timeoutReport(providerID: ProviderID, checkedEndpoint: String,
+                               localCatalog: Bool) -> ProviderConnectionReport {
+        if localCatalog {
             return Self.report(providerID: providerID, failure: .timeout,
                 message: appText("O servidor local demorou demasiado a responder. Confirma se está a correr e tenta novamente.",
                                  "The local server took too long to respond. Check that it is running and try again."),
