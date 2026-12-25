@@ -22,7 +22,7 @@ Lumière supports user-configured remote model and voice providers. When a remot
 
 Examples documented in this repository include OpenAI-compatible providers, OpenCode, Azure AI Speech, and OpenAI-compatible transcription endpoints. Each provider has its own terms, retention, region, billing, and privacy practices. Configuring a provider does not by itself prove where that provider processes or retains data.
 
-Remote voice services are intended to be explicit opt-ins. Azure AI Speech, when enabled, receives text for speech synthesis or audio for transcription. Local-only mode is intended to disable remote providers and remote voice rather than silently falling back to them.
+Remote voice services are intended to be explicit opt-ins. Azure AI Speech, when enabled, receives text for speech synthesis or audio for transcription. Local-only mode is intended to disable remote providers and remote voice rather than silently falling back to them. Local-only mode does not by itself provide local dictation: the normal build includes no approved local speech-to-text engine or weights, so transcription is unavailable in that mode rather than falling back to a remote service. Local Windows text-to-speech is a separate capability and does not imply local speech recognition. Outside local-only mode, explicitly enabling Azure speech synthesis or dictation takes precedence over the local Windows voice or the configured provider's dictation respectively.
 
 ## Local models and local-only mode
 

@@ -1060,6 +1060,10 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (!consent && it->second.variant == kBtnSwitch) {
                 it->second.on = !it->second.on;
                 invalidateControl(e, hwnd);
+                // Voice precedence hints are painted on the settings window.
+                if ((hwnd == e->settingsAzureEnabled || hwnd == e->settingsAzureSttEnabled ||
+                     hwnd == e->settingsSttEnabled) && e->settingsHwnd)
+                    InvalidateRect(e->settingsHwnd, nullptr, FALSE);
             }
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -1067,6 +1071,9 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (!consent && known && it->second.variant == kBtnSwitch && wParam == VK_SPACE) {
             it->second.on = !it->second.on;
             invalidateControl(e, hwnd);
+            if ((hwnd == e->settingsAzureEnabled || hwnd == e->settingsAzureSttEnabled ||
+                 hwnd == e->settingsSttEnabled) && e->settingsHwnd)
+                InvalidateRect(e->settingsHwnd, nullptr, FALSE);
             return 0;
         }
         break;
@@ -1658,9 +1665,16 @@ LRESULT selectedLocalEngine(const UiEngine* e) {
 }
 
 void refreshWhisperControls(UiEngine* e) {
-    const bool usable=e->localOnly && selectedLocalEngine(e)==0;
-    if (e->settingsWhisperModel) EnableWindow(e->settingsWhisperModel,usable);
-    if (e->settingsWhisperDir) EnableWindow(e->settingsWhisperDir,usable);
+    // The profile/folder preferences are never consumed by this build: an
+    // approved Whisper distribution uses only its bundled, verified model.
+    // Keep the controls hidden and disabled so they do not advertise local
+    // dictation that does not exist; stored preferences stay untouched
+    // because settingsFormJSON no longer sends these fields.
+    for (HWND control : {e->settingsWhisperModel, e->settingsWhisperDir}) {
+        if (!control) continue;
+        EnableWindow(control, FALSE);
+        ShowWindow(control, SW_HIDE);
+    }
 }
 
 void updateProviderFields(UiEngine* e) {
@@ -3352,7 +3366,7 @@ void populateLocalEngine(UiEngine* e,const std::string& json) {
         return static_cast<int>(ix);
     };
     int selected=-1;
-    const wchar_t* const labels[]={L"Whisper",L"Parakeet V3",L"Fluid Speech Pro"};
+    const wchar_t* const labels[]={e->offlinePortugalDictationAvailable ? L"Whisper" : L"Whisper (indispon\u00edvel)",L"Parakeet V3",L"Fluid Speech Pro"};
     for (int i=0;i<(e->localTransducerRuntime ? 3 : 1);++i) {
         int ix=add(labels[i],i);
         if (ix<0) return;
@@ -3406,10 +3420,8 @@ std::string settingsFormJSON(UiEngine* e) {
     if (azureIdx < 0 || azureIdx >= kAzureVoiceOptionCount) azureIdx = 0;
     json += "\"azureSpeechVoice\":\"" + std::string(kAzureVoiceOptions[azureIdx].id) + "\",";
     json += "\"azureSpeechSttEnabled\":" + std::string(!e->localOnly && checkedOf(e->settingsAzureSttEnabled) ? "true" : "false") + ",";
-    LRESULT whisperIdx = e->settingsWhisperModel ? SendMessageW(e->settingsWhisperModel, CB_GETCURSEL, 0, 0) : 0;
-    if (whisperIdx < 0 || whisperIdx >= kWhisperModelOptionCount) whisperIdx = 0;
-    json += "\"whisperModelProfile\":\"" + std::string(kWhisperModelOptions[whisperIdx].id) + "\",";
-    json += "\"whisperModelDirectory\":\"" + jsonEscape(editTextUtf8(e->settingsWhisperDir)) + "\",";
+    // Whisper profile/folder are unsupported preferences in this build and
+    // are deliberately omitted so saving preserves any stored values.
     json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
     json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
     json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
@@ -3434,6 +3446,7 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int vIdx = azureVoiceIndexForId(jsonGetString(json, "azureSpeechVoice", "pt-PT-RaquelNeural"));
         SendMessageW(e->settingsAzureVoice, CB_SETCURSEL, vIdx, 0);
     }
+    e->offlinePortugalDictationAvailable = jsonGetBool(json,"offlinePortugalDictationAvailable",false);
     populateLocalEngine(e,json);
     setEditTextUtf8(e->settingsWhisperDir, jsonGetString(json, "whisperModelDirectory", ""));
     if (e->settingsWhisperModel) {
@@ -3448,7 +3461,6 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setEditTextUtf8(e->settingsApiKey, "");
     e->savedKeyProvider = -1;
     e->savedKeyURL.clear();
-    e->offlinePortugalDictationAvailable = jsonGetBool(json,"offlinePortugalDictationAvailable",false);
     e->localOnly = jsonGetString(json, "sessionProviderPolicy", "localOnly") != "configured";
     if (e->settingsPolicyCombo) SendMessageW(e->settingsPolicyCombo, CB_SETCURSEL, e->localOnly ? 0 : 1, 0);
     int idx = providerIndexForLabel(jsonGetString(json, "providerType", "none"));
@@ -3973,23 +3985,39 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(19))), &leftFmt,
                      &mutedBrush);
     };
+    auto switchOn = [&](HWND control) {
+        auto it = e->controls.find(control);
+        return control && it != e->controls.end() && it->second.on;
+    };
+    const bool azureTtsOn = !e->localOnly && switchOn(e->settingsAzureEnabled);
+    const bool azureSttOn = !e->localOnly && switchOn(e->settingsAzureSttEnabled);
     const wchar_t* dictationHint = e->localOnly
-        ? (e->offlinePortugalDictationAvailable ? L"Ditado PT-PT: verifica o modelo ao iniciar." : L"Sem ditado local. Podes escrever.")
+        ? (e->offlinePortugalDictationAvailable && selectedLocalEngine(e) != 0
+               ? L"Ditado PT-PT: verifica o modelo ao iniciar."
+               : e->offlinePortugalDictationAvailable
+                     ? L"Modelo inclu\u00eddo; verificado ao ditar."
+                     : L"Sem ditado local. Podes escrever.")
+        : azureSttOn ? L"Ditado pelo Azure (prioridade)."
         : isLocalPreset(e->selectedProvider) ? L"Para ditado local, escolhe o modo local."
         : e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled) ? L"Ditado pelo fornecedor configurado."
         : L"Escolhe um fornecedor para o ditado.";
     if (!e->localOnly) drawRowLabel(L.rowStt,L"Reconhecimento de voz",dictationHint);
     drawRowLabel(L.rowPersonalWords, L"Vocabul\u00e1rio pessoal", L"Separa os nomes com v\u00edrgulas");
-    drawRowLabel(L.rowAzure, L"Voz Azure Neural", e->localOnly ? L"Dispon\u00edvel no modo configurado" : L"Regi\u00e3o, chave F0 e voz");
+    drawRowLabel(L.rowAzure, L"Voz Azure Neural",
+                 e->localOnly ? L"Dispon\u00edvel no modo configurado"
+                 : azureTtsOn ? L"Prioridade sobre a voz local PT-PT."
+                              : L"Regi\u00e3o, chave F0 e voz");
     drawRowLabel(L.rowAzureStt, L"Ouvir com Azure (STT)",
                  e->localOnly ? L"Dispon\u00edvel no modo configurado"
+                 : azureSttOn ? L"Prioridade sobre o ditado do fornecedor."
                               : L"Usa a mesma regi\u00e3o e chave F0 (5 h/m\u00eas gr\u00e1tis)");
     const auto localEngine=selectedLocalEngine(e);
-    drawRowLabel(L.rowWhisperLocal,L"Ficheiros do Whisper",
-        !e->localOnly ? L"Dispon\u00edveis em modo local." :
-        localEngine>0 ? L"Outro motor: usa ficheiros pr\u00f3prios." :
+    drawRowLabel(L.rowWhisperLocal,L"Whisper local (offline)",
+        !e->localOnly ? L"Sem ditado local nesta vers\u00e3o." :
+        localEngine>0 ? L"Outro motor selecionado." :
         localEngine==CB_ERR ? L"Motor guardado indispon\u00edvel." :
-        e->offlinePortugalDictationAvailable ? L"Verifica os ficheiros ao ditar." : L"Motor ainda indispon\u00edvel.");
+        e->offlinePortugalDictationAvailable ? L"Modelo inclu\u00eddo; verificado ao ditar."
+                                             : L"Indispon\u00edvel nesta vers\u00e3o. Prefer\u00eancias guardadas; podes escrever.");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico do navegador",

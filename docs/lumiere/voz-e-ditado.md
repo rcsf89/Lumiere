@@ -10,8 +10,8 @@ Speech consists of two independent capabilities:
 
 | Capability | What it does | Examples in Lumière |
 | --- | --- | --- |
-| **Speaking (TTS — *text-to-speech*)** | Lumière reads responses aloud. | Local Windows voices (WinRT/SAPI `pt-PT`) or optional **Azure AI Speech Neural**. |
-| **Listening (STT — *speech-to-text* / dictation)** | You speak into the microphone and Lumière transcribes your request. | **Azure AI Speech (STT)**, **offline local Whisper (`whisper.cpp`)**, or an **OpenAI-compatible provider (`/audio/transcriptions`)**. |
+| **Speaking (TTS — *text-to-speech*)** | Lumière reads responses aloud. | Local Windows `pt-PT` voices (WinRT first in Automatic mode, classic SAPI as the local fallback), or optional **Azure AI Speech Neural** when explicitly enabled outside local-only mode. |
+| **Listening (STT — *speech-to-text* / dictation)** | You speak into the microphone and Lumière transcribes your request. | **Azure AI Speech (STT)** or an **OpenAI-compatible provider (`/audio/transcriptions`)**, each only after explicit opt-in and never in `.localOnly` mode. **Local Whisper dictation is not available in the normal build** (see §3). |
 
 ### Strict European Portuguese rule (`pt-PT`)
 
@@ -19,6 +19,7 @@ Speech consists of two independent capabilities:
 - There is **never a silent fallback to `pt-BR`** or an automatic switch to another language or provider without an explicit user choice.
 - Configuring a text provider (for example OpenCode Go or Ollama) does **not** automatically enable speech or send audio without explicit authorization under **“Definições → Voz”** (Settings → Speech).
 - If speech synthesis fails or reaches a quota limit, **the written response remains visible** in the Lumière capsule.
+- **Precedence:** `.localOnly` overrides every remote voice setting. Outside local-only mode, enabling **“Voz Azure Neural”** makes Azure the speech output instead of the local Windows WinRT/SAPI voice, even if a local voice was previously selected, and enabling **“Ouvir com Azure (STT)”** makes Azure the dictation provider instead of the configured provider's. Azure failure does not silently fall back to the local voice or another provider.
 
 ---
 
@@ -73,21 +74,21 @@ Lumière refuses `pt-BR` requests and mismatched voice/language combinations wit
 
 ### Privacy and security (Azure AI Speech)
 
-- **Local mode (`.localOnly`):** when local mode is active, both Azure TTS and STT are **automatically disabled**; no audio or text is sent to the cloud.
+- **Local mode (`.localOnly`):** Azure TTS/STT and OpenAI-compatible transcription are not selected and are never used as a fallback; no audio or text is sent to a remote voice provider. Local WinRT/SAPI text-to-speech may still read responses aloud, but the normal build includes no approved local speech recognizer, so microphone dictation is unavailable in local-only mode and typing remains the input method.
 - **Protected secrets:** the key is never written to plaintext configuration files or exposed in logs or error messages, and **must never be stored in Git**.
-- **Destination and SSML validation:** the region is checked against official Azure regions (SSRF protection) and all TTS text is XML/SSML-escaped before transmission.
+- **Destination and SSML validation:** the region identifier is syntactically validated (SSRF protection; this is not an official-region allowlist) and all TTS text is XML/SSML-escaped before transmission.
 
 ---
 
 ## 3. Local Whisper dictation: what works in this version
 
-Selecting a folder or profile in Settings stores only a preference. Lumière does not scan that folder, load external DLLs or download models. Installing whisper.cpp separately is unnecessary and does not enable dictation.
+Local/offline speech-to-text is **not available** in the normal build, including in `.localOnly` mode. The Whisper folder and model-profile controls are hidden or disabled because this build does not consume them; any previously stored folder/profile preference is preserved but has no effect. Lumière does not scan a user-selected folder, load external DLLs or download models. Installing whisper.cpp or GGML weights separately is unnecessary and does not enable dictation.
 
 Local dictation requires an x64 distribution containing the engine, approval manifest and a compatible bundled model. The application checks the model before opening the microphone; if unavailable, typing remains possible. It never switches to a remote service. Selecting a model does not guarantee European Portuguese quality. See the [approval criteria](voz-whisper-aprovacao.md).
 
 ---
 
-## 4. Option 3 — OpenAI-compatible provider (`/audio/transcriptions`)
+## 4. Option 2 — OpenAI-compatible provider (`/audio/transcriptions`)
 
 If you already use an API key from a provider supporting the standard `/audio/transcriptions` endpoint, you can use it for dictation:
 
@@ -100,7 +101,7 @@ If you already use an API key from a provider supporting the standard `/audio/tr
 2. Under **“Definições → Voz”**, explicitly enable **“Reconhecimento de voz”** (speech recognition) and specify a transcription model supported by your provider.
 3. Save the settings.
 
-Like Azure AI Speech, this option requires explicit opt-in and is **automatically disabled in local mode (`.localOnly`)**.
+Like Azure AI Speech, this option requires explicit opt-in, is **automatically disabled in local mode (`.localOnly`)**, and is not used when Azure STT is enabled (Azure takes precedence).
 
 ---
 

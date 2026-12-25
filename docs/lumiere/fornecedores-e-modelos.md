@@ -34,18 +34,16 @@ For a neural voice that sounds less generic than classic local SAPI/WinRT synthe
   - In **“Definições → Voz”**, enable **“Voz Azure Neural”** (TTS) and/or **“Ouvir com Azure (STT)”**, using the same F0 region and key (stored only in the **Windows Credential Manager**).
   - If `westeurope` returns `locationineligible` when you create the resource in the Azure portal, choose **`francecentral`** (or another eligible European region).
 - **Security and fidelity:**
-  - Requires explicit opt-in, a validated official Azure region (SSRF protection) and the user's own subscription key (`Ocp-Apim-Subscription-Key`, never exposed in logs or errors or stored in Git).
-  - Automatically disabled in **local mode (`.localOnly`)**.
+  - Requires explicit opt-in, a syntactically validated Azure region identifier (SSRF protection; this is not an official-region allowlist) and the user's own subscription key (`Ocp-Apim-Subscription-Key`, never exposed in logs or errors or stored in Git).
+  - Automatically disabled in **local mode (`.localOnly`)**, which overrides every remote voice setting.
+- **Precedence:** outside local-only mode, enabling **“Voz Azure Neural”** selects Azure for speech synthesis instead of the local Windows WinRT/SAPI voice, even if a local voice was previously selected; enabling **“Ouvir com Azure (STT)”** likewise takes precedence over the configured provider's dictation. If Azure fails, Lumière does not silently switch to the local voice or another provider; the written response remains available. When Azure TTS is not enabled, Automatic mode uses an eligible local WinRT `pt-PT` voice first, with classic SAPI `pt-PT` as the local fallback.
   - For Portuguese, only `pt-PT` is accepted; `pt-BR` requests or mismatched voice/language pairs are refused without silent fallback.
   - All text is XML/SSML-escaped before transmission. Audio streams directly as mono 24 kHz PCM and the written answer remains available on failure or if the quota is reached (HTTP 429).
 
-### Offline local Whisper (`whisper.cpp`)
+### Local Whisper dictation: not available in the normal build
 
-For **100% offline** dictation without monthly limits (compatible with `.localOnly`), Lumière can store settings for a local GGML Whisper model under **“Definições → Voz → Whisper Local (Offline)”**:
+Local/offline speech-to-text is **not available** in the normal build, including in `.localOnly` mode. The Whisper folder and model-profile controls are hidden or disabled because they are not consumed by this build: any previously stored folder/profile preference is preserved but has no effect. Lumière does not scan a user-selected folder, load an external engine or DLL, or download model weights. Downloading `whisper.cpp` or GGML weights such as `ggml-base.bin`, `ggml-small-q5_1.bin`, or `ggml-large-v3-turbo-q5_0.bin` does not enable dictation, and no profile, folder, or CPU/GPU choice changes that.
 
-- **No binaries or weights in Git:** the user downloads just the `whisper.cpp` engine and the desired model profile to a local folder (e.g. `C:\LumiereWhisper`).
-- **Three profiles supported in Settings:** `ggml-base.bin` (~155 MB), `ggml-small-q5_1.bin` (~195 MB) and `ggml-large-v3-turbo-q5_0.bin` (~560 MB; described as providing excellent quality in `pt-PT`, `en-GB`, `en-US`, `es-ES` and `fr-FR`, with 0% CPU at idle).
-
-For step-by-step instructions (Azure portal, Whisper model comparison, CPU vs. GPU and OpenAI/Groq `/audio/transcriptions`), see the **[complete speech and dictation guide](voz-e-ditado.md)**.
+Local dictation requires a future, explicitly approved x64 distribution containing the reviewed engine, approval manifest, and a compatible bundled model, verified before the microphone opens. Until then, typing remains available in local-only mode and Lumière must not fall back to a remote transcription service. See the [speech and dictation guide](voz-e-ditado.md) and the [Whisper approval criteria](voz-whisper-aprovacao.md).
 
 This is a code revision, not a practical test of the interface, speech, vision or a fresh installation.
