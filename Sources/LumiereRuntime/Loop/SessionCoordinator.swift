@@ -5954,13 +5954,13 @@ public actor SessionCoordinator {
             menuTitle = probed
         }
         guard let menuTitle else {
-            diagnose("newItem menu probe unavailable app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
+            diagnose("newItem menu probe unavailable app=\(LoopDiagnostics.applicationLabel(targetApp)) kind=\(requestedKind.rawValue)")
             return false
         }
         guard !NewItemKind.menuItemTitleMatches(menuTitle, requested: requestedKind) else {
             return false
         }
-        diagnose("newItem menu mismatch app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
+        diagnose("newItem menu mismatch app=\(LoopDiagnostics.applicationLabel(targetApp)) kind=\(requestedKind.rawValue)")
         turnMissingItemNotice = Self.missingItemNote(application: targetApp.name, kind: requestedKind)
         return true
     }
@@ -6134,7 +6134,7 @@ public actor SessionCoordinator {
     ) async -> DirectWriteOutcome? {
         guard let created = turnCreatedItemApplication else { return nil }
         // Writing into the item this request created never needs the screen; when it does not apply, say why.
-        let skipped = { (reason: String) in self.diagnose("direct write skipped reason=\(reason) app=\(created.bundleID ?? "?")") }
+        let skipped = { (reason: String) in self.diagnose("direct write skipped reason=\(reason) app=\(LoopDiagnostics.applicationLabel(created))") }
         guard let writer = dependencies.router as? any DirectTextWriting else {
             skipped("noWriter")
             return nil
@@ -6171,7 +6171,7 @@ public actor SessionCoordinator {
             skipped("noTextModel")
             return nil
         }
-        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
+        diagnose("direct write start app=\(LoopDiagnostics.applicationLabel(created))\(afterLiveSpeech ? " source=liveSpeech" : "")"
             + (title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
         // From here the pill says the text is being written. The turn is often acting already, for the step that
         // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.

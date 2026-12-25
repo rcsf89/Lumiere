@@ -231,6 +231,18 @@ enum DirectWriteText {
 
 /// Short codes for the log: why a step was blocked or a turn interrupted, never the person's words.
 enum LoopDiagnostics {
+    /// Windows application identities are executable paths, including private
+    /// directory names even when the profile prefix was replaced. Log only the
+    /// transient process ID (or unknown), never the executable name or path.
+    /// Keep the native macOS bundle identifier diagnostics unchanged.
+    static func applicationLabel(_ app: AppRef) -> String {
+        #if os(Windows)
+        return app.pid > 0 ? "pid-\(app.pid)" : "?"
+        #else
+        return app.bundleID ?? "?"
+        #endif
+    }
+
     /// Maps the gate's user-facing block message (`SafetyBlockMessage`) to a stable code.
     static func blockCode(forMessage message: String) -> String {
         func says(_ portuguese: String, _ english: String) -> Bool { message.contains(portuguese) || message.contains(english) }

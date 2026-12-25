@@ -17,6 +17,11 @@ private let other = AppRef(bundleID: "com.example.other", name: "Other", pid: 61
 private let lumiere = AppRef(bundleID: "dev.lumiere.app", name: "Lumiere", pid: 9_001)
 /// What the panel passes: name and bundle ID only.
 private let createdInEditor = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 0)
+#if os(Windows)
+private let createdEditorDiagnosticLabel = "?"
+#else
+private let createdEditorDiagnosticLabel = "com.example.editor"
+#endif
 
 private func document(app: AppRef = editor, label: String? = nil, value: String? = nil, focused: Bool = true,
                       secure: Bool = false) -> ObservationUpdate {
@@ -153,25 +158,39 @@ struct DirectWriteAnyAppTests {
         // An unlabeled body whose value the observer hides, in an app the code knows nothing about.
         let result = await run("e escreve um parágrafo sobre o projeto", screen: document(value: "<hidden len=0>"))
         #expect(result.typed == "Primeira linha\nSegunda linha")
-        #expect(result.lines.contains("direct write start app=com.example.editor source=liveSpeech"), "\(result.lines)")
+        #expect(result.lines.contains("direct write start app=\(createdEditorDiagnosticLabel) source=liveSpeech"), "\(result.lines)")
     }
+
+    #if os(Windows)
+    @Test func aWindowsExecutablePathDoesNotEscapeThroughDirectWritingDiagnostics() async {
+        let identity = #"D:\QA Fixtures\Private Project\editor.exe"#
+        let privateApp = AppRef(bundleID: identity, name: "Fixture Editor", pid: 710)
+        let result = await run("e escreve um parágrafo", screen: document(app: privateApp), created: privateApp)
+        #expect(result.typed == "Primeira linha\nSegunda linha")
+        #expect(result.lines.contains("direct write start app=pid-710 source=liveSpeech"))
+        #expect(!result.lines.contains { $0.contains(identity) || $0.contains("Private Project") })
+        let skipped = await run("e escreve um parágrafo", screen: document(app: other), created: privateApp)
+        #expect(skipped.lines.contains("direct write skipped reason=appNotInFront app=pid-710"))
+        #expect(!skipped.lines.contains { $0.contains(identity) || $0.contains("Private Project") })
+    }
+    #endif
 
     @Test func anotherAppInFrontIsLoggedAsTheReason() async {
         let result = await run("e escreve um parágrafo", screen: document(app: other))
         #expect(result.writingRequests.isEmpty)
-        #expect(result.lines.contains("direct write skipped reason=appNotInFront app=com.example.editor"), "\(result.lines)")
+        #expect(result.lines.contains("direct write skipped reason=appNotInFront app=\(createdEditorDiagnosticLabel)"), "\(result.lines)")
     }
 
     @Test func aFieldWithTextIsLoggedAsTheReason() async {
         let result = await run("e escreve um parágrafo", screen: document(label: "Corpo", value: "Texto que já estava aqui"))
         #expect(result.writingRequests.isEmpty)
-        #expect(result.lines.contains("direct write skipped reason=focusNotEmptyText app=com.example.editor"), "\(result.lines)")
+        #expect(result.lines.contains("direct write skipped reason=focusNotEmptyText app=\(createdEditorDiagnosticLabel)"), "\(result.lines)")
     }
 
     @Test func aRestThatDoesMoreThanWriteIsLoggedAsTheReason() async {
         let result = await run("e escreve um parágrafo e salva", screen: document())
         #expect(result.writingRequests.isEmpty)
-        #expect(result.lines.contains("direct write skipped reason=notOnlyWriting app=com.example.editor"), "\(result.lines)")
+        #expect(result.lines.contains("direct write skipped reason=notOnlyWriting app=\(createdEditorDiagnosticLabel)"), "\(result.lines)")
     }
 
     @Test func withoutACreatedItemNothingIsLogged() async {

@@ -16,6 +16,11 @@ import LumiereTestSupport
 // event, and the direct write.
 
 private let notes = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 501)
+#if os(Windows)
+private let notesDiagnosticLabel = "pid-501"
+#else
+private let notesDiagnosticLabel = "com.apple.Notes"
+#endif
 private let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 77)
 private let lumiere = AppRef(bundleID: "dev.lumiere.app", name: "Lumiere", pid: 9_001)
 
@@ -439,7 +444,7 @@ struct MultiStepLocalWritingTests {
         // The model reads the whole request, title included, and is told the title is already written.
         #expect(texts.last == "escreve uma lista de compras com o título Compras do mês")
         #expect(texts.first?.contains("O título pedido já está escrito na primeira linha") == true)
-        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=first"), "\(h.diagnostics.all)")
+        #expect(h.diagnostics.all.contains("direct write start app=\(notesDiagnosticLabel) title=first"), "\(h.diagnostics.all)")
         _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
     }
@@ -448,7 +453,7 @@ struct MultiStepLocalWritingTests {
         let (h, generator) = await fullFlow(bodyLabel: "Corpo da nota", request: "abre o Notas e cria uma nota chamada ideias")
         #expect(typedText(await h.executor.executedSteps) == "Ideias")
         #expect(generator.recordedRequests().isEmpty)
-        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        #expect(h.diagnostics.all.contains("direct write start app=\(notesDiagnosticLabel) title=only"), "\(h.diagnostics.all)")
         _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
@@ -474,7 +479,7 @@ struct MultiStepLocalWritingTests {
         #expect(executed.first?.action == .press(cmdN), "\(executed.map(\.action))")
         #expect(typedText(executed) == "Tarefas para mim")
         #expect(generator.recordedRequests().isEmpty)
-        #expect(h.diagnostics.all.contains("direct write start app=com.apple.Notes title=only"), "\(h.diagnostics.all)")
+        #expect(h.diagnostics.all.contains("direct write start app=\(notesDiagnosticLabel) title=only"), "\(h.diagnostics.all)")
         _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
@@ -516,7 +521,7 @@ struct MultiStepLocalWritingTests {
             }
         )
         await h.coordinator.runTurn(transcript: typed("abre o Notas, cria uma nota com o título Proposta e escreve um texto"))
-        #expect(h.diagnostics.all.contains("direct write skipped reason=focusNotMultilineText app=com.apple.Notes"), "\(h.diagnostics.all)")
+        #expect(h.diagnostics.all.contains("direct write skipped reason=focusNotMultilineText app=\(notesDiagnosticLabel)"), "\(h.diagnostics.all)")
         #expect(typedText(await h.executor.executedSteps).isEmpty)
         // Normal planner fallback runs instead of typing directly into the single-line field.
         #expect(!generator.recordedRequests().isEmpty)
@@ -554,7 +559,7 @@ struct MultiStepLocalWritingTests {
             await h.coordinator.runTurn(transcript: typed("abre o Notas e cria uma planilha"))
             let actions = await h.executor.executedSteps.map(\.action)
             #expect(!actions.contains(.press(cmdN)), "Cmd+N must not run on mismatch: \(actions)")
-            #expect(h.diagnostics.all.contains("newItem menu mismatch app=com.apple.Notes kind=spreadsheet"), "\(h.diagnostics.all)")
+            #expect(h.diagnostics.all.contains("newItem menu mismatch app=\(notesDiagnosticLabel) kind=spreadsheet"), "\(h.diagnostics.all)")
             #expect(await probe.calls == 1)
         }
 
@@ -571,7 +576,7 @@ struct MultiStepLocalWritingTests {
             await h.coordinator.runTurn(transcript: typed("cria uma planilha"))
             let actions = await h.executor.executedSteps.map(\.action)
             #expect(!actions.contains(.press(cmdN)), "Cmd+N must not run on single-step mismatch: \(actions)")
-            #expect(h.diagnostics.all.contains("newItem menu mismatch app=com.apple.Notes kind=spreadsheet"), "\(h.diagnostics.all)")
+            #expect(h.diagnostics.all.contains("newItem menu mismatch app=\(notesDiagnosticLabel) kind=spreadsheet"), "\(h.diagnostics.all)")
             #expect(!generator.recordedRequests().isEmpty)
         }
 
@@ -618,7 +623,7 @@ struct MultiStepLocalWritingTests {
             )
             await h.coordinator.runTurn(transcript: typed("cria uma nota"))
             #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN)])
-            #expect(h.diagnostics.all.contains("newItem menu probe unavailable app=com.apple.Notes kind=note"), "\(h.diagnostics.all)")
+            #expect(h.diagnostics.all.contains("newItem menu probe unavailable app=\(notesDiagnosticLabel) kind=note"), "\(h.diagnostics.all)")
         }
     }
 

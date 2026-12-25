@@ -18,6 +18,11 @@ private let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 7
 private let lumiere = AppRef(bundleID: "dev.lumiere.app", name: "Lumiere", pid: 9_001)
 /// What the panel passes: it knows the app by name and bundle ID only.
 private let createdByLiveSpeech = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 0)
+#if os(Windows)
+private let createdNotesDiagnosticLabel = "?"
+#else
+private let createdNotesDiagnosticLabel = "com.apple.Notes"
+#endif
 
 /// `secure`: a real password field (`AXSecureTextField`) in the body's place.
 private func body(label: String?, value: String = "", focused: Bool = true, secure: Bool = false) -> ScreenElement {
@@ -188,7 +193,7 @@ struct LiveSpeechDirectWritingTests {
         let parts = requests.first?.messages.flatMap(\.content) ?? []
         #expect(parts.contains(.text("preencha uma lista de compras com arroz, feijão e café")))
         #expect(!parts.contains { if case .image = $0 { true } else { false } })
-        #expect(h.lines.all.contains("direct write start app=com.apple.Notes source=liveSpeech"), "\(h.lines.all)")
+        #expect(h.lines.all.contains("direct write start app=\(createdNotesDiagnosticLabel) source=liveSpeech"), "\(h.lines.all)")
         _ = await h.events.waitFor { $0.last == .stateChanged(.idle) }
         #expect(await h.events.stateChanges().last == .idle)
         #expect(await h.events.interrupts().isEmpty)
@@ -200,7 +205,7 @@ struct LiveSpeechDirectWritingTests {
                                     createdItemApplication: createdByLiveSpeech)
         let requests = h.generator.recordedRequests()
         #expect(requests.count == 1)
-        #expect(h.lines.all.contains("direct write start app=com.apple.Notes source=liveSpeech"), "\(h.lines.all)")
+        #expect(h.lines.all.contains("direct write start app=\(createdNotesDiagnosticLabel) source=liveSpeech"), "\(h.lines.all)")
         #expect(!h.lines.all.contains { $0.contains("title=first") }, "\(h.lines.all)")
     }
 
