@@ -61,3 +61,18 @@ Pending tests in an authorised Windows 11 QA session:
 4. Restart Explorer in the same authorised fixture: the existing registered TaskbarCreated broadcast clears icon presence, retries a bounded number of times, re-adds/modifies the same icon and reapplies notification version 4. Check the tray is restored without granting consent or reviving cancelled work.
 
 Microsoft references: [power broadcasts](https://learn.microsoft.com/en-us/windows/win32/power/wm-powerbroadcast), [suspend notification](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend), [automatic resume](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumeautomatic), [interactive resume](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumesuspend), [WTS session changes](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change), [taskbar recreation](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar).
+
+## Global invocation shortcut identity
+
+The native application used a numeric hotkey identifier outside the documented application range for RegisterHotKey. It now uses an in-range, host-window-local identifier, with a compile-time guard. No saved shortcut, allowed preset, registration modifier or conflict rollback policy is changed. The WM_HOTKEY route also verifies that the registered virtual key and modifier keys still match the message payload. A disabled or missing registration, a different identifier or a notification for a replaced chord cannot open the composer or an existing keyboard review. The no-repeat registration flag is not a modifier key. A matching notification still uses the original invocation/review path; it is not proof of a physical input source or approval.
+
+Compile-time C++ checks cover the valid identifier, each configured chord, the no-repeat flag, mismatched identifiers/modifiers/keys and the disabled state. These do not prove live registration will succeed, that a conflicting app releases the previous chord or that a stale notification for the exact same re-registered chord is distinguishable.
+
+Pending in an authorised Windows 11 QA session:
+
+1. On a clean fixture, verify the default and alternate presets register and open the composer once when held, and again only on release/repress. Repeat across restart with a saved preference; no shortcut should be registered for the explicit disabled preference.
+2. Reserve the proposed replacement chord in a synthetic fixture process, then choose it from Lumière's tray. Verify refusal and previous-chord rollback when still available; if unavailable, the tray remains clickable and the UI reports the failure. Do not claim a registration guarantee.
+3. Switch between different chords or disable the shortcut; deliver synthetic stale mismatched hotkey notifications only to the fixture with dummy state. Verify no composer/review opens. A real valid shortcut may still open the existing keyboard review of the same dummy confirmation, but cannot approve it by itself. Verify all existing approval source/id/deadline checks remain in force.
+4. Exit the application with a live synthetic registration; verify the icon and the shortcut are released. No shortcut should be active after shutdown.
+
+Microsoft references: [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey), [WM_HOTKEY payload](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-hotkey), [UnregisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unregisterhotkey).

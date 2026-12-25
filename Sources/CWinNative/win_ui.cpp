@@ -53,7 +53,32 @@ constexpr UINT_PTR IDT_PILL_READ = 5;
 constexpr UINT_PTR IDT_INPUT_BACK = 6;
 constexpr UINT_PTR IDT_TRAINING_WAIT = 7;
 constexpr UINT_PTR IDT_TRAY_RESTORE = 8;
-constexpr int HOTKEY_ID = 0x565349; // "VSI"
+// This is an application hotkey on our own HWND, not a shared DLL atom.
+// RegisterHotKey requires the application ID to be in [0x0000, 0xBFFF].
+constexpr int HOTKEY_ID = 0x4C55; // "LU"; not persisted
+static_assert(HOTKEY_ID >= 0 && HOTKEY_ID <= 0xBFFF);
+
+// WM_HOTKEY carries the originating chord in lParam. Ignore notifications
+// that no longer describe the active registration, including after disable.
+// MOD_NOREPEAT controls registration behaviour, not the modifier keys.
+constexpr bool matchesRegisteredHotkey(UINT mods,UINT vk,WPARAM id,LPARAM chord) {
+    return vk != 0 && id == HOTKEY_ID && HIWORD(chord) == vk
+        && (LOWORD(chord) & ~MOD_NOREPEAT) == (mods & ~MOD_NOREPEAT);
+}
+static_assert(matchesRegisteredHotkey(MOD_CONTROL|MOD_ALT,VK_SPACE,HOTKEY_ID,
+    MAKELPARAM(MOD_CONTROL|MOD_ALT,VK_SPACE)));
+static_assert(matchesRegisteredHotkey(MOD_CONTROL|MOD_SHIFT,VK_SPACE,HOTKEY_ID,
+    MAKELPARAM(MOD_CONTROL|MOD_SHIFT,VK_SPACE)));
+static_assert(matchesRegisteredHotkey(MOD_CONTROL|MOD_ALT,'L',HOTKEY_ID,
+    MAKELPARAM(MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'L')));
+static_assert(!matchesRegisteredHotkey(MOD_CONTROL|MOD_ALT,VK_SPACE,HOTKEY_ID+1,
+    MAKELPARAM(MOD_CONTROL|MOD_ALT,VK_SPACE)));
+static_assert(!matchesRegisteredHotkey(MOD_CONTROL|MOD_SHIFT,VK_SPACE,HOTKEY_ID,
+    MAKELPARAM(MOD_CONTROL|MOD_ALT,VK_SPACE)));
+static_assert(!matchesRegisteredHotkey(MOD_CONTROL|MOD_ALT,'L',HOTKEY_ID,
+    MAKELPARAM(MOD_CONTROL|MOD_ALT,VK_SPACE)));
+static_assert(!matchesRegisteredHotkey(0,0,HOTKEY_ID,
+    MAKELPARAM(MOD_CONTROL|MOD_ALT,VK_SPACE)));
 
 // ---------------------------------------------------------------------------
 // coss ui design tokens (.dark)
@@ -5836,7 +5861,8 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_HOTKEY:
-        if (e && wParam == HOTKEY_ID) {
+        if (e && !e->stopRequested.load() && !e->hotkeyDisabled &&
+            matchesRegisteredHotkey(e->registeredHotkeyMods,e->registeredHotkeyVk,wParam,lParam)) {
             if (e->pillState == 4) showConfirmationReview(e);
             else fireAction(e, 4, "");
         }
