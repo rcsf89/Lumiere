@@ -276,3 +276,50 @@ if separately approved, a dummy terminal/log-reader case; do not share
 personal logs. Diagnostics bypassing this sink, arbitrary private text,
 natural RTL ordering and confusable characters remain outside these
 specific corrections. No prior QA or authorisation gate is waived.
+
+## Addendum: invocation shortcut and dormant speech ABI - 20:52-20:53 UTC
+
+Local range `456b7a7b48743084d28167706f6e06b8fd73e478..0ee3a701c1cff0c4914b6bf08f22d7662c530acb`.
+
+- `fe80c6f` uses a valid application-range Win32 hotkey identifier and
+  checks that the current registration, virtual key and modifiers match
+  the WM_HOTKEY payload. A stale mismatched chord, disabled or missing
+  registration cannot reopen the composer/review; saved choices and
+  approval boundaries are unchanged. Worker-recorded evidence: eight
+  C++ compiler-evaluated assertions, 12 source checks and MSVC/clang-cl
+  syntax-only exit 0. No actual shortcut was registered or exercised.
+  [Host-lifetime and hotkey QA](../windows-host-lifetime.md).
+- `0ee3a70` corrects a C++20 char8_t incompatibility in the disabled
+  Whisper branch: a static Portuguese UTF-8 prompt is passed through
+  the C API's const-char boundary without changing its spelling,
+  lifetime or language/approval policies. The extracted baseline
+  assignment failed a minimal C++20 declaration fixture; the corrected
+  expression compiled with all 70 code-unit assertions (including NUL).
+  Six source assertions passed on rerun and the full default refusal
+  stub passed C++20 syntax-only analysis using the installed Windows SDK.
+  The optional enabled translation unit was not compiled or linked with
+  the actual upstream SDK. No dependencies or weights were obtained.
+  [Whisper prompt ABI QA](WINDOWS-WHISPER-PROMPT-ABI-QA.md).
+
+The separate public ABI review found no further unequivocal source
+incompatibility: the [Whisper v1.7.6 pin](https://github.com/ggml-org/whisper.cpp/compare/a8d002cfd879315632a579e73f0148d06959de36...v1.7.6)
+and [Sherpa v1.12.37 pin](https://github.com/k2-fsa/sherpa-onnx/compare/932f9164ec942b0dc7599cc2aa11499b76cf74bd...v1.12.37)
+matched their public tags exactly (identical, zero ahead/behind).
+The consulted [Whisper header](https://github.com/ggml-org/whisper.cpp/blob/v1.7.6/include/whisper.h),
+[GGML declarations](https://github.com/ggml-org/whisper.cpp/blob/v1.7.6/ggml/include/ggml.h)
+and [Sherpa C API](https://github.com/k2-fsa/sherpa-onnx/blob/v1.12.37/sherpa-onnx/c-api/c-api.h)
+are consistent with the reviewed context/stream/result ownership,
+configured model fields and callback declarations after the prompt fix.
+The documented future Whisper CNG link dependency (bcrypt) still applies.
+This is a source review, not binary ABI validation or security approval,
+and neither engine is enabled by it.
+
+After authorised clean compilation and offline regressions, test the
+default, alternate, conflicting, disabled and stale hotkey cases in a
+disposable Windows GUI; a hotkey must not approve a confirmation. With
+separate approval and genuinely reviewed/provisioned speech dependencies,
+compile/link the enabled optional branch, test pin mismatch/refusal,
+cancellation, model limits and representative PT-PT utterances with the
+approved engine. Language preference is not measured recognition quality.
+No actual hotkeys, models, application, VM or new third-party SDK were
+used in this review; no earlier authorisation gate is waived.
