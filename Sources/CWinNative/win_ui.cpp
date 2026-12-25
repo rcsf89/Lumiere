@@ -3026,7 +3026,18 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
     if (msg == WM_PASTE) {
         const ULONGLONG generation=e->invocationGeneration;
-        if (e->invocationPasteInProgress || !canPasteIntoInvocation(e,hwnd,generation)) return 0;
+        if (!canPasteIntoInvocation(e,hwnd,generation)) return 0;
+        if (e->invocationPasteInProgress) {
+            // A nested notification in the original generation cannot
+            // start another clipboard read or change its status. A new
+            // focused composer is a separate, explicit paste attempt:
+            // mark its refusal so its old draft cannot be sent by mistake.
+            if (e->invocationPasteGeneration!=generation) {
+                e->pasteRefused=true;
+                InvalidateRect(e->invocationHwnd,nullptr,FALSE);
+            }
+            return 0;
+        }
         struct PasteScope { bool& active; ~PasteScope() { active=false; } } scope{e->invocationPasteInProgress};
         // Even a new composer must not nest a second clipboard transaction.
         // Submission/status fencing below applies only to the original draft.
@@ -3214,7 +3225,7 @@ void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationL
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
     Font font(&family, S(hwnd, 10.5f), FontStyleRegular, UnitPixel);
     SolidBrush ink(colorFromRgb(barText(e,true)));
-    const std::wstring status = e->pasteRefused ? L"Colagem n\u00e3o validada. Rev\u00ea o texto ou volta a tentar." : e->invocationStatusText.empty()
+    const std::wstring status = e->pasteRefused ? L"Colagem n\u00e3o validada. Edita o texto ou volta a tentar." : e->invocationStatusText.empty()
         ? L"Enter envia \u00b7 Shift+Enter linha nova \u00b7 Esc fecha" : wideFromUtf8(e->invocationStatusText);
     StringFormat fmt;
     fmt.SetLineAlignment(StringAlignmentCenter);
