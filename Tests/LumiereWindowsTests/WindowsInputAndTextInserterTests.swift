@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import LumiereCore
+import LumierePlatform
 @testable import LumiereWindows
 
 @Suite("Windows wheel distances")
@@ -16,6 +17,23 @@ struct WindowsWheelDistanceTests {
         #expect(WindowsInputDriver.wheelDeltas(.nan).isEmpty)
         #expect(WindowsInputDriver.wheelDeltas(.infinity).isEmpty)
         #expect(WindowsInputDriver.wheelDeltas(-.infinity).isEmpty)
+    }
+
+    @Test(arguments: [(Double.nan, 0.0), (0.0, Double.nan), (Double.infinity, 50.0),
+                      (50.0, -Double.infinity)])
+    func invalidAxisNeverReachesNativeDispatch(_ dx: Double, _ dy: Double) {
+        let driver = WindowsInputDriver()
+        var boundaryChecks = 0
+        #expect(throws: LumiereError.invalidInput("Non-finite scroll distance")) {
+            try driver.executeChecked(.scroll(at: Point(x: 0, y: 0), dx: dx, dy: dy)) {
+                boundaryChecks += 1
+                // The first check is the entry fence; any dispatch must hit this second check
+                // before authorizing or moving the pointer. Thus even a missing distance guard
+                // cannot send native input during this regression test.
+                if boundaryChecks > 1 { throw CancellationError() }
+            }
+        }
+        #expect(boundaryChecks == 1)
     }
 }
 

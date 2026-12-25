@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 /// The time and the date asked out loud ("que horas são em Tóquio", "what's the date today"), told by this Mac: at once,
 /// and with no model to wait for. The whole request must be the question (``ClockQuestion``), and a place must be one
@@ -7,8 +10,16 @@ struct SpokenClock: Sendable {
     var now: @Sendable () -> Date = { Date() }
     var timeZone: @Sendable () -> TimeZone = { TimeZone.current }
     var preferredLanguages: @Sendable () -> [String] = { Locale.preferredLanguages }
-    /// "14:00" or "2:00 PM", as this Mac is set.
-    var uses24Hour: @Sendable () -> Bool = { uses24Hour(languages: Locale.preferredLanguages) }
+    /// "14:00" or "2:00 PM", as the person's computer is set.
+    var uses24Hour: @Sendable () -> Bool = {
+        #if os(Windows)
+        return SpokenClock.usesWindows24Hour(
+            languages: Locale.preferredLanguages, shortTimeFormat: SpokenClock.windowsShortTimeFormat()
+        )
+        #else
+        return SpokenClock.uses24Hour(languages: Locale.preferredLanguages)
+        #endif
+    }
     var places: PlaceNames = .shared
 
     static func uses24Hour(languages: [String]) -> Bool {
@@ -20,6 +31,48 @@ struct SpokenClock: Sendable {
         #endif
         return !(DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "H").contains("a")
     }
+
+    #if os(Windows)
+    /// Read the current user's preferred short time format on every answer. A null locale name is
+    /// LOCALE_NAME_USER_DEFAULT; not passing LOCALE_NOUSEROVERRIDE preserves the user's overrides.
+    private static func windowsShortTimeFormat() -> String? {
+        let needed = GetLocaleInfoEx(nil, LCTYPE(LOCALE_SSHORTTIME), nil, 0)
+        guard needed > 1, needed <= 1024 else { return nil }
+        var units = [WCHAR](repeating: 0, count: Int(needed))
+        let copied = GetLocaleInfoEx(nil, LCTYPE(LOCALE_SSHORTTIME), &units, needed)
+        guard copied > 1, copied <= needed, units[Int(copied) - 1] == 0 else { return nil }
+        return String(decoding: units.prefix(Int(copied) - 1), as: UTF16.self)
+    }
+    #endif
+
+    #if os(Windows) || os(Linux)
+    /// Testable resolution of the Windows setting without having to change the operator's clock.
+    /// https://learn.microsoft.com/windows/win32/intl/locale-sshorttime
+    /// https://learn.microsoft.com/windows/win32/intl/hour--minute--and-second-format-pictures
+    static func usesWindows24Hour(languages: [String], shortTimeFormat: String?) -> Bool {
+        if let shortTimeFormat, let hourCycle = windowsHourCycle(shortTimeFormat) {
+            return hourCycle
+        }
+        return uses24Hour(languages: languages)
+    }
+
+    private static func windowsHourCycle(_ format: String) -> Bool? {
+        var inLiteral = false
+        var cycle: Bool?
+        for character in format {
+            if character == "'" { inLiteral.toggle(); continue }
+            if inLiteral { continue }
+            // If several formats are listed, the first is the preferred format.
+            if character == ";" { break }
+            if character == "H" || character == "h" {
+                let found = character == "H"
+                if let cycle, cycle != found { return nil }
+                cycle = found
+            }
+        }
+        return inLiteral ? nil : cycle
+    }
+    #endif
 
     /// Preserve the system-language rule unless the speaker chose PT-PT;
     /// a system set to Portugal must never be treated as Brazil.

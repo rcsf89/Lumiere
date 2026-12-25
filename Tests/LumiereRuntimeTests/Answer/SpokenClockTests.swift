@@ -81,6 +81,24 @@ struct LocalClockFormatTests {
     func preferredLanguageDeterminesClock(_ language: String, _ expected: Bool) {
         #expect(SpokenClock.uses24Hour(languages: [language, "en-US"]) == expected)
     }
+
+    @Test(arguments: [
+        ("en-US", "HH:mm", true), ("pt-PT", "h:mm tt", false), ("en-US", "H:mm", true),
+        ("pt-PT", "'H' hh:mm tt", false), ("en-US", "'h' HH:mm", true),
+        ("en-US", "HH:mm;h:mm tt", true), ("pt-PT", "'text;H' h:mm tt;HH:mm", false),
+        ("en-US", "'hour''s H' hh:mm tt", false)
+    ])
+    func explicitWindowsUserFormatWins(_ language: String, _ pattern: String, _ expected: Bool) {
+        #expect(SpokenClock.usesWindows24Hour(languages: [language], shortTimeFormat: pattern) == expected)
+        // The Windows hour format is independent of the selected response language.
+        #expect(SpokenClock.outputLocale(heard: "pt-PT", preferredLanguages: [language]) == "pt_PT")
+    }
+
+    @Test(arguments: [nil, "", "mm:ss", "'HH:mm", "HH:mm h", "'h'"] as [String?])
+    func unavailableOrInvalidFormatFallsBack(_ pattern: String?) {
+        #expect(SpokenClock.usesWindows24Hour(languages: ["en-US"], shortTimeFormat: pattern) == false)
+        #expect(SpokenClock.usesWindows24Hour(languages: ["pt-PT"], shortTimeFormat: pattern) == true)
+    }
 }
 #endif
 
