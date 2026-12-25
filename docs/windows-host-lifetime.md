@@ -22,3 +22,15 @@ Pending in an authorised Windows 11 QA session:
 4. Repeat after an Explorer restart. Check correct menu identity and that no stale command runs if shutdown occurs during tracking.
 
 Microsoft references: [notification icon geometry](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect), [notification-area focus](https://learn.microsoft.com/en-us/windows/win32/shell/taskbar), and [popup menu lifetime](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenu).
+
+## Invocation bar: mixed display scaling
+
+The application opts into per-monitor DPI awareness. The composer can be created on one display and explicitly opened on another whose scale differs. Its first move now rechecks its actual window DPI and updates its layout and its own native fonts. The DPI notification schedules a bottom-centred layout on the composer's own monitor after the native move, rather than nesting window moves or moving the bar to a new foreground application. Changing the display layout or taskbar work area also repositions an already visible composer on its current/nearest monitor, without activating or reopening it. The draft, selection, submission route and capture/confirmation policy are not changed.
+
+Pending tests in an authorised Windows 11 QA session:
+
+1. Use displays at 100% and 175% scaling, including one with a negative horizontal or vertical origin. Open the composer from each display in turn; compare to the operating system text scale, and check the label, edit, both buttons and rounded surface remain aligned.
+2. Keep a multi-line unsent draft with an active text selection while changing display scale. Verify that text and selection remain, no command is submitted, and the composer stays bottom-centred on its own display without taking focus from another app. Change the taskbar position/work area and disconnect a secondary display. Check legibility and that the composer moves to available space.
+3. Close the composer while a scaling change is in progress. Delayed layout must not reopen it or execute any selection. Repeat opening on each display and inspect GDI font handle counts for leaks; verify the appearance and keyboard shortcuts remain unchanged.
+
+Microsoft references: [High DPI desktop applications](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows), [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/desktop/hidpi/wm-dpichanged), [display changes](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange), [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange).

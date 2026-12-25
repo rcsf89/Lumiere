@@ -266,6 +266,8 @@ struct UiEngine {
     bool invocationShown = false;
     HFONT invocationFont = nullptr;
     HFONT invocationLabelFont = nullptr;
+    UINT invocationFontDpi = 0;
+    bool invocationRelayout = false;
 
     // Settings window
     HWND settingsHwnd = nullptr;
@@ -2949,13 +2951,60 @@ void applyInvocationAppearance(UiEngine* e) {
     RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-void positionInvocationBar(HWND hwnd) {
+void refreshInvocationFonts(UiEngine* e) {
+    if (!e || !e->invocationHwnd) return;
+    const UINT dpi = dpiForWindow(e->invocationHwnd);
+    if (e->invocationFontDpi == dpi && e->invocationFont && e->invocationLabelFont) return;
+    HFONT editFont = makeFont(e->invocationHwnd, 15, FW_NORMAL);
+    HFONT labelFont = makeFont(e->invocationHwnd, 11, FW_SEMIBOLD);
+    // Keep the entire old font pair on allocation failure, and retry on the
+    // next layout; do not leave a child referring to a deleted GDI object.
+    if (!editFont || !labelFont) {
+        if (editFont) DeleteObject(editFont);
+        if (labelFont) DeleteObject(labelFont);
+        return;
+    }
+    for (HWND child : {e->invocationEdit, e->invocationVoiceBtn,
+                      GetDlgItem(e->invocationHwnd,ID_INV_SEND)}) {
+        if (child) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(editFont),TRUE);
+    }
+    if (e->invocationLabel)
+        SendMessageW(e->invocationLabel,WM_SETFONT,reinterpret_cast<WPARAM>(labelFont),TRUE);
+    if (e->invocationFont) DeleteObject(e->invocationFont);
+    if (e->invocationLabelFont) DeleteObject(e->invocationLabelFont);
+    e->invocationFont = editFont;
+    e->invocationLabelFont = labelFont;
+    e->invocationFontDpi = dpi;
+}
+
+void positionInvocationBar(HWND hwnd, HMONITOR display = nullptr) {
     UiEngine* e = g_engine;
-    RECT workArea = monitorWorkArea(activeMonitor());
-    InvocationLayout L = computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16),e ? e->invocationRows : 1);
-    int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
-    int y = workArea.bottom - L.h - S(hwnd, 32);
-    SetWindowPos(hwnd, HWND_TOPMOST, x, y, L.w, L.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (!e || e->stopRequested.load() || e->invocationHwnd != hwnd || e->invocationRelayout) return;
+    // Moving a window and changing child fonts send synchronous messages.
+    // Avoid re-entering this layout through a notification from those calls.
+    struct LayoutScope {
+        bool& active;
+        ~LayoutScope() { active = false; }
+    } scope{e->invocationRelayout};
+    e->invocationRelayout = true;
+    const RECT workArea = monitorWorkArea(display ? display : activeMonitor());
+    auto layout = [&] {
+        return computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16),e ? e->invocationRows : 1);
+    };
+    auto place = [&](const InvocationLayout& L) {
+        const int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
+        const int y = workArea.bottom - L.h - S(hwnd,32);
+        SetWindowPos(hwnd,HWND_TOPMOST,x,y,L.w,L.h,SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    };
+    const UINT originalDpi = dpiForWindow(hwnd);
+    InvocationLayout L = layout();
+    place(L);
+    // A hidden HWND can still have the DPI of its previous monitor. Use its
+    // actual DPI after moving, never GetDpiForWindow on another app's HWND.
+    if (dpiForWindow(hwnd) != originalDpi) {
+        L = layout();
+        place(L);
+    }
     // Keep children glued to the layout.
     if (e) {
         SetWindowPos(e->invocationLabel, nullptr, L.label.left, L.label.top,
@@ -2973,6 +3022,7 @@ void positionInvocationBar(HWND hwnd) {
                          L.btnSend.right - L.btnSend.left, L.btnSend.bottom - L.btnSend.top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        refreshInvocationFonts(e);
     }
 }
 
@@ -3098,6 +3148,7 @@ void createInvocationBar(UiEngine* e) {
     HFONT editFont = makeFont(e->invocationHwnd, 15, FW_NORMAL);
     e->invocationFont = editFont;
     e->invocationLabelFont = makeFont(e->invocationHwnd, 11, FW_SEMIBOLD);
+    e->invocationFontDpi = dpiForWindow(e->invocationHwnd);
     // Keep the label immediately before the input in the child order for MSAA/UIA.
     e->invocationLabel = CreateWindowExW(0,L"STATIC",L"&Mensagem",
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,0,0,0,0,
@@ -3144,7 +3195,20 @@ void createInvocationBar(UiEngine* e) {
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if (msg==WM_DPICHANGED && eng) {
+        // This is a docked bar, not a freely dragged window. Recompute its
+        // bottom-centred position from its own monitor after the DPI/move
+        // transition, not inside a nested SetWindowPos. Never reopen a hidden
+        // composer or steal focus from the app that is now in front.
+        postCommand(eng,[eng,hwnd] {
+            if (eng->stopRequested.load() || !eng->invocationShown ||
+                eng->invocationHwnd != hwnd || !IsWindowVisible(hwnd)) return;
+            positionInvocationBar(hwnd,activeMonitor(hwnd));
+            applyInvocationAppearance(eng);
+        });
+        return 0;
+    }
     if (msg==WM_LBUTTONDOWN && eng && eng->invocationEdit && GetForegroundWindow()==hwnd) {
         // Clicking the glass padding beside the input also focuses the native field.
         RECT client{}; GetClientRect(hwnd,&client);
@@ -3161,7 +3225,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             const int rows=lines>3 ? 3 : lines>1 ? static_cast<int>(lines) : 1;
             if (rows!=eng->invocationRows) {
                 eng->invocationRows=rows;
-                positionInvocationBar(hwnd);
+                positionInvocationBar(hwnd,activeMonitor(hwnd));
                 applyInvocationAppearance(eng);
             }
             InvalidateRect(hwnd,nullptr,FALSE);
@@ -5592,7 +5656,12 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (e) {
             readVisualPreferences(e);
             applySettingsOpacity(e);
-            if (e->invocationShown) applyInvocationAppearance(e);
+            if (e->invocationShown) {
+                if (e->invocationHwnd && (msg == WM_DISPLAYCHANGE ||
+                    (msg == WM_SETTINGCHANGE && wParam == SPI_SETWORKAREA)))
+                    positionInvocationBar(e->invocationHwnd,activeMonitor(e->invocationHwnd));
+                applyInvocationAppearance(e);
+            }
             if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
             if (e->pillHwnd && e->pillVisible.load()) {
                 const int st=e->pillState;
