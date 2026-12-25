@@ -181,3 +181,39 @@ epoch, already-running settings/confirmation work, and late microphone
 relatch remain independent cases. Closing rejects still-pending admissions,
 but already-started work is retired by shutdown. No prior authorisation
 gate is waived.
+
+## Addendum: explicit Stop and local catalogues - 19:32-19:44 UTC
+
+This second follow-up covers the exact local range
+`14d006faa785072ca99ca025b37f40a49813947b..4a2f2e0c9162a3389353af548713439c98fd4376`.
+The first four commits reach `1d046e87f1a710e2cc87fd69ad66fff0c8f53062`;
+the fifth records separately completed component-probe evidence.
+
+| Commit | Change or reviewed proposal | Evidence and limits |
+| --- | --- | --- |
+| `d2c7643` | Jarvis identified the useful possibility of keeping a local model resident to reduce some repeated-turn latency. The proposed fixed Ollama `keep_alive` and LM Studio `ttl` overrides were deliberately not integrated: they could displace operator-chosen memory/eviction policy, installed endpoint compatibility is unverified, and first-token or memory improvement was not measured. | Patch applicability and official documentation reviewed; no runtime or configuration change. Server defaults are preserved. Consider only an explicit, bounded, version-verified local-only preference in future, with measured TTFT and RAM/VRAM tradeoffs. [Residency review](WINDOWS-LOCAL-MODEL-RESIDENCY-REVIEW.md) |
+| `1c13d4a` | Explicit Stop now synchronously invalidates earlier queued text/voice admissions and makes fresh admissions wait for earlier pending Stops. This addresses the pending-start gap noted in the preceding addendum. The independent availability epoch, settings/confirmation policy and newer voice-reservation ownership remain intact; Stop does not create an assembly. | 17 new [queued-Stop source assertions](../../scripts/tests/lumiere-queued-stop.Tests.ps1), 18 repeated [activation assertions](../../scripts/tests/lumiere-activation-epoch.Tests.ps1) and four Swift frontend parses passed. Independent review was favourable for the pending-start fence; five added repository Swift tests have not run. Not transactional revocation: already-started effects and the final coordinator-actor hop still require their guards and runtime QA. [Stop QA](WINDOWS-QUEUED-STOP-QA.md) |
+| `3745a5a` | Preserve literal non-Gemini catalogue IDs such as `models/demo:latest` rather than collapsing them into `demo:latest`; only Gemini resource names strip the prefix. This avoids identity/metadata aliasing. | Two Swift files parsed; an isolated executable compiled the original/corrected parser sections and ran three synthetic fixture groups, reproducing the baseline collision and checking exact namespaces, native tags, arrays and Gemini behaviours. Three new repository regressions are pending, not passed. [ID QA](WINDOWS-LOCAL-MODEL-CATALOG-IDS-QA.md) |
+| `1d046e8` | Local catalogue diagnostics use the recognised entry type, not its literal name. Distinguish no response, HTTP status, malformed data, empty list, selected-but-unadvertised/ineligible and selected-advertised states without guessing model availability or generation. Preserve the actual successful fallback endpoint/status. | Two Swift files parsed; the isolated diagnostic executable ran three fixture groups: six status cases (including reproduced alias HTTP 402 misclassification), four network/error cases, four catalogue states. An initial baseline accent assertion failed due to PowerShell extraction changing UTF-8 bytes; the original Git blob was verified and read directly before the corrected probe exited 0. This was a fixture extraction issue, not an observed app failure. Three new repository regressions, plus the updated existing fallback assertion, remain unexecuted. [Diagnostic QA](WINDOWS-LOCAL-MODEL-CATALOG-DIAGNOSTICS-QA.md) |
+| `4a2f2e0` | Documentation-only follow-up: successful direct Windows component probe of the admission, lazy slot and exact immutable ticket (source pinned at `3745a5a`, unchanged from `1c13d4a`). | Swift 6.4.4 compilation/type-check and standalone execution exited 0: 20 cycles of six synthetic scenarios (120 scenario executions), covering stale/fresh starts, multiple Stops, voice reservations, cancellation, availability loss, close and a completion/cancellation race. The harness directly extracted the component declarations, not the application or actual SessionCoordinator, native WTS/power events or device interactions. It does not establish Stop latency or execution of the five repository tests. [Component-probe record and fixture hashes](WINDOWS-QUEUED-STOP-QA.md) |
+
+Keep the prior [activation-epoch QA](WINDOWS-ACTIVATION-EPOCH-QA.md) and
+[Windows handoff](WINDOWS-QA-HANDOFF-2026-12-25.md) gates. The second follow-up's
+five Stop and two groups of three catalogue regressions are **added test
+declarations, not repository test successes**; the repeated static assertions
+and synthetic component runs must not be aggregated as application tests.
+No repository suite, model server, provider request, VM or application was
+run for this follow-up.
+
+**Next QA priorities:** after authorised clean compilation, run the real
+offline Stop/admission and ModelListingTests regressions. Delay an old
+text/voice callback before actor entry, complete Stop on an empty slot,
+then release it; check a fresh admission waits for outstanding interrupts
+and succeeds only after completion. Include two Stops, cancellation,
+lock/unlock, closing, exact model selection with colliding IDs, renamed
+local presets, and mocked empty/error/fallback catalogue responses. The
+first approved GUI smoke case remains a typed request in a local-only
+no-model profile. Actual actor/provider timing, WTS/power delivery,
+audio/capture and real Ollama/LM Studio compatibility remain separate
+authorised trials. Do not warm, load, evict or retain models on the
+operator's behalf merely to validate the residency proposal.
