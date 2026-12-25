@@ -29,4 +29,8 @@ A distribuição Windows usa `scripts/package-windows.ps1` e `Lumiere.exe`; não
 
 ## Licença e atribuição
 
-Derivado de [graseeel/Versailles](https://github.com/graseeel/Versailles) e da adaptação Windows [PR #406](https://github.com/graseeel/Versailles/pull/406). O histórico original, [LICENSE](LICENSE) e [NOTICE](NOTICE) são preservados. Os créditos não representam a identidade nem o canal de atualizações do Lumière.
+O Lumière é derivado de [graseeel/Versailles](https://github.com/graseeel/Versailles) e da adaptação Windows [PR #406](https://github.com/graseeel/Versailles/pull/406). O código e os materiais upstream continuam sujeitos à Apache License 2.0 em [LICENSE](LICENSE), com as atribuições em [NOTICE](NOTICE).
+
+As adições e modificações originais do Lumière, criadas por ou para Rui Ferreira, são licenciadas sob a MIT License em [LICENSE-MIT](LICENSE-MIT), apenas na medida dos direitos detidos e da parte original/separável dessas contribuições. Isto não relicencia código Versailles nem código de terceiros, incluindo código upstream integrado posteriormente.
+
+Em ficheiros mistos, as partes upstream permanecem Apache-2.0 e apenas as modificações originais do Lumière são MIT; quem redistribuir tem de cumprir ambas as licenças. A fronteira completa está definida em [LICENSING.md](LICENSING.md). Os créditos não representam a identidade nem o canal de atualizações do Lumière.
