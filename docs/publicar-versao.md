@@ -56,13 +56,6 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
    scripts/release.sh --version 0.1.0
    ```
 
-   Para o app oferecer "Enviar" em "Relatar falha", passe também o endereço do serviço que
-   recebe os relatos (veja `relay/PUBLICAR.md`). Sem ele, o app só copia ou salva o relatório:
-
-   ```sh
-   LUMIERE_REPORT_URL="https://<endereço>" scripts/release.sh --version 0.1.1
-   ```
-
    Os arquivos ficam em `~/.lumiere-build/release/dist/` (`.dmg` e `.dmg.sha256`).
    Outra pasta: `LUMIERE_RELEASE_DIR`.
 5. **Teste como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o

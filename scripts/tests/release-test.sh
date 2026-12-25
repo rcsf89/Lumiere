@@ -64,8 +64,7 @@ OTHER_FINGERPRINT="1234567890ABCDEF1234567890ABCDEF12345678"
 export FAKE_FINGERPRINT="$FINGERPRINT" FAKE_OTHER_FINGERPRINT="$OTHER_FINGERPRINT"
 export FAKE_NAME="$NAME" FAKE_TEAM="$TEAM" FAKE_EMAIL="$EMAIL" FAKE_IDENTITY="$IDENTITY"
 unset LUMIERE_SIGN_IDENTITY LUMIERE_NOTARY_PROFILE LUMIERE_PROVISION_PROFILE \
-    LUMIERE_SIGN_ENTITLEMENTS LUMIERE_VERSION LUMIERE_SCRATCH_PATH LUMIERE_RELEASE_DIR \
-    LUMIERE_REPORT_URL
+    LUMIERE_SIGN_ENTITLEMENTS LUMIERE_VERSION LUMIERE_SCRATCH_PATH LUMIERE_RELEASE_DIR
 
 STUBS="$WORK/bin"
 mkdir -p "$STUBS"
@@ -268,14 +267,6 @@ run_release --version 2.3.4
 assert_eq "exit code" "0" "$RC"
 assert_eq "Info.plist version" "2.3.4" \
     "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OUT/build/Lumiere.app/Contents/Info.plist")"
-assert_true "no report address by default" lacks "LumiereReportURL" "$OUT/build/Lumiere.app/Contents/Info.plist"
-setup_case report_address
-export LUMIERE_REPORT_URL="https://reports.example.com/a&b"
-run_release --version 2.3.4
-unset LUMIERE_REPORT_URL
-assert_eq "exit code with a report address" "0" "$RC"
-assert_eq "Info.plist report address" "https://reports.example.com/a&b" \
-    "$(/usr/libexec/PlistBuddy -c 'Print :LumiereReportURL' "$OUT/build/Lumiere.app/Contents/Info.plist")"
 
 echo "Test 3: --dry-run sends nothing"
 setup_case dry

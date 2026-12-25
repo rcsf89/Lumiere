@@ -13,9 +13,6 @@
 # LUMIERE_VERSION, when set, marks a release (scripts/release.sh sets it): it
 # replaces the version in Info.plist and removes this Mac's paths from the binary.
 #
-# LUMIERE_REPORT_URL, when set, is the HTTPS address that receives "Report a
-# problem". Without it the app only offers to copy or save the report.
-#
 # Usage:
 #   scripts/package-app.sh             build + sign, leave bundle in the scratch path
 #   scripts/package-app.sh --install   also install to ~/Applications/Lumiere.app
@@ -205,10 +202,6 @@ PLIST
 
 if [ -n "${LUMIERE_VERSION:-}" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${LUMIERE_VERSION}" "$APP_DEST/Contents/Info.plist"
-fi
-
-if [ -n "${LUMIERE_REPORT_URL:-}" ]; then
-    plutil -insert LumiereReportURL -string "$LUMIERE_REPORT_URL" "$APP_DEST/Contents/Info.plist"
 fi
 
 # macOS shows these sentences in the permission requests, in the person's language.

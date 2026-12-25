@@ -84,17 +84,8 @@ struct FailureSettingsView: View {
 @MainActor
 public final class FailureReportWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
-    private let endpoint: URL?
 
-    public init(endpoint: URL? = nil) { self.endpoint = endpoint }
-
-    /// The address `scripts/package-app.sh` wrote into Info.plist, or nil when the app was packaged without a usable one.
-    public static func configuredEndpoint(in info: [String: Any]? = Bundle.main.infoDictionary) -> URL? {
-        guard let text = info?["LumiereReportURL"] as? String,
-              let url = URL(string: text, encodingInvalidCharacters: false)
-        else { return nil }
-        return FailureDraft.sender(endpoint: url)?.endpoint
-    }
+    public init() {}
 
     public func windowWillClose(_ notification: Notification) {
         window = nil
@@ -106,7 +97,7 @@ public final class FailureReportWindow: NSObject, NSWindowDelegate {
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let view = FailureReportView(model: .shared, sender: FailureDraft.sender(endpoint: endpoint))
+        let view = FailureReportView(model: .shared)
         let panel = NSWindow(contentViewController: NSHostingController(rootView: view))
         panel.isReleasedWhenClosed = false
         panel.delegate = self
@@ -121,17 +112,14 @@ public final class FailureReportWindow: NSObject, NSWindowDelegate {
 
 struct FailureReportView: View {
     let model: FailureReportingModel
-    let sender: (any FailureReportSending)?
     var words = FailureCopy()
     @State private var draft: FailureDraft
     @State private var loadedRevision = -1
     @State private var status = ""
-    @State private var sending = false
     @State private var logFailed = false
 
-    init(model: FailureReportingModel, sender: (any FailureReportSending)?, words: FailureCopy = FailureCopy()) {
+    init(model: FailureReportingModel, words: FailureCopy = FailureCopy()) {
         self.model = model
-        self.sender = sender
         self.words = words
         _draft = State(initialValue: FailureDraft(environment: model.environment))
     }
@@ -159,9 +147,7 @@ struct FailureReportView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text(words.text("Prévia do relatório", "Report preview")).font(.headline)
-                Text(sender == nil
-                     ? words.text("Confira o conteúdo antes de copiar ou salvar.", "Review the contents before copying or saving.")
-                     : words.text("Ao enviar, você cria uma issue pública no GitHub.", "Sending creates a public GitHub issue."))
+                Text(words.text("Confira o conteúdo antes de copiar ou salvar. Nada é enviado automaticamente.", "Review the contents before copying or saving. Nothing is sent automatically."))
                     .font(.caption).foregroundStyle(.secondary)
                 ScrollView {
                     Text(verbatim: report?.preview() ?? words.error)
@@ -185,24 +171,9 @@ struct FailureReportView: View {
                     Button(words.text("Salvar como arquivo…", "Save as file…")) {
                         if let report { save(report) }
                     }.buttonStyle(SetupButtonStyle())
-                    if let sender {
-                        Button(words.text("Enviar", "Send")) {
-                            guard let report, !sending else { return }
-                            sending = true
-                            status = words.text("Enviando…", "Sending…")
-                            Task {
-                                defer { sending = false }
-                                do {
-                                    let receipt = try await sender.send(report)
-                                    status = FailureReportStrings.sentConfirmation() + " " + receipt.reference
-                                } catch { status = FailureReportStrings.sendFailure(error) }
-                            }
-                        }.buttonStyle(SetupButtonStyle(prominent: true))
-                    }
                 }.disabled(report == nil || model.busy || (draft.includeLog && loadedRevision != model.revision))
             }
         }
-        .disabled(sending)
         .padding(24).frame(minWidth: 620, minHeight: 480)
         .task(id: model.revision) { await loadLog() }
     }
