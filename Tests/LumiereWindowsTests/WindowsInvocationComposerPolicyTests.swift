@@ -28,13 +28,55 @@ struct WindowsInvocationComposerPolicyTests {
         #expect(ui.contains(#"msg == WM_CHAR && (wParam == L'\r' || wParam == L'\n')"#))
     }
 
-    @Test func imeCompositionAndPasteStayUntouched() throws {
+    @Test func imeCompositionAndPasteStayGuarded() throws {
         let ui = try repoText("Sources/CWinNative/win_ui.cpp")
         // Enter during IME composition falls through to confirm a candidate.
         #expect(ui.contains("!e->invocationComposing"))
         #expect(ui.contains("msg == WM_IME_STARTCOMPOSITION"))
-        // Validated paste path is preserved verbatim.
-        #expect(ui.contains("e->pasteRefused = !pasteInvocationText(hwnd);"))
+        #expect(ui.contains("const bool pasted=pasteInvocationText(e,hwnd,generation);"))
+        #expect(ui.contains("if (invocationLifetimeCurrent(e,hwnd,generation))"))
+        #expect(ui.contains("e->pasteRefused=!pasted;"))
+    }
+
+    @Test func clipboardRenderCannotReplaceAChangedDraftOrSelection() throws {
+        let source = try repoText("Sources/CWinNative/win_ui.cpp")
+        let begin = try #require(source.range(of: "bool pasteInvocationText(UiEngine* e"))
+        let end = try #require(source.range(of: "LRESULT CALLBACK invocationEditSubclassProc", range: begin.upperBound..<source.endIndex))
+        let paste = source[begin.lowerBound..<end.lowerBound]
+        let read = try #require(paste.range(of: "GetClipboardData(CF_UNICODETEXT)"))
+        let recheck = try #require(paste.range(of: "InvocationDraftSnapshot current;"))
+        let replace = try #require(paste.range(of: "SendMessageW(edit,EM_REPLACESEL,TRUE"))
+        #expect(read.lowerBound < recheck.lowerBound)
+        #expect(recheck.lowerBound < replace.lowerBound)
+        let validation = paste[recheck.lowerBound..<replace.lowerBound]
+        #expect(validation.contains("e->invocationDraftRevision!=beforeRevision"))
+        #expect(validation.contains("current.text!=before.text"))
+        #expect(validation.contains("current.start!=before.start || current.end!=before.end"))
+        #expect(validation.contains("canPasteIntoInvocation(e,edit,generation)"))
+        #expect(paste.contains("~ClipboardScope() { CloseClipboard(); }"))
+        #expect(paste.contains("~Locked() { GlobalUnlock(handle); }"))
+        #expect(!paste.contains("EmptyClipboard("))
+        #expect(!paste.contains("SetClipboardData("))
+        #expect(paste.contains("looksLikePartialPaste(before.text,before.start,before.end,result,observed.text)"))
+        #expect(paste.contains("restored.text==before.text && canPasteIntoInvocation(e,edit,generation)"))
+    }
+
+    @Test func pasteLifetimeAndReentrantSendAreBoundToOneComposer() throws {
+        let ui = try repoText("Sources/CWinNative/win_ui.cpp")
+        #expect(ui.contains("e->invocationEdit==edit && e->invocationGeneration==generation"))
+        #expect(ui.contains("GetForegroundWindow()==e->invocationHwnd && GetFocus()==edit"))
+        #expect(ui.contains("e->invocationPasteInProgress || !canPasteIntoInvocation(e,hwnd,generation)"))
+        #expect(ui.contains("~PasteScope() { active=false; }"))
+        #expect(ui.contains("e->invocationPasteGeneration==e->invocationGeneration"))
+        let send = try #require(ui.range(of: "if (id == ID_INV_SEND && HIWORD(wParam)==BN_CLICKED"))
+        let guardSend = try #require(ui.range(of: "if (invocationPasteBlocksSubmit(eng)) return 0;", range: send.upperBound..<ui.endIndex))
+        let readText = try #require(ui.range(of: "const std::string text = editTextUtf8(eng->invocationEdit);", range: send.upperBound..<ui.endIndex))
+        #expect(guardSend.lowerBound < readText.lowerBound)
+        let hide = try #require(ui.range(of: "void hideInvocationBar(UiEngine* e) {"))
+        let generation = try #require(ui.range(of: "++e->invocationGeneration;", range: hide.upperBound..<ui.endIndex))
+        let nowHidden = try #require(ui.range(of: "e->invocationShown = false;", range: hide.upperBound..<ui.endIndex))
+        #expect(generation.lowerBound < nowHidden.lowerBound)
+        #expect(ui.contains("++eng->invocationGeneration;"))
     }
 
     @Test func hintAndFocusOutlineAreVisible() throws {

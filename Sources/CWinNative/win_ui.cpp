@@ -33,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #pragma comment(lib, "gdiplus.lib")
@@ -287,6 +288,10 @@ struct UiEngine {
     bool invocationComposing = false;
     int invocationRows = 1;
     bool pasteRefused = false;
+    bool invocationPasteInProgress = false;
+    ULONGLONG invocationPasteGeneration = 0;
+    ULONGLONG invocationGeneration = 0;
+    ULONGLONG invocationDraftRevision = 0;
     HWND invocationVoiceBtn = nullptr;
     std::string invocationStatusText;
     bool invocationShown = false;
@@ -2898,19 +2903,64 @@ void showInvocationBar(UiEngine* e, int focusVoice);
 
 constexpr size_t kInvocationLimit = 32767;
 
-// Called only on an explicit paste in this editor; never read the clipboard at startup,
-// focus or submission. Reject the entire paste if it would replace the selection with
-// a truncated command. Normalize line endings for the native multiline EDIT, not to spaces.
-bool pasteInvocationText(HWND edit) {
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return false;
-    DWORD start=0, end=0;
-    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-    const auto length = static_cast<size_t>(GetWindowTextLengthW(edit));
-    if (start > end || end > length || length > kInvocationLimit) return false;
-    std::wstring before(length+1,L'\0');
-    before.resize(static_cast<size_t>(GetWindowTextW(edit,before.data(),static_cast<int>(before.size()))));
-    if (before.size()!=length) return false;
-    const size_t room = kInvocationLimit - (length - (end - start));
+struct InvocationDraftSnapshot {
+    DWORD start=0,end=0;
+    std::wstring text;
+};
+
+bool readInvocationDraft(HWND edit,InvocationDraftSnapshot& draft) {
+    if (!IsWindow(edit)) return false;
+    SendMessageW(edit,EM_GETSEL,reinterpret_cast<WPARAM>(&draft.start),reinterpret_cast<LPARAM>(&draft.end));
+    const auto length=static_cast<size_t>(GetWindowTextLengthW(edit));
+    if (draft.start>draft.end || draft.end>length || length>kInvocationLimit) return false;
+    draft.text.assign(length+1,L'\0');
+    draft.text.resize(static_cast<size_t>(GetWindowTextW(edit,draft.text.data(),static_cast<int>(draft.text.size()))));
+    return draft.text.size()==length;
+}
+
+bool invocationLifetimeCurrent(UiEngine* e,HWND edit,ULONGLONG generation) {
+    return e && !e->stopRequested.load() && e->invocationShown &&
+        e->invocationHwnd && e->invocationEdit==edit && e->invocationGeneration==generation &&
+        IsWindowVisible(edit);
+}
+
+bool canPasteIntoInvocation(UiEngine* e,HWND edit,ULONGLONG generation) {
+    return invocationLifetimeCurrent(e,edit,generation) &&
+        GetForegroundWindow()==e->invocationHwnd && GetFocus()==edit;
+}
+
+bool invocationPasteBlocksSubmit(const UiEngine* e) {
+    return e->invocationPasteInProgress && e->invocationPasteGeneration==e->invocationGeneration;
+}
+
+// A failed native replacement may be a truncated prefix, or may be another
+// edit that arrived reentrantly. Only the former is a candidate for rollback.
+constexpr bool looksLikePartialPaste(std::wstring_view before,size_t start,size_t end,
+                                    std::wstring_view pasted,std::wstring_view observed) {
+    if (start>end || end>before.size()) return false;
+    const size_t suffix=before.size()-end;
+    if (observed.size()<start+suffix) return false;
+    const size_t inserted=observed.size()-start-suffix;
+    return inserted<=pasted.size() && observed.substr(0,start)==before.substr(0,start) &&
+        observed.substr(start,inserted)==pasted.substr(0,inserted) &&
+        observed.substr(start+inserted)==before.substr(end);
+}
+static_assert(looksLikePartialPaste(L"abc",1,2,L"XYZ",L"aXc"));
+static_assert(looksLikePartialPaste(L"abc",1,2,L"XYZ",L"ac"));
+static_assert(!looksLikePartialPaste(L"abc",1,2,L"XYZ",L"new draft"));
+static_assert(!looksLikePartialPaste(L"abc",1,2,L"XYZ",L"aXZc"));
+static_assert(!looksLikePartialPaste(L"abc",2,4,L"XYZ",L"abc"));
+
+// Called only on an explicit paste in the focused editor; never read the
+// clipboard at startup, focus or submission. Normalize CR/LF while bounding
+// the entire replacement; never submit an unverified/truncated command.
+bool pasteInvocationText(UiEngine* e,HWND edit,ULONGLONG generation) {
+    if (!canPasteIntoInvocation(e,edit,generation) || !IsClipboardFormatAvailable(CF_UNICODETEXT)) return false;
+    const ULONGLONG beforeRevision=e->invocationDraftRevision;
+    InvocationDraftSnapshot before;
+    if (!readInvocationDraft(edit,before) || e->invocationDraftRevision!=beforeRevision ||
+        !canPasteIntoInvocation(e,edit,generation)) return false;
+    const size_t room=kInvocationLimit-(before.text.size()-(before.end-before.start));
     std::wstring result;
     {
         if (!OpenClipboard(edit)) return false;
@@ -2939,27 +2989,56 @@ bool pasteInvocationText(HWND edit) {
     // allow the old draft to be sent. Verify the whole replacement, including
     // Unicode, rather than assuming a native EDIT accepted it without truncation.
     if (result.empty()) return false;
-    std::wstring expected=before;
-    expected.replace(start,end-start,result);
+    std::wstring expected=before.text;
+    expected.replace(before.start,before.end-before.start,result);
     if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,expected.c_str(),
         static_cast<int>(expected.size()),nullptr,0,nullptr,nullptr)) return false;
-    SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(result.c_str()));
-    std::wstring observed(static_cast<size_t>(GetWindowTextLengthW(edit))+1,L'\0');
-    observed.resize(static_cast<size_t>(GetWindowTextW(edit,observed.data(),static_cast<int>(observed.size()))));
-    if (observed!=expected) {
-        SetWindowTextW(edit,before.c_str());
-        SendMessageW(edit,EM_SETSEL,start,end);
-        return false;
+    // GetClipboardData may request delayed rendering from another thread.
+    // Revalidate the same editor lifetime, original text and selection after
+    // the clipboard has been closed. Never overwrite a newer draft/selection.
+    InvocationDraftSnapshot current;
+    if (!canPasteIntoInvocation(e,edit,generation) || !readInvocationDraft(edit,current) ||
+        e->invocationDraftRevision!=beforeRevision || current.text!=before.text ||
+        current.start!=before.start || current.end!=before.end ||
+        !canPasteIntoInvocation(e,edit,generation)) return false;
+    SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(result.c_str()));
+    InvocationDraftSnapshot observed;
+    if (!canPasteIntoInvocation(e,edit,generation) || !readInvocationDraft(edit,observed) ||
+        !canPasteIntoInvocation(e,edit,generation)) return false;
+    if (observed.text==expected) return true;
+
+    // Do not restore an old snapshot into another composer or over a newer
+    // edit. If the replacement changed only the selected span to a prefix
+    // of our input, and no competing edit notification was seen, restore it.
+    if (observed.text!=before.text && e->invocationDraftRevision-beforeRevision<=1 &&
+        looksLikePartialPaste(before.text,before.start,before.end,result,observed.text)) {
+        InvocationDraftSnapshot restored;
+        if (SetWindowTextW(edit,before.text.c_str()) &&
+            canPasteIntoInvocation(e,edit,generation) && readInvocationDraft(edit,restored) &&
+            restored.text==before.text && canPasteIntoInvocation(e,edit,generation))
+            SendMessageW(edit,EM_SETSEL,before.start,before.end);
     }
-    return true;
+    return false;
 }
 
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
     if (msg == WM_PASTE) {
-        e->pasteRefused = !pasteInvocationText(hwnd);
-        InvalidateRect(e->invocationHwnd,nullptr,FALSE);
+        const ULONGLONG generation=e->invocationGeneration;
+        if (e->invocationPasteInProgress || !canPasteIntoInvocation(e,hwnd,generation)) return 0;
+        struct PasteScope { bool& active; ~PasteScope() { active=false; } } scope{e->invocationPasteInProgress};
+        // Even a new composer must not nest a second clipboard transaction.
+        // Submission/status fencing below applies only to the original draft.
+        e->invocationPasteGeneration=generation;
+        e->invocationPasteInProgress=true;
+        const bool pasted=pasteInvocationText(e,hwnd,generation);
+        // Hiding/reopening the composer invalidates this paste. Do not write
+        // a status into the next composer, even if its HWND is reused.
+        if (invocationLifetimeCurrent(e,hwnd,generation)) {
+            e->pasteRefused=!pasted;
+            InvalidateRect(e->invocationHwnd,nullptr,FALSE);
+        }
         return 0;
     }
     if (msg == WM_IME_STARTCOMPOSITION) e->invocationComposing = true;
@@ -3101,7 +3180,10 @@ void positionInvocationBar(HWND hwnd, HMONITOR display = nullptr) {
 void showInvocationBar(UiEngine* e, int focusVoice) {
     closeTrainingPreview(e);
     if (!e->invocationHwnd) return;
-    if (!e->invocationShown) SetWindowTextW(e->invocationEdit, L"");
+    if (!e->invocationShown) {
+        ++e->invocationGeneration;
+        SetWindowTextW(e->invocationEdit,L"");
+    }
     positionInvocationBar(e->invocationHwnd);
     applyInvocationAppearance(e);
     ShowWindow(e->invocationHwnd, SW_SHOW);
@@ -3114,6 +3196,7 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
 
 void hideInvocationBar(UiEngine* e) {
     // Clearing the EDIT generates EN_CHANGE. Do not redisplay it during teardown.
+    ++e->invocationGeneration;
     e->invocationShown = false;
     e->invocationRows = 1;
     e->pasteRefused = false;
@@ -3131,7 +3214,7 @@ void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationL
     FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
     Font font(&family, S(hwnd, 10.5f), FontStyleRegular, UnitPixel);
     SolidBrush ink(colorFromRgb(barText(e,true)));
-    const std::wstring status = e->pasteRefused ? L"Texto n\u00e3o colado. Reduz o texto ou volta a tentar." : e->invocationStatusText.empty()
+    const std::wstring status = e->pasteRefused ? L"Colagem n\u00e3o validada. Rev\u00ea o texto ou volta a tentar." : e->invocationStatusText.empty()
         ? L"Enter envia \u00b7 Shift+Enter linha nova \u00b7 Esc fecha" : wideFromUtf8(e->invocationStatusText);
     StringFormat fmt;
     fmt.SetLineAlignment(StringAlignmentCenter);
@@ -3292,7 +3375,8 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         int id = LOWORD(wParam);
         if (id==ID_INV_EDIT && HIWORD(wParam)==EN_CHANGE && eng->invocationShown &&
             reinterpret_cast<HWND>(lParam)==eng->invocationEdit) {
-            eng->pasteRefused=false;
+            ++eng->invocationDraftRevision;
+            if (!invocationPasteBlocksSubmit(eng)) eng->pasteRefused=false;
             const auto lines=SendMessageW(eng->invocationEdit,EM_GETLINECOUNT,0,0);
             const int rows=lines>3 ? 3 : lines>1 ? static_cast<int>(lines) : 1;
             if (rows!=eng->invocationRows) {
@@ -3304,6 +3388,9 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (id == ID_INV_SEND && HIWORD(wParam)==BN_CLICKED && eng->invocationShown) {
+            // A reentrant native message during delayed clipboard rendering
+            // or replacement verification must never submit a partial draft.
+            if (invocationPasteBlocksSubmit(eng)) return 0;
             const std::string text = editTextUtf8(eng->invocationEdit);
             if (text.find_first_not_of(" \t\r\n")==std::string::npos) {
                 SetFocus(eng->invocationEdit);
@@ -3396,6 +3483,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
     if (msg == WM_DESTROY) {
         if (eng) {
+            ++eng->invocationGeneration;
             eng->invocationHwnd = nullptr;
             eng->invocationLabel = nullptr;
             eng->invocationEdit = nullptr;
