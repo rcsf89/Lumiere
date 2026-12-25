@@ -232,8 +232,8 @@ public struct ProviderConnectionTester: Sendable {
                     return failure
                 }
                 return Self.report(providerID: entry.id, isSuccess: true, message: appText(
-                    "A chave e o modelo estão disponíveis no Go. Não foi enviada nenhuma mensagem. Para evitar cobranças após o limite, mantém «Use balance» desligado na consola do OpenCode.",
-                    "The Go key and model are available. No message was sent. To prevent charges beyond plan limits, keep Use balance off in the OpenCode console."),
+                    "Go verificado agora, sem geração. Custo zero não garantido; desliga «Use balance».",
+                    "Go access and model verified now, without generation. Zero future cost is not guaranteed; keep Use balance off in the OpenCode console."),
                     checkedEndpoint: OpenCodePlan.go.models.path)
             }
         }

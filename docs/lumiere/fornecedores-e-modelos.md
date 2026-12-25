@@ -4,7 +4,7 @@ The key field is blank when you return to settings. If the interface says a key 
 
 ### OpenCode Go or API balance?
 
-To use an **OpenCode Go** subscription, choose that plan, not “OpenCode” with API balance or “OpenRouter”. In settings, the Go check queries subscription usage and the model catalog for the same account. These are two read-only requests with the same key: they do not send a message, open the microphone or use another balance for testing.
+To use an **OpenCode Go** subscription, choose that plan, not “OpenCode” with API balance or “OpenRouter”. In settings, **“Modelos Go”** (Go models) only queries the model catalog with the entered or saved key. Listing or selecting a model does not verify the subscription, remaining quota or billing eligibility. **“Testar ligação”** (Test connection) checks subscription usage and the selected model in the Go catalog with the same key. These two read-only requests do not send a message, open the microphone or use API balance for testing. A successful test is a snapshot: it does not run the selected model, verify the console's billing setting, guarantee future quota or rule out charges on subsequent requests.
 
 A model listed on a public page is not necessarily available to your key or compatible with this client. If the selection is rejected, keep the key and choose another permitted identifier. Kimi K3 (kimi-k3) returned a written response in Rui's configuration; this is not a guarantee for other accounts or for speech or vision. A catalog lookup does not prove that the model responded.
 

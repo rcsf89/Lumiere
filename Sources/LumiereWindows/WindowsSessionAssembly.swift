@@ -1733,7 +1733,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                     entry.id.utf8.allSatisfy { (33...126).contains($0) }
             }.prefix(512))
             report(choices.isEmpty ? "O plano não devolveu modelos de texto compatíveis." :
-                       "Escolhe um modelo do teu plano Go.", models: choices)
+                       "Só catálogo: não valida subscrição, quota nem custos. Testa a ligação.", models: choices)
         case .unavailable(let result): report(result.messagePtBR)
         }
     }

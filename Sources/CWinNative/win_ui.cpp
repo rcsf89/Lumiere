@@ -6252,7 +6252,7 @@ void lumiere_win_ui_settings_set_go_models(void* handle,const char* request_id_u
         if (ok) e->goModelsLoadedID=id;
         SetWindowTextW(e->settingsGoModelsButton,ok ? L"Escolher modelo" : L"Modelos Go");
         e->settingsStatusOk=ok ? 1 : 0;
-        e->settingsStatusText=ok ? "Lista recebida. Abre 'Escolher modelo'." :
+        e->settingsStatusText=ok ? "Só catálogo: não valida subscrição, quota nem custos. Testa a ligação." :
             (message.empty() ? "N\u00e3o foi poss\u00edvel obter a lista do plano Go." : message);
         InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
     });
