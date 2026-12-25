@@ -249,3 +249,30 @@ typed no-model smoke case as the first actual GUI scenario after offline
 gates. The isolated formatter and previous native probes are distinct
 from repository test execution and must not be added together as an
 application test count. No prior authorisation gate is waived.
+
+## Addendum: diagnostic record control characters - 20:14 and 20:39 UTC
+
+- `98a3646` escapes C0/C1 terminal controls and Unicode line/paragraph
+  separators in both diagnostic fields, retaining the existing redaction
+  order, literal escape handling and ordinary Unicode. A direct native
+  Swift 6.4.4 formatter fixture reproduced the baseline controls and
+  checked all 67 scalar values in the specified ranges, individually and
+  combined. Two Swift files parsed and ten static assertions passed;
+  two added repository regressions remain unexecuted.
+  [Control-character QA](WINDOWS-DIAGNOSTIC-CONTROL-ESCAPES-QA.md).
+- `3808a86` extends the same formatter to the exact 12 Unicode
+  Bidi_Control scalars without escaping ordinary RTL letters or join
+  controls. A second direct native fixture reproduced the baseline and
+  verified visible escape bytes for all 12 controls; eight neighbouring
+  non-Bidi_Control scalars, Portuguese/Hebrew/Arabic text and emoji were
+  preserved. Two Swift files parsed; two added repository regressions
+  remain unexecuted. [Bidirectional-control QA](WINDOWS-DIAGNOSTIC-BIDI-CONTROLS-QA.md).
+
+Both standalone probes compiled and exited 0 using synthetic inputs, not
+real logs, provider metadata, credentials, the application or a VM.
+Neither is a full package test or evidence of actual terminal rendering.
+After the authorised build, run the four new repository regressions and,
+if separately approved, a dummy terminal/log-reader case; do not share
+personal logs. Diagnostics bypassing this sink, arbitrary private text,
+natural RTL ordering and confusable characters remain outside these
+specific corrections. No prior QA or authorisation gate is waived.
