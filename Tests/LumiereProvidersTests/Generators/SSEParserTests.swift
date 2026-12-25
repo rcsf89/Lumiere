@@ -61,6 +61,44 @@ struct SSEParserTests {
         #expect(events == [SSEEvent(event: "done", data: "ok")])
     }
 
+    @Test func emptyDataLinesCannotEvadeTheEventByteLimit() throws {
+        var parser = SSEParser(maxBufferBytes: 1024)
+        for _ in 0..<1024 {
+            #expect(try parser.feed(Data("data:\n".utf8)).isEmpty)
+        }
+        #expect(throws: LumiereError.self) {
+            _ = try parser.feed(Data("data:\n".utf8))
+        }
+    }
+
+    @Test func countsUTF8AndSeparatorsInTheEventLimitAndResetsAfterDispatch() throws {
+        let field = Data("data: é\r\n".utf8) // two payload bytes and one LF
+        var parser = SSEParser(maxBufferBytes: 1024)
+        for _ in 0..<341 {
+            #expect(try parser.feed(field).isEmpty)
+        }
+        #expect(try parser.feed(Data("data:\r\n".utf8)).isEmpty) // exactly 1,024 buffered bytes
+        let first = try parser.feed(Data("\r\n".utf8))
+        #expect(first.count == 1)
+        #expect(first.first?.data.utf8.count == 1023)
+        #expect(first.first?.data == String(repeating: "é\n", count: 341))
+        #expect(try parser.feed(Data("data: [DONE]\n\n".utf8)) == [SSEEvent(data: "[DONE]")])
+
+        for _ in 0..<341 {
+            #expect(try parser.feed(field).isEmpty)
+        }
+        #expect(throws: LumiereError.self) {
+            _ = try parser.feed(Data("data: a\n".utf8)) // 1,023 + 2 over limit
+        }
+    }
+
+    @Test func preservesEmptyDataEventAndIgnoresCommentOnlyEvents() throws {
+        var parser = SSEParser(maxBufferBytes: 1024)
+        #expect(try parser.feed(Data(": comment\n\n".utf8)).isEmpty)
+        #expect(try parser.feed(Data("data:\n\n".utf8)) == [SSEEvent(data: "")])
+        #expect(try parser.feed(Data("data: um\ndata:\ndata: dois\n\n".utf8)) == [SSEEvent(data: "um\n\ndois")])
+    }
+
     @Test func throwsWhenBufferExceedsLimit() {
         var parser = SSEParser(maxBufferBytes: 1024)
         let oversized = Data(repeating: UInt8(ascii: "a"), count: 1025)

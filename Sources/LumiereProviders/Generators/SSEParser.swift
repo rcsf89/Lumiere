@@ -28,10 +28,9 @@ public struct SSEParser: Sendable {
     private var lineBuffer = Data()
     private var pendingCR = false
     private var currentEvent: String?
-    private var currentDataLines: [String] = []
+    private var currentData = Data()
     private var currentID: String?
     private var currentRetry: Int?
-    private var currentEventBytes = 0
 
     public init(maxBufferBytes: Int = defaultMaxBufferBytes) {
         self.maxBufferBytes = max(1024, maxBufferBytes)
@@ -128,12 +127,15 @@ public struct SSEParser: Sendable {
         case "event":
             currentEvent = String(value)
         case "data":
-            let valueString = String(value)
-            currentEventBytes += valueString.utf8.count
-            if currentEventBytes > maxBufferBytes {
+            // SSE appends one LF for every data field, even an empty one.
+            // Count it before allocation; neither the number of fields nor
+            // their separators may evade the byte limit.
+            let fieldBytes = value.utf8.count
+            guard fieldBytes < maxBufferBytes - currentData.count else {
                 throw LumiereError.decoding("SSE event exceeded maximum buffer size (\(maxBufferBytes) bytes)")
             }
-            currentDataLines.append(valueString)
+            currentData.append(contentsOf: value.utf8)
+            currentData.append(0x0A)
         case "id":
             if !value.contains("\u{0000}") {
                 currentID = String(value)
@@ -153,20 +155,19 @@ public struct SSEParser: Sendable {
     private mutating func dispatchEvent() -> SSEEvent? {
         defer {
             currentEvent = nil
-            currentDataLines.removeAll(keepingCapacity: true)
+            currentData.removeAll(keepingCapacity: true)
             currentRetry = nil
-            currentEventBytes = 0
         }
 
         // Per SSE spec, dispatch only if at least one data field was received
         // (even if empty, e.g. `data:`).
-        guard !currentDataLines.isEmpty else {
+        guard !currentData.isEmpty else {
             return nil
         }
 
         return SSEEvent(
             event: currentEvent,
-            data: currentDataLines.joined(separator: "\n"),
+            data: String(decoding: currentData.dropLast(), as: UTF8.self),
             id: currentID,
             retry: currentRetry
         )
