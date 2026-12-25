@@ -2,6 +2,11 @@
 
 **All runtime tests below are pending. Do not start them without Rui's authorisation after the Phase A review.** Permission to develop and save code is not permission to run the project.
 
+## Latest compile-only QA attempt (25/12/2026)
+
+- Minimal Swift control and the pinned `269dd4f` manifest passed (16 targets, zero package dependencies), but compilation was interrupted after `[22/119] Compiling CWinNative audio.cpp` (exit `-1`). The cause remains undetermined; no tests or application were run. [QA record](WINDOWS-QA-2026-12-25-269dd4f.md).
+- [ ] Diagnose the incomplete build in an authorized QA environment without changing security protections. Complete compilation of production and test targets before separately authorized regression execution. Earlier successful builds and manifest validation do not close this gate.
+
 ## Security gate and test environment
 
 - [ ] Review changes and dependencies of the pinned revision; confirm CI remains disabled and the build does not execute unreviewed scripts.

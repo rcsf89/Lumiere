@@ -1,5 +1,10 @@
 # Change history — Lumière
 
+## 25/12/2026 - Isolated Windows compilation attempt
+
+- Swift 6.4.4 passed the minimal control and evaluated the package manifest for `269dd4f` (16 targets, no package dependencies). The compile-only run reached `[22/119] Compiling CWinNative audio.cpp`, then stopped progressing. The eight processes belonging to this build were terminated; the recorded exit code was `-1`, not a successful build or a source/compiler diagnosis.
+- Security event logs consulted did not establish the cause. No application, automated tests or VM were run. See the [isolated QA record](WINDOWS-QA-2026-12-25-269dd4f.md).
+
 ## 25/12/2026 — Project-wide Lumiere rename
 
 - All targets, imports, file names, development executables, native symbols, session/technical identifiers, installer and tests were aligned with the Lumiere identity. License, NOTICE, credits and history were retained.

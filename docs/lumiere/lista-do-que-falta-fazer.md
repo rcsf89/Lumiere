@@ -8,16 +8,18 @@
 - QA3 does not establish speech, application control, privacy or installer operation. The automated tests did not run at that stage because the test target failed to compile.
 - The current revision is source code, not a built product or installer. The VM has full network access by previous choice; network isolation is unproven.
 
+- Latest isolated QA attempt, 25 December: the manifest of `269dd4f` passed, but the compile-only run did not complete; no tests or application were run. The later `764df85` commit only changes documentation. See the [QA record](WINDOWS-QA-2026-12-25-269dd4f.md).
+
 Key: **[Code]** implemented/reviewed statically, not yet validated at runtime; **[Missing]** implementation or preparation still needed; **[Validate]** a trial to perform later. Integrated code is not a finished product.
 
 ## P0 — speech, UI and providers
 
 ### 1. European Portuguese speech
 - **[Code]** WinRT/SAPI synthesis with exclusively PT-PT installed voices, exact selection, reading responses aloud, retaining written responses on failure and cancellation. No PT-BR or cloud fallback without explicit choice.
-- **[Code]** WASAPI input; “A ouvir” (listening) only after the device opens; remote transcription with correct format/limits and stale transcripts discarded. The local Whisper mechanism is connected to verified resources.
+- **[Code]** WASAPI input; "A ouvir" (listening) only after the device opens; remote transcription with correct format/limits and stale transcripts discarded. The local Whisper path requires a reviewed, bundled engine, approval manifest and model; it is unavailable in the normal build.
 - **[Code]** Prelisten ring buffer scoped by generation and cleared immediately, a standalone PT-PT wake controller not connected to the Windows app (`WindowsWakeAndPreListen.swift`), NLMS acoustic echo cancellation with double-talk detection and divergence guard connected to WASAPI channels (`WindowsEchoCanceller.swift`, `WindowsAudio.swift`, `WindowsSessionAssembly.swift`), plus synthesis pause/resume at the exact sentence/character offset while retaining written responses and the PT-PT restriction (`WindowsSpeechResumeState.swift`). Unit tests in `WindowsVoiceAdvancedTests.swift`. Not yet validated on hardware/in a VM.
-- **[Code]** Speech and dictation configuration under **“Definições → Voz”** expanded to support **“Ouvir com Azure (STT)”** (5 hours/month on Free F0 using the same key and region as neural TTS; disabled in local mode, `.localOnly`) and **“Whisper Local (Offline)”**, with 3 selectable GGML profiles (`ggml-base.bin`, `ggml-small-q5_1.bin`, `ggml-large-v3-turbo-q5_0.bin`) and a user-configurable local directory (no binaries or weights in Git). Full documentation: [Speech and dictation](voz-e-ditado.md).
-- [ ] **[Missing]** Local Whisper engine and weights obtained/approved by the user in the configured directory (or bundled in a future verified package). Without them, offline local dictation is unavailable at runtime. Prepare an installed PT-PT voice and VM audio when authorized.
+- **[Code]** Speech and dictation settings support explicit opt-in Azure AI Speech STT outside local-only mode (`.localOnly`). Local Whisper is unavailable in the normal build; the legacy GGML profile/folder controls are hidden or disabled and saved preferences have no effect. Full documentation: [Speech and dictation](voz-e-ditado.md).
+- [ ] **[Missing]** A reviewed and approved x64 distribution containing the Whisper engine, approval manifest and compatible bundled model. Installing an engine or weights in a user-selected folder does not enable local dictation in the normal build. Prepare an installed PT-PT voice and VM audio when authorized.
 - [ ] **[Validate]** Audible PT-PT speech, pronunciation, recognition, noise, silence, music, AEC on real hardware, audible pause/resume, interruption, latency and voice failure/removal. Never silently fall back to another variety.
 
 - [ ] **[Missing]** Connect and review an on-device recognizer and an explicit wake-word opt-in before testing hands-free activation. Controller unit tests do not establish microphone capture or an end-to-end wake session.
