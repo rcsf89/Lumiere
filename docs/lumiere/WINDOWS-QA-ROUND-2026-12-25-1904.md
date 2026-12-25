@@ -358,3 +358,50 @@ clipboard formats. No paste transaction, latency, native undo retention
 or arbitrary third-party mutation guarantee is established.
 No real clipboard contents, application or VM were opened in this round;
 repository execution and physical validation remain pending.
+
+## Addendum: UI Automation enumeration and WinEvent lifetime - 21:10-21:19 UTC
+
+Local range `e2d9b9aba3e891a99c610f8308542eeb4994b5be..870a3286cc7ab002817df20a3f4a8fbedcdcead0`.
+
+- `bab3766` rechecks the existing UI Automation visit, emitted-node
+  and deadline budgets before first-child/next-sibling/deferred-page
+  calls and after recursion, marking partial results truncated without
+  widening target scope. Evidence: five C++ constexpr assertions,
+  13 integrated [walk-budget source checks](../../scripts/tests/lumiere-uia-walk-budget.Tests.ps1),
+  five separately verified exact invariants and MSVC/clang-cl
+  syntax-only success. The 600 ms visible-page deadline is a scheduling
+  limit, not a hard end-to-end timeout: an in-flight COM request and
+  other phases can exceed it. Microsoft's documented UI Automation 2
+  default connection and transaction timeouts are two and twenty
+  seconds respectively, not this application's measured latency.
+- `870a328` gives the WinEvent caller and installing worker independent
+  ownership of retained callback state. Stop closes admission first,
+  signals a persistent event, avoids self-join, and may return while
+  an already-admitted callback finishes safely; the worker cleans up
+  its own hooks/entries before releasing ownership. Swift handles
+  termination before handle publication and discards late events.
+  The [pure C++ fixture](../../scripts/tests/fixtures/lumiere-winevent-lifetime.cpp)
+  actually ran and reported 13 ownership/lifetime checks; 17
+  [source assertions](../../scripts/tests/lumiere-winevent-lifetime.Tests.ps1)
+  were rerun, four exact comparisons verified, C++ syntax and Swift
+  frontend parse passed. Independent review was favourable. These are
+  not live WinEvent hooks, UIA calls or Swift/native interop tests;
+  the five-second stop wait does not bound an indefinitely blocked
+  worker's total lifetime.
+
+Both detailed test plans are in the
+[host-lifetime QA note](../windows-host-lifetime.md). After the authorised
+clean build and offline regressions, use only an isolated synthetic
+provider/target: take a normal responsive snapshot, delay a child or
+sibling request beyond the page deadline, and repeat with a normal
+target immediately after. Compare provider enumeration counts, visited
+and emitted nodes and the truncated flag; record elapsed request time
+and Stop responsiveness separately from these counts. Check that the
+front end remains usable, no stale or mis-scoped snapshot/callback
+reaches a replacement request, no duplicate watcher survives normal
+completion, and delayed startup/stop and in-flight callbacks release
+context exactly once without self-join. These are pending acceptance
+criteria, not measured behaviour. A stalled provider cannot always
+be interrupted, and an already-admitted callback may finish safely.
+No real target, hook/interop session, application or VM was opened;
+no earlier authorisation gate is waived.
