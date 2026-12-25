@@ -217,3 +217,35 @@ no-model profile. Actual actor/provider timing, WTS/power delivery,
 audio/capture and real Ollama/LM Studio compatibility remain separate
 authorised trials. Do not warm, load, evict or retain models on the
 operator's behalf merely to validate the residency proposal.
+
+## Addendum: diagnostic privacy and local fallback - 19:45-19:55 UTC
+
+Final review of the local range
+`4a2f2e0c9162a3389353af548713439c98fd4376..0fd73dbe21d41cccd02fdf96bc4171c45812438f`:
+
+| Commit | Change and verified evidence |
+| --- | --- |
+| `eab5d92` | Documentation-only integration of the preceding addendum. No additional application or test result. |
+| `629face` | Four shared coordinator diagnostic messages no longer format the Windows executable identity, which can include private paths outside the masked profile. They use a positive process ID or an unknown marker; matching, execution and non-Windows bundle IDs remain unchanged. Six Swift files parsed and ten static checks passed. An isolated native Swift fixture using the actual formatting/redaction code compiled and ran with exit 0, reproduced five synthetic identities in the baseline output and confirmed they were absent from the patched output. Positive, unknown, negative and missing PID cases were also checked. This is not evidence that personal paths had been logged on anyone's computer. Three Windows regression declarations and one conditional non-Windows declaration were added; 13 existing expectations were updated. None of those repository tests ran. [Diagnostic identity QA](WINDOWS-DIAGNOSTIC-APP-IDENTITY-QA.md) |
+| `0fd73db` | The existing Ollama `/api/tags` fallback is selected by validated local server kind, not provider alias. A recognised renamed Ollama may use the existing once-only 404 fallback on its keyless numeric loopback origin; an LM Studio alias named ollama cannot inherit it. Eight source-policy assertions and two Swift parses passed. Two additional MockHTTPTransport repository regressions were added but not executed; no actual server or remote route was accessed. [Catalogue diagnostics and fallback QA](WINDOWS-LOCAL-MODEL-CATALOG-DIAGNOSTICS-QA.md) |
+
+Independent static review of `ae60ab7..629face` found no new critical
+issue within the reviewed scope and identified the literal-alias fallback
+defect corrected in `0fd73db`. This is not certification of every
+diagnostic/CLI surface or the final application. An executable PID is a
+transient correlation value, not permanent anonymisation. No existing
+personal logs were read, deleted or redacted retroactively. No model,
+credential, network, application, VM or full repository suite was used in
+this review.
+
+After the authorised clean build, run the new identity and existing
+direct-writing/menu regressions with synthetic paths, and the new local
+fallback MockHTTPTransport cases (renamed Ollama, native 404, differently
+typed alias, keyed/non-loopback rejection). Confirm only PID/unknown
+appears in the four affected messages of a dummy Windows fixture; no
+private logs should be shared to demonstrate it. Maintain the prior
+[Windows QA handoff](WINDOWS-QA-HANDOFF-2026-12-25.md), including the explicit
+typed no-model smoke case as the first actual GUI scenario after offline
+gates. The isolated formatter and previous native probes are distinct
+from repository test execution and must not be added together as an
+application test count. No prior authorisation gate is waived.
