@@ -97,7 +97,7 @@ No test execution or application launch is implicit in this gate. Monitor real c
 
 After a verified green build and explicit permission, run the regression suite in the isolated QA environment. Use the same reviewed checkout and toolchain. Record passed, failed, excluded and skipped tests; do not infer counts from earlier revisions. Use fixtures and synthetic data; no personal credentials or access to the owner's apps. If any test requires physical or external services, separate it from offline validation.
 
-Prioritize failure-sensitive paths: session lock/unlock microphone fencing; password and consent gates; interrupted/filtered and incomplete provider output; Windows clock preference and invalid wheel distances; UI Automation navigation and stale-window boundaries; wake-word/listening lifecycle; local speech engine availability and fail-closed provider routing. Test both supported and absent voice resources.
+Prioritize failure-sensitive paths: session lock/unlock microphone fencing; password and consent gates; interrupted/filtered and incomplete provider output; Windows clock preference and invalid wheel distances; UI Automation navigation and stale-window boundaries; wake-controller unit tests (not an end-to-end Windows wake session); local speech engine availability and fail-closed provider routing. Test both supported and absent voice resources.
 
 ### Gate D — application smoke test, separately authorized
 

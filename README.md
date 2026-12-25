@@ -8,6 +8,8 @@ The previous revision passed the Windows build and 4,081 automated tests, with o
 
 Voice status: local Windows WinRT/SAPI `pt-PT` text-to-speech is the local speech output. Dictation currently requires an explicitly enabled remote provider (Azure AI Speech or an OpenAI-compatible transcription endpoint) outside local-only mode; explicitly enabled Azure speech or dictation takes precedence over the local voice or the configured provider's dictation. Local Whisper speech-to-text is not included in the normal build, and its folder/profile controls are hidden or disabled; any stored preference has no effect.
 
+**Not available in the Windows app:** Saying the wake phrase does not start a session. The wake controller has no on-device recognizer connected to it. The app also does not check for, download or install updates automatically. Update staging code exists, but it is not connected to a Windows release feed or installer.
+
 ## Documentation
 
 - [Construction plan](docs/lumiere/plano-construcao.md)
