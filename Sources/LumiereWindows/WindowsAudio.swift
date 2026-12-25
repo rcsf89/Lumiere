@@ -337,7 +337,14 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
             // Drain only at natural completion. Interruption/invalid output
             // must discard pending samples rather than replay the old tail.
             if let opened, !Task.isCancelled, lock.withLock({ !slot.interrupted }) {
-                lumiere_win_audio_output_drain(opened)
+                let result = lumiere_win_audio_output_drain(opened)
+                guard result == 1 else {
+                    if Task.isCancelled || lock.withLock({ slot.interrupted }) { return }
+                    // Defer closes this endpoint and resets the echo reference.
+                    // A subsequent explicit reply opens the current default device;
+                    // never replay an uncertain tail on a different device.
+                    throw LumiereError.system(operation: "audio.output.drain", code: result)
+                }
                 lock.withLock {
                     if current === slot, !slot.interrupted { slot.drained = true }
                 }

@@ -82,7 +82,8 @@ int lumiere_win_has_microphone(void);
 // --- WASAPI audio output ---------------------------------------------------
 void* lumiere_win_audio_output_open(int sample_rate, int channels);
 int lumiere_win_audio_output_write(void* handle, const int16_t* samples, size_t sample_count);
-void lumiere_win_audio_output_drain(void* handle);
+// 1 = queue drained, 0 = stopped, -1 = error or drain timeout.
+int lumiere_win_audio_output_drain(void* handle);
 void lumiere_win_audio_output_stop(void* handle);
 void lumiere_win_audio_output_close(void* handle);
 

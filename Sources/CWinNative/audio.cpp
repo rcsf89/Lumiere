@@ -345,10 +345,12 @@ static int outputWriteOnOwner(void* handle, const int16_t* samples, size_t sampl
     }
 }
 
-static void outputDrainOnOwner(void* handle) {
+static int outputDrainOnOwner(void* handle) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
-        if (!state || !state->started) return;
+        if (!state) return -1;
+        if (state->stop.load(std::memory_order_relaxed)) return 0;
+        if (!state->started) return -1;
         const double bufferSeconds = state->srcRate > 0
             ? static_cast<double>(state->bufferFrames) / state->srcRate
             : 1.0;
@@ -358,17 +360,24 @@ static void outputDrainOnOwner(void* handle) {
         std::lock_guard<std::mutex> lock(state->mutex);
         while (!state->stop.load(std::memory_order_relaxed)) {
             UINT32 padding = 0;
-            if (FAILED(state->client->GetCurrentPadding(&padding))) return;
+            // A disconnected or reconfigured endpoint can fail here even though
+            // every preceding write succeeded. Do not report a drained stream.
+            if (FAILED(state->client->GetCurrentPadding(&padding))) return -1;
             if (padding == 0) {
                 // Some shared-mode devices still hold the final ~50 ms after
                 // padding falls to zero. A stop interrupts this short tail.
                 for (int i = 0; i < 8 && !state->stop.load(std::memory_order_relaxed); ++i) Sleep(10);
-                return;
+                if (state->stop.load(std::memory_order_relaxed)) return 0;
+                // Check once more after the tail in case the endpoint was unplugged.
+                if (FAILED(state->client->GetCurrentPadding(&padding)) || padding != 0) return -1;
+                return 1;
             }
-            if (std::chrono::steady_clock::now() >= deadline) break;
+            if (std::chrono::steady_clock::now() >= deadline) return -1;
             Sleep(10);
         }
+        return 0;
     } catch (...) {
+        return -1;
     }
 }
 
@@ -427,11 +436,12 @@ int lumiere_win_audio_output_write(void* handle, const int16_t* samples, size_t 
     } catch (...) { return -1; }
 }
 
-void lumiere_win_audio_output_drain(void* handle) {
+int lumiere_win_audio_output_drain(void* handle) {
     try {
         auto* out = static_cast<ThreadOwnedOutput*>(handle);
-        if (out) out->lane.invoke([&]{ outputDrainOnOwner(out->device); });
-    } catch (...) {}
+        if (!out) return -1;
+        return out->lane.invoke([&]{ return outputDrainOnOwner(out->device); });
+    } catch (...) { return -1; }
 }
 
 void lumiere_win_audio_output_stop(void* handle) {
