@@ -48,7 +48,7 @@ if (@($m.payload).Count -lt 4 -or @($m.payload).Count -gt 512) { throw 'Unexpect
 $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($entry in $m.payload) {
     $name = $entry.name
-    if ($name -isnot [string] -or $name -notmatch '^(?:Lumiere\.exe|AppIcon\.ico|LICENSE|NOTICE|[A-Za-z0-9][A-Za-z0-9_.+-]+\.dll)$' -or
+    if ($name -isnot [string] -or $name -notmatch '^(?:Lumiere\.exe|AppIcon\.ico|LICENSE|NOTICE|[A-Za-z0-9][A-Za-z0-9_.+-]+\.dll|_FoundationICU\.dll)$' -or
         $entry.sha256 -isnot [string] -or $entry.sha256 -notmatch '^[0-9a-f]{64}$' -or
         -not $expected.Add($name)) { throw 'Malformed, unapproved or duplicate payload file.' }
     if ($entry.bytes -isnot [int] -and $entry.bytes -isnot [long]) { throw 'Invalid payload size.' }
@@ -56,7 +56,7 @@ foreach ($entry in $m.payload) {
     if ($f.PSIsContainer -or $entry.bytes -lt 0 -or $f.Length -ne $entry.bytes) { throw 'Payload type or size mismatch.' }
     Require-Hash $f $entry.sha256
 }
-foreach ($name in @('Lumiere.exe','swiftCore.dll','AppIcon.ico','LICENSE','NOTICE')) {
+foreach ($name in @('Lumiere.exe','swiftCore.dll','Foundation.dll','_FoundationICU.dll','AppIcon.ico','LICENSE','NOTICE')) {
     if (-not $expected.Contains($name)) { throw 'Missing required payload file.' }
 }
 $null = $expected.Add('payload-manifest.json')

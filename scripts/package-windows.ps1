@@ -175,7 +175,9 @@ function Read-Imports([string]$Binary) {
                 if (!$ended -or $name.Length -lt 1) { throw "Missing or unterminated import name in directory $dir at descriptor $n." }
                 $null = Resolve-ImportSpan $nameRva ($name.Length + 1)
                 $leaf = $name.ToString()
-                if ($leaf -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*$' -or
+                # Swift 6.4 Foundation imports this exact leading-underscore
+                # basename. Do not broaden the basename grammar for other DLLs.
+                if ($leaf -cnotmatch '^(?:[A-Za-z0-9][A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*|(?i:_FoundationICU\.dll))$' -or
                     $leaf -match '^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.') { throw "Invalid import basename in directory $dir at descriptor $n." }
                 [void]$names.Add($leaf)
             }
@@ -243,7 +245,7 @@ try {
 
 $files = [Collections.Generic.List[string]]::new()
 function Stage-File([string]$Path, [string]$Name) {
-    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.+-]+$') { throw 'Invalid payload file name.' }
+    if ($Name -notmatch '^(?:[A-Za-z0-9][A-Za-z0-9_.+-]+|_FoundationICU\.dll)$') { throw 'Invalid payload file name.' }
     Require-PlainFile $Path
     Assert-PlainPath $stage
     [IO.File]::Copy($Path,(Join-Path $stage $Name),$false)
@@ -334,7 +336,12 @@ while ($queue.Count) {
         $queue.Enqueue((Join-Path $stage $dll))
     }
 }
-if ($files -notcontains 'swiftCore.dll') { throw 'The Swift runtime was not staged. Refusing to package a standalone executable.' }
+# This QA build uses Swift Foundation (including ICU for the locale/time
+# functionality). Require the runtime trio even if a future scanner misses
+# one: the portable directory must not depend on a development PATH.
+foreach ($required in @('swiftCore.dll','Foundation.dll','_FoundationICU.dll')) {
+    if ($files -notcontains $required) { throw "Required Swift runtime member not staged: $required." }
+}
 $rows = @(foreach ($name in ($files | Sort-Object)) {
     $p = Join-Path $stage $name
     [ordered]@{ name=$name; bytes=(Get-Item -LiteralPath $p).Length; sha256=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }

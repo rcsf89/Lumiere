@@ -30,6 +30,27 @@ Expect ($verify -match '\$ExpectedInstallerSHA256' -and $verify -match '\$Expect
 Expect ($verify -match 'if \(\$InspectAuthenticode\)' -and $verify -match 'Get-AuthenticodeSignature -LiteralPath') 'Signature inspection must be opt-in and read-only.'
 Expect ($verify -notmatch '(?im)\b(?:Invoke-WebRequest|Invoke-RestMethod|Start-Process|Set-AuthenticodeSignature|Import-Certificate)\b') 'Verifier cannot start an installer, download or change trust.'
 
+# Read the actual three basename policies as text. Swift Foundation imports
+# _FoundationICU.dll on Windows; that one exact exception must work in the PE
+# reader, staging and independent verifier without allowing arbitrary paths.
+$basenamePolicies = @(
+    [regex]::Match($pack,'\$leaf -cnotmatch ''([^'']+)'''),
+    [regex]::Match($pack,'\$Name -notmatch ''([^'']+)''\) \{ throw ''Invalid payload file name\.'),
+    [regex]::Match($verify,'\$name -notmatch ''([^'']+)''')
+)
+foreach ($policy in $basenamePolicies) {
+    Expect ($policy.Success) 'Runtime basename policy must be present at every boundary.'
+    $pattern = $policy.Groups[1].Value
+    Expect ('_FoundationICU.dll' -cmatch $pattern -and '_foundationicu.DLL' -match $pattern) 'Admit the actual Swift ICU import.'
+    Expect ('swiftCore.dll' -cmatch $pattern) 'Admit the main runtime.'
+    foreach ($invalid in @('_other.dll','_FoundationICU.dll.exe','..\_FoundationICU.dll','C:\_FoundationICU.dll','_FoundationICU.dll:stream','_FoundationICU.dll ')) {
+        Expect ($invalid -notmatch $pattern) 'Do not broaden the private leading-underscore exception or accept paths/streams.'
+    }
+}
+foreach ($scriptText in @($pack,$verify)) {
+    Expect ($scriptText -match '''swiftCore\.dll'',''Foundation\.dll'',''_FoundationICU\.dll''') 'Require all three Swift runtime members.'
+}
+
 # Fresh-only QA installer: no in-place update or deletion of foreign paths.
 Expect ($iss -match '(?im)^DefaultDirName=\{localappdata\}\\Programs\\Lumiere-QA\s*$' -and $iss -match '(?im)^DisableDirPage=yes\s*$' -and $iss -match '(?im)^UsePreviousAppDir=no\s*$') 'Destination must be fixed for QA.'
 Expect ($iss -match 'CompareText\(NormalPath\(WizardDirValue\), Target\)' -and $iss -match 'not FreshLeaf\(Target\)' -and $iss -match 'DLLGetLastError') 'Guard arbitrary, existing and ambiguous destinations.'
