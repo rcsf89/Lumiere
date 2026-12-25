@@ -168,6 +168,7 @@ struct UiEngine {
     bool wtsRegistered = false;
     bool sessionAvailable = false;
     bool sessionAvailabilityKnown = false; // the initial action 16 is still owed
+    bool powerSuspended = false; // WTS can remain unlocked during system sleep.
 
     // Overlay pill state (UI thread only except pillScreenRect/pillVisible)
     HWND pillHwnd = nullptr;
@@ -5609,6 +5610,8 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 void setSessionAvailable(UiEngine* e, bool available) {
     if (!e) return;
+    // Do not let a WTS connect/unlock notification reopen a suspended session.
+    available = available && !e->powerSuspended;
     const bool changed = !e->sessionAvailabilityKnown || e->sessionAvailable != available;
     e->sessionAvailabilityKnown = true;
     e->sessionAvailable = available;
@@ -5682,6 +5685,37 @@ void handleSessionChange(UiEngine* e, WPARAM wParam, LPARAM lParam) {
         break;
     default:
         break;
+    }
+}
+
+// Suspend/hibernate is independent of locking or disconnecting the WTS
+// session. Route it through the same existing availability fence; a positive
+// callback only re-admits a later explicit request on the Swift side.
+bool handlePowerChange(UiEngine* e, WPARAM event) {
+    if (!e || e->stopRequested.load()) return false;
+    switch (event) {
+    case PBT_APMSUSPEND:
+        e->powerSuspended = true;
+        setSessionAvailable(e,false);
+        return true;
+    case PBT_APMRESUMEAUTOMATIC:
+        // Fence even if the earlier suspend notification was missed. An
+        // unattended resume is not proof of presence or renewed consent.
+        setSessionAvailable(e,false);
+        e->powerSuspended = false;
+        setSessionAvailable(e,e->wtsRegistered && lumiere_win_session_connect_state() == 0
+            && sessionKnownUnlocked(e));
+        return true;
+    case PBT_APMRESUMESUSPEND:
+        // Windows normally sends this after the automatic resume. Recheck
+        // availability without retiring a freshly established generation a
+        // second time if the session has already been safely re-admitted.
+        e->powerSuspended = false;
+        setSessionAvailable(e,e->wtsRegistered && lumiere_win_session_connect_state() == 0
+            && sessionKnownUnlocked(e));
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -5810,6 +5844,10 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_WTSSESSION_CHANGE:
         handleSessionChange(e, wParam, lParam);
         return 0;
+    case WM_POWERBROADCAST:
+        // Acknowledge the supported events; leave other broadcasts to Win32.
+        if (handlePowerChange(e,wParam)) return TRUE;
+        break;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
