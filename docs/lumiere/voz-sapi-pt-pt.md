@@ -2,6 +2,10 @@
 
 Microphone recognition and reading responses aloud are different functions. Local read-aloud requires no microphone, API key or locally installed AI model. The model produces text; Windows synthesizes the sound. If no voice is available the written response is still valid.
 
+## Speech language preference
+
+A fresh Windows installation defaults to European Portuguese. An explicit stored preference for Portugal (the selector's `portuguesePortugal` value or locale `pt-PT`, including case and underscore variants) is read as Portugal regardless of the Windows region. The existing `portuguese` selector value denotes an explicit Brazilian Portuguese preference and remains distinguishable from Portugal; it is not silently rewritten. The automatic language option is still a separate choice. This compatibility rule changes only how the saved language is read; the local Portugal voice catalog and its refusal to use another region or remote service remain unchanged.
+
 ## Where the voice comes from
 
 - **Modern Windows catalog:** Lumière queries `Windows.Media.SpeechSynthesis.SpeechSynthesizer.AllVoices` and accepts only `pt-PT`. Microsoft documents that this synthesizer uses system-installed voices signed by Microsoft. Selection uses an exact identifier with the internal prefix `winrt:`, then rechecks the identifier and language after selecting the voice. Synthesis receives plain text, not SSML.

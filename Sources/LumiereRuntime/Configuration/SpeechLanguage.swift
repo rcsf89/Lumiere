@@ -7,12 +7,9 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
     case portuguese // Existing stored preference: Brazilian Portuguese.
     case english
 
-    #if os(Windows)
-    // Lumière is a separate application. Do not silently adopt Lumiere' saved accent.
+    // Only the application's own preference key is read. Do not import another
+    // application's stored voice or change an existing explicit choice.
     public static let defaultsKey = "Lumiere.speechLanguage"
-    #else
-    public static let defaultsKey = "Lumiere.speechLanguage"
-    #endif
 
     /// Keep the stored variant. A fresh Windows installation starts in European Portuguese.
     public static func current(in defaults: UserDefaults = .standard) -> SpeechLanguage {
@@ -23,7 +20,17 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
             return .automatic
             #endif
         }
-        return SpeechLanguage(rawValue: stored) ?? .automatic
+        if let language = SpeechLanguage(rawValue: stored) { return language }
+        // Older/manual settings may store the explicit locale instead of the
+        // selector's raw value. A Portugal locale must not enter automatic mode
+        // and accidentally select a different regional voice. The historical
+        // raw value "portuguese" continues to mean Brazilian Portuguese.
+        switch stored.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().replacingOccurrences(of: "_", with: "-") {
+        case "pt-pt", "pt-latn-pt": return .portuguesePortugal
+        case "pt-br", "pt-latn-br": return .portuguese
+        default: return .automatic
+        }
     }
 
     /// The locale for recognition and for the voice right now.

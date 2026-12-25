@@ -40,13 +40,13 @@ struct SpeechLanguageTests {
         let name = "SpeechLanguageTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        #if os(Windows)
-        defaults.set("portuguese", forKey: "Lumiere.speechLanguage")
         #expect(SpeechLanguage.defaultsKey == "Lumiere.speechLanguage")
+        defaults.set("portuguese", forKey: "OtherApp.speechLanguage")
+        #expect(defaults.string(forKey: SpeechLanguage.defaultsKey) == nil)
+        #if os(Windows)
         #expect(SpeechLanguage.current(in: defaults) == .portuguesePortugal)
         #expect(SpeechLanguage.currentLocale(in: defaults) == "pt-PT")
         #else
-        #expect(SpeechLanguage.defaultsKey == "Lumiere.speechLanguage")
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
         #endif
         defaults.set(SpeechLanguage.portuguesePortugal.rawValue, forKey: SpeechLanguage.defaultsKey)
@@ -56,8 +56,30 @@ struct SpeechLanguageTests {
         defaults.set(SpeechLanguage.english.rawValue, forKey: SpeechLanguage.defaultsKey)
         #expect(SpeechLanguage.current(in: defaults) == .english)
         #expect(SpeechLanguage.currentLocale(in: defaults) == "en-US")
+        defaults.set("automatic", forKey: SpeechLanguage.defaultsKey)
+        #expect(SpeechLanguage.current(in: defaults) == .automatic)
         defaults.set("klingon", forKey: SpeechLanguage.defaultsKey)
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
+    }
+
+    @Test(arguments: [
+        ("portuguesePortugal", "pt-PT"), ("pt-PT", "pt-PT"),
+        ("pt_PT", "pt-PT"), ("PT-pt", "pt-PT"), ("pt-Latn-PT", "pt-PT"),
+        ("portuguese", "pt-BR"), ("pt-BR", "pt-BR"), ("pt_BR", "pt-BR"),
+        ("PT-br", "pt-BR"), ("pt-Latn-BR", "pt-BR"),
+    ])
+    func explicitRegionalPreferencesNeverFollowSystemRegion(_ stored: String, _ expected: String) throws {
+        let suite = "SpeechLanguageTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(stored, forKey: SpeechLanguage.defaultsKey)
+        let language = SpeechLanguage.current(in: defaults)
+        #expect(language != .automatic)
+        #expect(language.locale(preferredLanguages: ["pt-BR"], region: "BR") == expected)
+        #expect(language.locale(preferredLanguages: ["pt-PT"], region: "PT") == expected)
+        #expect(language.locale(preferredLanguages: ["en-US"], region: "US") == expected)
+        #expect(SpeechLanguage.currentLocale(in: defaults) == expected)
+        #expect(defaults.string(forKey: SpeechLanguage.defaultsKey) == stored)
     }
 
     @Test func theSelectorReadsInBothLanguages() {
