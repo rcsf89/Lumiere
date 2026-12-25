@@ -34,3 +34,15 @@ Pending tests in an authorised Windows 11 QA session:
 3. Close the composer while a scaling change is in progress. Delayed layout must not reopen it or execute any selection. Repeat opening on each display and inspect GDI font handle counts for leaks; verify the appearance and keyboard shortcuts remain unchanged.
 
 Microsoft references: [High DPI desktop applications](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows), [WM_DPICHANGED](https://learn.microsoft.com/en-us/windows/desktop/hidpi/wm-dpichanged), [display changes](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange), [WM_SETTINGCHANGE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange).
+
+## Settings controls in Windows contrast themes
+
+The owner-drawn settings buttons now have a separate contrast-theme painter using paired system button colours. The pressed/hovered state uses the corresponding highlight pair; disabled text uses the system disabled colour. All settings switches, not just the screen-capture consent control, use visible Portuguese state text ("Sim"/"Não") in that mode, including when disabled. A dotted inner focus rectangle distinguishes keyboard focus from hover. Theme changes invalidate the child controls as well as their parent. The normal design, including the gold star, the controls' existing state/consent logic and the privacy defaults, is unchanged. This change addresses the owner-drawn buttons, not full contrast-theme certification of the settings panels, custom provider list or other windows.
+
+Pending tests in an authorised Windows 11 QA session:
+
+1. With the settings window already open, enable light and dark Windows contrast themes (including customised colours). Check each owner-drawn settings button, the provider trigger, disabled controls and the state text on all visible switches. Verify hover and keyboard focus are distinguishable; neither a theme change nor focus should toggle a switch.
+2. With dummy data, check the enabled/disabled states of screen-capture consent, key sharing and browser-history switches before and after the theme transition. Verify changing the theme never saves settings, grants consent or submits a provider request. Do not use real account keys.
+3. Disable the contrast theme while settings remain open. Check the original dark-style buttons return, the chosen capsule/appearance remains intact and the star is gold in the normal modes.
+
+Microsoft references: [High contrast parameter](https://learn.microsoft.com/en-us/windows/win32/winauto/high-contrast-parameter), [Accessibility best practices](https://learn.microsoft.com/en-us/windows/win32/winauto/accessibility-best-practices), [System colours](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor), [System-colour change notifications](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-syscolorchange).

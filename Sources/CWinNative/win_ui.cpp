@@ -1255,6 +1255,60 @@ void paintCossButton(Graphics& g, const RectF& rc, int variant,
     }
 }
 
+// The settings controls are owner-drawn, so Windows cannot substitute its
+// high-contrast palette for our ordinary coss theme. Use matched system
+// colours and explicit switch state, including while a control is disabled.
+void paintContrastSettingsControl(Graphics& g,const RectF& box,int variant,
+                                  const UiEngine::ControlState& state,
+                                  const std::wstring& label,HFONT fontH,HWND parent,
+                                  bool disabled,bool focused) {
+    const bool highlighted = !disabled && (state.hovered || state.pressed);
+    const COLORREF background=GetSysColor(highlighted ? COLOR_HIGHLIGHT : COLOR_BTNFACE);
+    const COLORREF foreground=GetSysColor(disabled ? COLOR_GRAYTEXT :
+                                          highlighted ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
+    g.Clear(colorFromRgb(background));
+    SolidBrush ink(colorFromRgb(foreground));
+    Pen border(colorFromRgb(foreground),1.0f);
+    g.DrawRectangle(&border,box);
+
+    StringFormat format;
+    format.SetAlignment(StringAlignmentCenter);
+    format.SetLineAlignment(StringAlignmentCenter);
+    format.SetFormatFlags(StringFormatFlagsNoWrap);
+    format.SetTrimming(StringTrimmingEllipsisCharacter);
+    RectF textBox=box;
+    const REAL inset=S(parent,3.0f);
+    textBox.Inflate(-inset,-inset);
+    if (variant == kBtnSwitch) {
+        FontFamily family(pickFamily(L"Segoe UI Variable Text",L"Segoe UI"));
+        Font font(&family,S(parent,11),FontStyleBold,UnitPixel);
+        g.DrawString(state.on ? L"Sim" : L"N\u00e3o",-1,&font,textBox,&format,&ink);
+    } else {
+        const auto font=fontFromHfont(fontH);
+        if (variant == kBtnSelect) {
+            format.SetAlignment(StringAlignmentNear);
+            textBox.X+=S(parent,8.0f);
+            textBox.Width=max(1.0f,textBox.Width-S(parent,30.0f));
+            const REAL cx=box.GetRight()-S(parent,18.0f),cy=box.Y+box.Height/2;
+            const REAL step=S(parent,4.0f);
+            Pen chevron(colorFromRgb(foreground),S(parent,1.5f));
+            g.DrawLine(&chevron,cx-step,cy-step/2,cx,cy+step/2);
+            g.DrawLine(&chevron,cx,cy+step/2,cx+step,cy-step/2);
+        }
+        if (font && !label.empty()) g.DrawString(label.c_str(),-1,font.get(),textBox,&format,&ink);
+    }
+    // A dotted inner focus rectangle remains distinguishable from hover even
+    // if the user's system palette gives hover and normal the same colour.
+    if (!disabled && focused && textBox.Width>2 && textBox.Height>2) {
+        RectF focusBox=box;
+        const REAL pad=S(parent,2.0f);
+        focusBox.Inflate(-pad,-pad);
+        Pen focus(colorFromRgb(foreground),1.0f);
+        focus.SetDashStyle(DashStyleDot);
+        g.DrawRectangle(&focus,focusBox);
+    }
+}
+
 // WM_DRAWITEM dispatcher for owner-drawn children. Returns true when the
 // item was a coss control and got painted.
 bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
@@ -1265,7 +1319,8 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     UiEngine::ControlState state;
     if (it != e->controls.end()) state = it->second;
     const bool visionToggle=item==e->settingsVision;
-    if ((dis->itemState & ODS_DISABLED) && !visionToggle) {
+    const bool disabled=(dis->itemState & ODS_DISABLED)!=0;
+    if (disabled && !visionToggle && !e->contrastPill) {
         // Dimmed pass: reuse ghost look.
         variant = kBtnGhost;
     }
@@ -1298,26 +1353,17 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     // edge never clips against the HWND boundary.
     REAL inset = (variant == kBtnSelect) ? 1.0f : 0.5f;
     RectF box(inset, inset, static_cast<REAL>(w) - inset * 2, static_cast<REAL>(h) - inset * 2);
-    if (visionToggle) {
-        if (e->contrastPill) {
-            g.Clear(colorFromRgb(GetSysColor(COLOR_WINDOW)));
-            // High-contrast rendering uses system colours, with explicit YES/NO.
-            FontFamily family(pickFamily(L"Segoe UI Variable Text",L"Segoe UI"));
-            Font font(&family,S(parent,11),FontStyleBold,UnitPixel);
-            StringFormat fmt; fmt.SetAlignment(StringAlignmentCenter); fmt.SetLineAlignment(StringAlignmentCenter);
-            SolidBrush fg(colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)));
-            Pen border(colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)),1.0f);
-            g.DrawRectangle(&border,box);
-            g.DrawString(state.on ? L"Sim" : L"N\u00e3o",-1,&font,box,&fmt,&fg);
-        } else {
-            // Normal coss toggle with additional explicit focused/disabled affordance.
-            paintCossButton(g,box,kBtnSwitch,state,text,hf,false,parent);
-        }
-        if (dis->itemState & ODS_DISABLED) {
-            SolidBrush dim(Color(112,19,19,21)); if (!e->contrastPill) g.FillRectangle(&dim,box);
+    if (e->contrastPill) {
+        paintContrastSettingsControl(g,box,variant,state,text,hf,parent,disabled,
+            (dis->itemState & ODS_FOCUS)!=0 || GetFocus()==item);
+    } else if (visionToggle) {
+        // Preserve the normal coss consent toggle and its focus/disabled affordance.
+        paintCossButton(g,box,kBtnSwitch,state,text,hf,false,parent);
+        if (disabled) {
+            SolidBrush dim(Color(112,19,19,21)); g.FillRectangle(&dim,box);
         }
         if ((dis->itemState & ODS_FOCUS)!=0 || GetFocus()==item) {
-            Pen focus(colorFromRgb(e->contrastPill ? GetSysColor(COLOR_HIGHLIGHT) : coss::kFgSecondary),1.0f);
+            Pen focus(colorFromRgb(coss::kFgSecondary),1.0f);
             focus.SetDashStyle(DashStyleDot); g.DrawRectangle(&focus,box);
         }
     } else paintCossButton(g, box, variant, state, text, hf, variant == kBtnIconMic, parent);
@@ -5662,7 +5708,10 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     positionInvocationBar(e->invocationHwnd,activeMonitor(e->invocationHwnd));
                 applyInvocationAppearance(e);
             }
-            if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,nullptr,TRUE);
+            // Settings controls are separate owner-drawn child HWNDs; invalidate
+            // them too when entering or leaving the system contrast theme.
+            if (e->settingsHwnd) RedrawWindow(e->settingsHwnd,nullptr,nullptr,
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
             if (e->pillHwnd && e->pillVisible.load()) {
                 const int st=e->pillState;
                 if (st == 4 || (e->animatePill && (st == 1 || st == 2 || st == 3 || st == 8))) {
