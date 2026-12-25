@@ -191,6 +191,7 @@ struct AudioOutputState {
     ComPtr<IAudioClient> client;
     ComPtr<IAudioRenderClient> render;
     UINT32 bufferFrames = 0;
+    bool started = false; // Accessed only on the owning render lane.
     bool didInitCOM = false;
     int srcRate = 0;
     int srcChannels = 0;
@@ -283,7 +284,7 @@ static void* outputOpenOnOwner(int sample_rate, int channels) {
         if (FAILED(state->client->GetService(__uuidof(IAudioRenderClient),
                                              reinterpret_cast<void**>(state->render.out()))) || !state->render) goto fail;
         if (FAILED(state->client->GetBufferSize(&state->bufferFrames)) || state->bufferFrames == 0) goto fail;
-        if (FAILED(state->client->Start())) goto fail;
+        // Leave the render clock stopped until the first nonempty PCM packet is queued.
         return state;
 
     fail:
@@ -324,6 +325,16 @@ static int outputWriteOnOwner(void* handle, const int16_t* samples, size_t sampl
             if (FAILED(state->render->GetBuffer(static_cast<UINT32>(chunkFrames), &dest)) || !dest) return -1;
             std::memcpy(dest, samples + producedFrames * channels, chunkFrames * channels * sizeof(int16_t));
             if (FAILED(state->render->ReleaseBuffer(static_cast<UINT32>(chunkFrames), 0))) return -1;
+            if (!state->started) {
+                // WASAPI recommends submitting actual audio before starting the render clock.
+                // A failed start must never play this already-queued packet on a later write.
+                if (state->stop.load(std::memory_order_relaxed)) return -1;
+                if (FAILED(state->client->Start())) {
+                    state->stop.store(true, std::memory_order_relaxed);
+                    return -1;
+                }
+                state->started = true;
+            }
             producedFrames += chunkFrames;
             lastWrite = std::chrono::steady_clock::now();
         }
@@ -337,7 +348,7 @@ static int outputWriteOnOwner(void* handle, const int16_t* samples, size_t sampl
 static void outputDrainOnOwner(void* handle) {
     try {
         auto* state = static_cast<AudioOutputState*>(handle);
-        if (!state) return;
+        if (!state || !state->started) return;
         const double bufferSeconds = state->srcRate > 0
             ? static_cast<double>(state->bufferFrames) / state->srcRate
             : 1.0;
@@ -368,8 +379,9 @@ static void outputStopOnOwner(void* handle) {
         state->stop.store(true, std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(state->mutex);
         if (state->client) {
-            state->client->Stop();
-            state->client->Reset();
+            if (state->started) state->client->Stop();
+            state->client->Reset(); // Also discard a primed packet if Start failed or was cancelled.
+            state->started = false;
         }
     } catch (...) {
     }
