@@ -405,3 +405,31 @@ criteria, not measured behaviour. A stalled provider cannot always
 be interrupted, and an already-admitted callback may finish safely.
 No real target, hook/interop session, application or VM was opened;
 no earlier authorisation gate is waived.
+
+
+## Addendum: fail closed on ambiguous Visual Studio installations
+
+The isolated correction `1ce3566` (parent `88f3118`) requires exactly
+one recognised Visual Studio 2022 x64 setup among the known installation
+layouts before creating staging or starting a compiler. The sole setup
+must be one the unchanged standalone build wrapper can select. Previously
+independent edition priorities could select different installations for
+the compiler and CRT. The actual
+[synthetic resolver matrix](../../scripts/tests/lumiere-packaging-vs-roots.Tests.ps1)
+passed all 256 presence/absence combinations in PowerShell 7.7 and
+Windows PowerShell 5.1: five single supported layouts selected,
+251 other layouts refused. The existing packaging source-policy checks
+also passed in both shells. See the
+[provenance and remaining limits](qa-build-proveniencia.md#windows-packager-visual-studio-selection).
+
+Fresh SHA-256 and size comparisons matched all three runtime DLL records
+in the existing isolated Swift 6.4.4 QA tree. Those records document
+copies from the installed Swift tree, not direct verification of each
+DLL against publisher packages or a staged payload for this revision.
+The new guard assumes the selected image remains unchanged; it does not
+pin MSVC, Windows SDK or Swift compiler/SDK/runtime versions, prove
+CRT compatibility across every component, or clear the runtime licence
+and notice requirements. The independent verification and binary
+distribution gates remain mandatory. No compiler, vcvars setup,
+installer, application or VM was run during this check; no new
+candidate payload exists as a result of it.
