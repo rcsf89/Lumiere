@@ -253,7 +253,11 @@ function Stage-File([string]$Path, [string]$Name) {
 }
 Stage-File $exe 'Lumiere.exe'
 Stage-File (Join-Path $RepoRoot 'Resources\AppIcon\AppIcon.ico') 'AppIcon.ico'
+# Include both project licences and the boundary referenced by NOTICE. This is
+# not a third-party runtime redistribution clearance.
 Stage-File (Join-Path $RepoRoot 'LICENSE') 'LICENSE'
+Stage-File (Join-Path $RepoRoot 'LICENSE-MIT') 'LICENSE-MIT'
+Stage-File (Join-Path $RepoRoot 'LICENSING.md') 'LICENSING.md'
 Stage-File (Join-Path $RepoRoot 'NOTICE') 'NOTICE'
 
 # Deliberately conservative. Extend only after identifying a missing Windows component.

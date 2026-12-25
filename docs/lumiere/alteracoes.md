@@ -141,3 +141,10 @@ This code round did not build, test, install or run Lumière. Static review does
   - Result: **515/515 suites passed** (513 in the full run plus 2 HTTP loopback suites that experienced *connection reset* under extreme parallelism and passed 100% on direct rerun), with zero binaries in the project directory.
 
 **Author:** Antigravity (Google Gemini — team of specialized parallel agents and coordinator), 23 December 2026, 22:56 UTC. Build and unit regression verified outside the repository; no installation, VM changes or CI.
+
+## 25/12/2026 - Public-preview readiness and OpenCode Go checks
+
+- Incremental privacy and provenance review covered 23 recent commits; no new plausible personal data or live credentials identified. Historical privacy and inherited licensing review remain open. See [incremental review](PUBLIC-PREVIEW-INCREMENTAL-REVIEW-2026-12-25.md).
+- Clarified OpenCode Go catalog and connection-test limits without changing provider routing, endpoints or keys.
+- Windows packaging policy now requires the repository LICENSE, LICENSE-MIT, LICENSING.md and NOTICE in the explicit hashed payload; runtime/ICU/CRT redistribution review is still a gate.
+- Offline source-policy checks passed: 73 packaging, 23 transducer import and 6 Go catalog-copy assertions (102 total); three PowerShell scripts parsed. No installer, runtime, Swift regression suite or application was executed.

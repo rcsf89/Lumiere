@@ -1,5 +1,5 @@
-# Future static-only regression checks. Uses only PowerShell's built-in text readers;
-# it must not import or execute the files being reviewed. Not run during source review.
+# Static-only regression checks. Uses only PowerShell's built-in text readers;
+# it must not import or execute the files being reviewed.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '..'
@@ -50,6 +50,26 @@ foreach ($policy in $basenamePolicies) {
 foreach ($scriptText in @($pack,$verify)) {
     Expect ($scriptText -match '''swiftCore\.dll'',''Foundation\.dll'',''_FoundationICU\.dll''') 'Require all three Swift runtime members.'
 }
+
+# Require the exact repository licence texts and the boundary document referenced
+# by NOTICE. Evaluate the actual verifier policy and required set as data only.
+$requiredPayload = [regex]::Match($verify,'(?s)foreach \(\$name in @\((?<names>[^)]+)\)\)\s*\{\s*if \(-not \$expected\.Contains\(\$name\)\)')
+Expect ($requiredPayload.Success) 'Required payload set must be present in the independent verifier.'
+$requiredNames = @([regex]::Matches($requiredPayload.Groups['names'].Value,"'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+$stagePolicy = $basenamePolicies[1].Groups[1].Value
+$verifyPolicy = $basenamePolicies[2].Groups[1].Value
+foreach ($name in @('LICENSE','LICENSE-MIT','LICENSING.md','NOTICE')) {
+    $stageLine = [string]::Format('Stage-File (Join-Path $RepoRoot ''{0}'') ''{0}''',$name)
+    Expect ($pack -match ('(?m)^' + [regex]::Escape($stageLine) + '\s*$')) 'Copy each exact project licence/notice from the approved source.'
+    Expect ($name -cmatch $stagePolicy -and $name -cmatch $verifyPolicy) 'Both staging and verifier must admit each required project licence/notice basename.'
+    Expect ($requiredNames -ccontains $name) 'The independent verifier must reject a missing project licence/notice file.'
+}
+foreach ($invalid in @('LICENSE-MIT.exe','LICENSING.md.bak','..\LICENSE-MIT','C:\LICENSING.md','LICENSE-MIT:stream','LICENSING.md ')) {
+    Expect ($invalid -notmatch $verifyPolicy) 'Do not allow extra or redirected project licence/notice files.'
+}
+Expect ($pack -match '\[IO\.File\]::Copy\(\$Path,\(Join-Path \$stage \$Name\),\$false\)' -and $pack -match '\$files\.Add\(\$Name\)') 'Copy exact bytes and record each staged project licence/notice name.'
+Expect ($pack -match '\$rows = @\(foreach \(\$name in \(\$files \| Sort-Object\)\)' -and $pack -match '\$issLines = @\(foreach \(\$name in \(\$files \| Sort-Object\)\)' -and $pack -match '\$inventory = @\(\$rows\)') 'Include the project licence/notice files in the manifest, installer list and uninstall inventory.'
+Expect ($verify -match 'third-party runtime redistribution rights and notices are not verified') 'Do not imply runtime redistribution compliance from staged file hashes.'
 
 # Fresh-only QA installer: no in-place update or deletion of foreign paths.
 Expect ($iss -match '(?im)^DefaultDirName=\{localappdata\}\\Programs\\Lumiere-QA\s*$' -and $iss -match '(?im)^DisableDirPage=yes\s*$' -and $iss -match '(?im)^UsePreviousAppDir=no\s*$') 'Destination must be fixed for QA.'
