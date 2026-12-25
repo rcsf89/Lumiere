@@ -3,7 +3,7 @@
 // installing thread, so the procs find their watcher through a
 // thread_local pointer set at the top of the thread proc.
 
-#include "versailles_win_native.h"
+#include "lumiere_win_native.h"
 
 #include <windows.h>
 
@@ -34,7 +34,7 @@ struct HookWatcher {
     HHOOK keyboardHook = nullptr;
     HHOOK mouseHook = nullptr;
     uintptr_t agentTag = 0;
-    versailles_win_input_callback callback = nullptr;
+    lumiere_win_input_callback callback = nullptr;
     void* context = nullptr;
     // Move-throttle state; only touched on the hook thread.
     bool hasLastMove = false;
@@ -139,7 +139,7 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
 
 extern "C" {
 
-void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context) {
+void* lumiere_win_hooks_start(uintptr_t agent_tag, lumiere_win_input_callback callback, void* context) {
     try {
         if (!callback) return nullptr;
         auto* watcher = new HookWatcher();
@@ -164,7 +164,7 @@ void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callb
     }
 }
 
-void versailles_win_hooks_stop(void* handle) {
+void lumiere_win_hooks_stop(void* handle) {
     try {
         HookWatcher* watcher = static_cast<HookWatcher*>(handle);
         if (!watcher) return;

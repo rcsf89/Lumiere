@@ -7,11 +7,11 @@ let package = Package(
     name: "EchoBench",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "echo-bench", targets: ["EchoBench"])],
-    dependencies: [.package(name: "Versailles", path: "../..")],
+    dependencies: [.package(name: "Lumiere", path: "../..")],
     targets: [
         .executableTarget(
             name: "EchoBench",
-            dependencies: [.product(name: "VersaillesCore", package: "Versailles")],
+            dependencies: [.product(name: "LumiereCore", package: "Lumiere")],
             path: "Sources/EchoBench"
         )
     ]

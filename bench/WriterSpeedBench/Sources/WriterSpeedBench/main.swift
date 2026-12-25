@@ -1,8 +1,8 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumierePlatform
+import LumiereProviders
+import LumiereRuntime
 
 // writer-speed-bench: the planner's text model, measured fairly.
 //
@@ -17,7 +17,7 @@ import VersaillesRuntime
 //   writer-speed-bench --openrouter --dry-run --run liquid,nemotron       what would be sent; no key read, no call
 //   writer-speed-bench --openrouter --summary
 //
-// OpenRouter mode keeps its data in ~/versailles-data/openrouter-bench, spends no paid call, spaces the requests 4 s apart (the free tier
+// OpenRouter mode keeps its data in ~/lumiere-data/openrouter-bench, spends no paid call, spaces the requests 4 s apart (the free tier
 // allows 20 a minute), never retries, stops a model at its first HTTP 429, and shares one daily ledger of calls
 // (`ledger.jsonl`, also used by decision-router-bench) capped at 48 a day (the free tier allows 50).
 //
@@ -25,12 +25,12 @@ import VersaillesRuntime
 // JevDecisionProvider + JevOnlyPlanner, URLSessionTransport, StreamingPlanParser. Synthetic: the screens and the
 // requests (Cases.swift). Keys come from the environment by variable NAME through EnvironmentSecretStore (run it
 // through scripts/with-keys.sh); they are never printed, logged or written. At most 45 paid calls in total,
-// counted in a persistent log before every call. Generated text goes only to ~/versailles-data/writer-speed-bench.
+// counted in a persistent log before every call. Generated text goes only to ~/lumiere-data/writer-speed-bench.
 
 let isOpenRouter = CommandLine.arguments.contains("--openrouter")
 // Paid mode: 45 paid calls. OpenRouter mode: 48 OpenRouter calls a day (the free tier allows 50; failures count).
 let capCalls = isOpenRouter ? 48 : 45
-let dataDir = NSString(string: isOpenRouter ? "~/versailles-data/openrouter-bench" : "~/versailles-data/writer-speed-bench").expandingTildeInPath
+let dataDir = NSString(string: isOpenRouter ? "~/lumiere-data/openrouter-bench" : "~/lumiere-data/writer-speed-bench").expandingTildeInPath
 let ledgerPath = dataDir + "/ledger.jsonl"
 let logPath = dataDir + "/writer-calls.jsonl"
 let answersPath = dataDir + "/writer-answers.jsonl"
@@ -128,13 +128,13 @@ final class CountingTransport: HTTPTransport, @unchecked Sendable {
     }
 
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        guard admit() else { throw VersaillesError.providerUnavailable("bench call cap reached") }
+        guard admit() else { throw LumiereError.providerUnavailable("bench call cap reached") }
         return try await base.send(request)
     }
 
     func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
         guard admit() else {
-            return AsyncThrowingStream { $0.finish(throwing: VersaillesError.providerUnavailable("bench call cap reached")) }
+            return AsyncThrowingStream { $0.finish(throwing: LumiereError.providerUnavailable("bench call cap reached")) }
         }
         return base.stream(request)
     }
@@ -185,7 +185,7 @@ func configuration(for label: String) -> ConfiguredProvider? {
     }
 }
 
-/// An OpenRouter model through the app's own OpenAI-compatible generator (key: VERSAILLES_OPENROUTER_API_KEY).
+/// An OpenRouter model through the app's own OpenAI-compatible generator (key: LUMIERE_OPENROUTER_API_KEY).
 ///
 /// `--reasoning none|minimal|low|medium|high` sends `reasoning_effort` (the app's generator falls back to the next rung if
 /// the endpoint refuses it). OpenRouter runs use `none`: the time spent thinking is not an answer, and `firstTextMs` is the first
@@ -196,7 +196,7 @@ func openRouterEntry(label: String, model: String) -> ConfiguredProvider {
         capabilities: [.textInput, .textGeneration, .streamingOutput], priority: 50,
         baseURL: OpenAICompatibleGenerator.Configuration.defaultOpenRouterBaseURL, model: model,
         secretRef: SecretRef(name: "provider.openrouter.apiKey"), limits: ProviderLimits(timeoutSeconds: 60),
-        options: ["xTitle": "Versailles"]
+        options: ["xTitle": "Lumiere"]
     )
 }
 
@@ -436,7 +436,7 @@ for label in providers {
         let effort = value(after: "--reasoning").flatMap { $0 == "default" ? nil : $0 } ?? (value(after: "--reasoning") == nil ? "none" : nil)
         var config = OpenAICompatibleGenerator.Configuration(
             id: ProviderID(rawValue: label), displayName: "OpenRouter \(model)", baseURL: OpenAICompatibleGenerator.Configuration.defaultOpenRouterBaseURL,
-            model: model, apiKey: key, extraHeaders: ["X-Title": "Versailles"], timeout: .seconds(60),
+            model: model, apiKey: key, extraHeaders: ["X-Title": "Lumiere"], timeout: .seconds(60),
             capabilities: [.textInput, .textGeneration, .streamingOutput], reasoningEffort: effort
         )
         config.displayName = "OpenRouter \(model)"

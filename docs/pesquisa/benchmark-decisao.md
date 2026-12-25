@@ -18,7 +18,7 @@ scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench
 
 Resultados brutos (JSONL) em `bench/DecisionBench/results/`. Chamadas sequenciais (concorrência 1). **Total gasto: 674 chamadas válidas** (140 voz-texto + 100 injeção + 40 voz-áudio + 144 ax-choice + 30 ax-screenshot + 60 box; +2 diagnósticas), Custo estimado total ≈ **US$ 0,03** (Gemini a US$ 0,10/M tokens de entrada; Jev a US$ 0,021/M até 31/12, depois US$ 0,042/M).
 
-> **Correção de 19/12:** o teste inicial de escolha de elemento (`grounding-choice`, "80/80 nos dois") é **inválido** e foi substituído pelo `ax-choice` (abaixo). Motivo: a opção certa era a própria string `s.instruction`, idêntica ao alvo enviado ao modelo — bastava achar o texto igual na lista, sem screenshot e sem semântica. Não media a escolha entre candidatos AX, que é o uso real no Versailles.
+> **Correção de 19/12:** o teste inicial de escolha de elemento (`grounding-choice`, "80/80 nos dois") é **inválido** e foi substituído pelo `ax-choice` (abaixo). Motivo: a opção certa era a própria string `s.instruction`, idêntica ao alvo enviado ao modelo — bastava achar o texto igual na lista, sem screenshot e sem semântica. Não media a escolha entre candidatos AX, que é o uso real no Lumiere.
 
 ## Tabela-resumo (acurácia, latência, custo)
 

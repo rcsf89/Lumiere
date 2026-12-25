@@ -1,6 +1,6 @@
 # Transcrição local com Parakeet
 
-Código em `Sources/VersaillesMac/Speech/Parakeet/`. Nada é baixado na inicialização, na consulta de estado ou na criação de sessão: só `download()` usa a rede, após ação explícita da pessoa.
+Código em `Sources/LumiereMac/Speech/Parakeet/`. Nada é baixado na inicialização, na consulta de estado ou na criação de sessão: só `download()` usa a rede, após ação explícita da pessoa.
 
 ## Uso
 
@@ -14,7 +14,7 @@ let provider = ParakeetSpeechToTextProvider(modelManager: manager)  // id "parak
 try await provider.warmUp()           // carrega os modelos; cancelável
 ```
 
-- O modelo fica em `~/Library/Application Support/Versailles/Models/parakeet-ultra-coreml/`.
+- O modelo fica em `~/Library/Application Support/Lumiere/Models/parakeet-ultra-coreml/`.
 - O download usa `Range` e `.partial`; arquivo com SHA-256 errado é recusado. Caminhos do manifesto com `..`, absolutos ou com link simbólico são rejeitados antes de qualquer escrita.
 - `state` calcula o SHA uma vez por processo e depois só compara tamanho, mtime e inode. Uma alteração que preserve os três não é vista até a verificação completa seguinte.
 - O TDT é em lote, sem parciais: `finishInput()` transcreve o enunciado inteiro e emite um final. Sem áudio, não emite nada.
@@ -53,7 +53,7 @@ Medição com `bench/WordsBench`, lista de 50 palavras, vozes sintéticas, M1 de
 |---|---|---|
 | 1.152, usadas para escolher os limites | 491 → 631 de 864 | 0 |
 | 768, com outras 24 palavras | 402 → 544 de 768 | 0 |
-| 1.095 pedidos comuns, quase todos sem palavra da lista | 91 → 102 de 111 | 1 ("Versalhes", a cidade, virou "Versailles") |
+| 1.095 pedidos comuns, quase todos sem palavra da lista | 91 → 102 de 111 | 1 ("Lumierre", a cidade, virou "Lumiere") |
 
 Outros caminhos, nas gravações da primeira linha:
 
@@ -62,7 +62,7 @@ Outros caminhos, nas gravações da primeira linha:
 | Só semelhança do texto, 0,7 / 0,8 / 0,9 | 675 / 608 / 549 de 864 | 52 / 17 / 7 |
 | Pontos durante a leitura, 1 / 2 / 3 (metade das gravações) | 259 → 273 / 290 / 298 de 432 | 0, mas mudou 9 / 25 / 39 frases sem palavra da lista |
 
-- **Limite mais apertado:** para "Versalhes" não virar "Versailles", os acertos da primeira linha cairiam de 631 para 533. As duas palavras soam igual.
+- **Limite mais apertado:** para "Lumierre" não virar "Lumiere", os acertos da primeira linha cairiam de 631 para 533. As duas palavras soam igual.
 - **Custo com 50 palavras:** média de 2 ms por leitura e 15 ms na pior, com carga 5 no Mac. Com carga de 7 a 15, média de 3 a 6 ms, até 25% das leituras acima de 10 ms e pior de 74 ms. O número de perguntas ao modelo tem teto (`mostCalls`).
 - **Primeira leitura com a lista:** prepara as palavras uma vez.
 - **Memória:** cerca de 1,5 MB a mais.

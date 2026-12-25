@@ -2,13 +2,13 @@
 # Packs an app into the installer disk image: designed window, Applications
 # shortcut and disk icon. It never opens Finder, and it signs nothing.
 #
-# Usage: scripts/dmg/make-dmg.sh <Versailles.app> <output.dmg>
+# Usage: scripts/dmg/make-dmg.sh <Lumiere.app> <output.dmg>
 #
 # The window comes ready from Resources/DiskImage: background.tiff and DS_Store.
 # To change them, see draw-background.swift and make-ds-store.py in this folder.
 set -eu
 
-[ $# -eq 2 ] || { echo "Usage: scripts/dmg/make-dmg.sh <Versailles.app> <output.dmg>" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "Usage: scripts/dmg/make-dmg.sh <Lumiere.app> <output.dmg>" >&2; exit 2; }
 APP=$1
 OUTPUT=$2
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -24,7 +24,7 @@ for file in "$DESIGN/background.tiff" "$DESIGN/DS_Store" "$ROOT/Resources/AppIco
 done
 [ -d "$APP" ] || fail "there is no app at $APP"
 
-TEMP=$(mktemp -d "${TMPDIR:-/tmp}/versailles-dmg.XXXXXX")
+TEMP=$(mktemp -d "${TMPDIR:-/tmp}/lumiere-dmg.XXXXXX")
 MOUNT="$TEMP/mount"
 MOUNTED=0
 
@@ -56,13 +56,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 mkdir -p "$TEMP/files/.background" "$MOUNT"
-ditto "$APP" "$TEMP/files/Versailles.app" || fail "could not copy the app"
+ditto "$APP" "$TEMP/files/Lumiere.app" || fail "could not copy the app"
 ln -s /Applications "$TEMP/files/Applications"
 cp "$DESIGN/background.tiff" "$TEMP/files/.background/background.tiff"
 cp "$DESIGN/DS_Store" "$TEMP/files/.DS_Store"
 cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$TEMP/files/.VolumeIcon.icns"
 
-hdiutil create -volname "Versailles" -srcfolder "$TEMP/files" -fs HFS+ -format UDRW -ov "$TEMP/writable.dmg" ||
+hdiutil create -volname "Lumiere" -srcfolder "$TEMP/files" -fs HFS+ -format UDRW -ov "$TEMP/writable.dmg" ||
     fail "could not create the disk image"
 
 # "This volume has its own icon" is a flag on the volume itself, so it needs a mounted image.

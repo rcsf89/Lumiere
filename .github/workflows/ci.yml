@@ -36,7 +36,7 @@ jobs:
       # Tests tagged .requiresTCC / .requiresAqua are skipped, not failed, on the
       # CI runner: they carry .enabled(if:) guards (missing TCC grant / non-Aqua
       # session) and are also excluded by name below. Run them locally via
-      # VersaillesTestHost in an Aqua session (docs/arquitetura/testhost.md).
+      # LumiereTestHost in an Aqua session (docs/arquitetura/testhost.md).
       # Microphone capture and file-backed SpeechAnalyzer sessions also stay out
       # of the unprivileged runner. Concrete provider construction skips itself
       # with a reason when the pt-BR SpeechTranscriber locale is unavailable.
@@ -75,12 +75,12 @@ jobs:
         run: ./scripts/check-portable.sh
       - name: Build portable targets
         run: |
-          swift build --target VersaillesCore
-          swift build --target VersaillesProviders
-          swift build --target VersaillesPlatform
-          swift build --target VersaillesRuntime
-          swift build --target VersaillesTestSupport
-          swift build --target versailles-mcp
+          swift build --target LumiereCore
+          swift build --target LumiereProviders
+          swift build --target LumierePlatform
+          swift build --target LumiereRuntime
+          swift build --target LumiereTestSupport
+          swift build --target lumiere-mcp
       - name: Test portable targets
         run: swift test
 
@@ -99,13 +99,13 @@ jobs:
       # Swift 6.4 Windows toolchain when targets build/run in parallel.
       - name: Build all targets
         run: scripts\build-windows.cmd build --build-system native --build-tests
-      - name: Test VersaillesCoreTests
-        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesCoreTests
-      - name: Test VersaillesPlatformTests
-        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesPlatformTests
-      - name: Test VersaillesProvidersTests
-        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesProvidersTests
-      - name: Test VersaillesRuntimeTests
-        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesRuntimeTests --skip wordsThatKeepChangingNeverPayForADraft
-      - name: Test VersaillesWindowsTests
-        run: scripts\build-windows.cmd test --build-system native --skip-build --filter VersaillesWindowsTests
+      - name: Test LumiereCoreTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter LumiereCoreTests
+      - name: Test LumierePlatformTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter LumierePlatformTests
+      - name: Test LumiereProvidersTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter LumiereProvidersTests
+      - name: Test LumiereRuntimeTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter LumiereRuntimeTests --skip wordsThatKeepChangingNeverPayForADraft
+      - name: Test LumiereWindowsTests
+        run: scripts\build-windows.cmd test --build-system native --skip-build --filter LumiereWindowsTests

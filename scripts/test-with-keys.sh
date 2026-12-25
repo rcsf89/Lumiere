@@ -3,7 +3,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WITH_KEYS="$ROOT/scripts/with-keys.sh"
-TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/versailles-with-keys-test.XXXXXX")
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/lumiere-with-keys-test.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT HUP INT TERM
 
 fail() {
@@ -22,7 +22,7 @@ assert_no_fake_values() {
 }
 
 TEST_HOME="$TEST_ROOT/home"
-KEYS_DIR="$TEST_HOME/.config/versailles"
+KEYS_DIR="$TEST_HOME/.config/lumiere"
 KEYS_FILE="$KEYS_DIR/keys.env"
 mkdir -p "$KEYS_DIR"
 
@@ -33,11 +33,11 @@ grep -F -q 'keys file not found' "$TEST_ROOT/error" || fail "missing-file error 
 assert_no_fake_values "$TEST_ROOT/output" "$TEST_ROOT/error"
 
 cat >"$KEYS_FILE" <<'EOF'
-VERSAILLES_TYPESAFE_API_KEY=fake-typesafe
-export VERSAILLES_GEMINI_API_KEY=fake-gemini
-VERSAILLES_OPENROUTER_API_KEY="fake openrouter"
-export VERSAILLES_QUEBRAGALHO_API_KEY='fake-quebragalho'
-VERSAILLES_OPENCODE_API_KEY=fake-opencode
+LUMIERE_TYPESAFE_API_KEY=fake-typesafe
+export LUMIERE_GEMINI_API_KEY=fake-gemini
+LUMIERE_OPENROUTER_API_KEY="fake openrouter"
+export LUMIERE_QUEBRAGALHO_API_KEY='fake-quebragalho'
+LUMIERE_OPENCODE_API_KEY=fake-opencode
 GEMINI_API_KEY=must-not-survive
 EOF
 chmod 644 "$KEYS_FILE"
@@ -55,11 +55,11 @@ set -eu
 [ "$#" -eq 2 ]
 [ "$1" = 'argument with spaces' ]
 [ "$2" = 'second argument' ]
-[ "$VERSAILLES_TYPESAFE_API_KEY" = 'fake-typesafe' ]
-[ "$VERSAILLES_GEMINI_API_KEY" = 'fake-gemini' ]
-[ "$VERSAILLES_OPENROUTER_API_KEY" = 'fake openrouter' ]
-[ "$VERSAILLES_QUEBRAGALHO_API_KEY" = 'fake-quebragalho' ]
-[ "$VERSAILLES_OPENCODE_API_KEY" = 'fake-opencode' ]
+[ "$LUMIERE_TYPESAFE_API_KEY" = 'fake-typesafe' ]
+[ "$LUMIERE_GEMINI_API_KEY" = 'fake-gemini' ]
+[ "$LUMIERE_OPENROUTER_API_KEY" = 'fake openrouter' ]
+[ "$LUMIERE_QUEBRAGALHO_API_KEY" = 'fake-quebragalho' ]
+[ "$LUMIERE_OPENCODE_API_KEY" = 'fake-opencode' ]
 [ -z "${TYPESAFE_API_KEY+x}" ]
 [ -z "${GEMINI_API_KEY+x}" ]
 [ -z "${OPENROUTER_API_KEY+x}" ]
@@ -68,8 +68,8 @@ set -eu
 printf '%s\n' 'child-ok'
 EOF
 
-unset VERSAILLES_TYPESAFE_API_KEY VERSAILLES_GEMINI_API_KEY
-unset VERSAILLES_OPENROUTER_API_KEY VERSAILLES_QUEBRAGALHO_API_KEY VERSAILLES_OPENCODE_API_KEY
+unset LUMIERE_TYPESAFE_API_KEY LUMIERE_GEMINI_API_KEY
+unset LUMIERE_OPENROUTER_API_KEY LUMIERE_QUEBRAGALHO_API_KEY LUMIERE_OPENCODE_API_KEY
 unset TYPESAFE_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY QUEBRAGALHO_API_KEY OPENCODE_API_KEY
 
 HOME="$TEST_HOME" TYPESAFE_API_KEY=legacy-typesafe GEMINI_API_KEY=legacy-gemini \
@@ -81,11 +81,11 @@ grep -F -x -q 'child-ok' "$TEST_ROOT/output" || fail "child did not receive the 
 [ ! -s "$TEST_ROOT/error" ] || fail "successful command wrote to stderr"
 assert_no_fake_values "$TEST_ROOT/output" "$TEST_ROOT/error"
 
-[ -z "${VERSAILLES_TYPESAFE_API_KEY+x}" ] || fail "typesafe key leaked to the parent environment"
-[ -z "${VERSAILLES_GEMINI_API_KEY+x}" ] || fail "gemini key leaked to the parent environment"
-[ -z "${VERSAILLES_OPENROUTER_API_KEY+x}" ] || fail "openrouter key leaked to the parent environment"
-[ -z "${VERSAILLES_QUEBRAGALHO_API_KEY+x}" ] || fail "quebragalho key leaked to the parent environment"
-[ -z "${VERSAILLES_OPENCODE_API_KEY+x}" ] || fail "opencode key leaked to the parent environment"
+[ -z "${LUMIERE_TYPESAFE_API_KEY+x}" ] || fail "typesafe key leaked to the parent environment"
+[ -z "${LUMIERE_GEMINI_API_KEY+x}" ] || fail "gemini key leaked to the parent environment"
+[ -z "${LUMIERE_OPENROUTER_API_KEY+x}" ] || fail "openrouter key leaked to the parent environment"
+[ -z "${LUMIERE_QUEBRAGALHO_API_KEY+x}" ] || fail "quebragalho key leaked to the parent environment"
+[ -z "${LUMIERE_OPENCODE_API_KEY+x}" ] || fail "opencode key leaked to the parent environment"
 
 set +e
 HOME="$TEST_HOME" /bin/sh "$WITH_KEYS" /bin/sh -c 'exit 37' >"$TEST_ROOT/output" 2>"$TEST_ROOT/error"

@@ -1,6 +1,6 @@
 # Latência do ciclo de ponta a ponta (`bench/LoopLatency`)
 
-Medição de **"fim da fala → início da primeira ação"** (`docs/arquitetura/ciclo.md` §5) com o `SessionCoordinator`, o `TurnRouterEngine` e o `FastPathEngine` reais e provedor **Jev `jev-1.16.0` real** (`VERSAILLES_LIVE=1`, chave lida de `~/.config/versailles/keys.env` sem imprimir nem gravar no repositório).
+Medição de **"fim da fala → início da primeira ação"** (`docs/arquitetura/ciclo.md` §5) com o `SessionCoordinator`, o `TurnRouterEngine` e o `FastPathEngine` reais e provedor **Jev `jev-1.16.0` real** (`LUMIERE_LIVE=1`, chave lida de `~/.config/lumiere/keys.env` sem imprimir nem gravar no repositório).
 
 - **Data:** 19/12/2026 (Mac de desenvolvimento, build debug `--jobs 2`).
 - **Pacote:** `bench/LoopLatency/` (40 turnos em `turns.jsonl`: 12 `local`, 10 `decision`, 10 `planner`, 8 `ignore`).
@@ -62,7 +62,7 @@ No modo `fake` (`decisionMs = 120`, `generatorMs = 80`, `executorMs = 5`, `reps 
 ## Como reproduzir
 
 ```sh
-swift build --package-path bench/LoopLatency --scratch-path ~/.versailles-build/loop-latency --jobs 2
-LAT_REPS=2 ~/.versailles-build/loop-latency/debug/loop-latency fake
-VERSAILLES_LIVE=1 LAT_REPS=1 scripts/with-keys.sh ~/.versailles-build/loop-latency/debug/loop-latency live
+swift build --package-path bench/LoopLatency --scratch-path ~/.lumiere-build/loop-latency --jobs 2
+LAT_REPS=2 ~/.lumiere-build/loop-latency/debug/loop-latency fake
+LUMIERE_LIVE=1 LAT_REPS=1 scripts/with-keys.sh ~/.lumiere-build/loop-latency/debug/loop-latency live
 ```

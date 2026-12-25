@@ -1,23 +1,23 @@
 #!/bin/sh
-# Proves a change in the real Versailles app on a bench Mac: copies the packaged
+# Proves a change in the real Lumiere app on a bench Mac: copies the packaged
 # app to the host (only when it changed), runs one typed command in agent test
-# mode (VERSAILLES_AGENT_TEST=1), brings the report back and prints a summary.
+# mode (LUMIERE_AGENT_TEST=1), brings the report back and prints a summary.
 #
 # Usage:
-#   scripts/verify-app.sh <host> "<comando>" [--provider <roteiro.json>] [--app <Versailles.app>]
+#   scripts/verify-app.sh <host> "<comando>" [--provider <roteiro.json>] [--app <Lumiere.app>]
 #                         [--launcher auto|testhost|open] [--timeout <segundos>] [--keys]
 #
 #   <host>        ssh alias of the bench (for example bench-mac).
-#   --provider    scripted decision/planner file (VERSAILLES_AGENT_TEST_PROVIDER); no paid call.
-#   --app         local bundle; default ~/.versailles-build/app-local/Versailles.app
+#   --provider    scripted decision/planner file (LUMIERE_AGENT_TEST_PROVIDER); no paid call.
+#   --app         local bundle; default ~/.lumiere-build/app-local/Lumiere.app
 #                 (the output of scripts/package-app.sh without --install).
-#   --launcher    testhost: runs under versailles-testhost (its TCC grants, Aqua session);
+#   --launcher    testhost: runs under lumiere-testhost (its TCC grants, Aqua session);
 #                 open: LaunchServices via `open --env` (the app needs its own grants);
 #                 auto (default): testhost when it answers in Aqua, else open.
 #   --timeout     ceiling for the run inside the app (default 60 s, max 600).
-#   --keys        forwards --agent-test-keys (loads ~/.config/versailles/keys.env in memory, max 3 paid calls).
+#   --keys        forwards --agent-test-keys (loads ~/.config/lumiere/keys.env in memory, max 3 paid calls).
 #
-# Report: ~/versailles-data/verify/<YYYYmmdd-HHMMSS>-<slug>/ on this machine, with
+# Report: ~/lumiere-data/verify/<YYYYmmdd-HHMMSS>-<slug>/ on this machine, with
 # before.png, after.png, result.json and log.txt. Exit status: 0 succeeded,
 # 3 stopped asking for confirmation, 1 any other outcome, 2 usage, 4 bench busy.
 #
@@ -35,7 +35,7 @@ HOST=$1
 COMMAND=$2
 shift 2
 PROVIDER=""
-APP="${HOME}/.versailles-build/app-local/Versailles.app"
+APP="${HOME}/.lumiere-build/app-local/Lumiere.app"
 LAUNCHER=auto
 TIMEOUT=60
 KEYS=0
@@ -55,7 +55,7 @@ case "$TIMEOUT" in ''|*[!0-9]*) usage ;; esac
 [ "$TIMEOUT" -ge 1 ] && [ "$TIMEOUT" -le 600 ] || usage
 [ -n "$(printf %s "$COMMAND" | tr -d '[:space:]')" ] || { echo "verify-app: comando vazio" >&2; exit 2; }
 APP=${APP%/}
-EXECUTABLE=$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist" 2>/dev/null || echo VersaillesApp)
+EXECUTABLE=$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist" 2>/dev/null || echo LumiereApp)
 BINARY="$APP/Contents/MacOS/$EXECUTABLE"
 [ -x "$BINARY" ] || { echo "verify-app: app não encontrado em $APP (rode zsh scripts/package-app.sh)" >&2; exit 2; }
 if [ -n "$PROVIDER" ]; then
@@ -71,12 +71,12 @@ SLUG=$(printf %s "$COMMAND" | iconv -f UTF-8 -t ASCII//TRANSLIT 2>/dev/null | tr
     | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40)
 [ -n "$SLUG" ] || SLUG=comando
 RUN_ID="$STAMP-$SLUG-$$"
-LOCAL_DIR="${HOME}/versailles-data/verify/$STAMP-$SLUG"
+LOCAL_DIR="${HOME}/lumiere-data/verify/$STAMP-$SLUG"
 [ -e "$LOCAL_DIR" ] && LOCAL_DIR="$LOCAL_DIR-$$"
 
 # Remote layout. Always use absolute paths under $HOME on the bench so nothing is
 # ever written into a synced repository directory regardless of the ssh cwd.
-# The app lives under $HOME/.versailles-build/ because the TestHost only runs
+# The app lives under $HOME/.lumiere-build/ because the TestHost only runs
 # executables from its allowlist; the installed ~/Applications copy is left alone.
 case "${HOME:-}" in
     /*) ;;
@@ -87,8 +87,8 @@ case "${HOME_R:-}" in
     /*) ;;
     *) echo "verify-app: HOME remoto inválido ou ausente em $HOST" >&2; exit 1 ;;
 esac
-R_BASE="$HOME_R/.versailles-build/verify"
-R_APP="$R_BASE/Versailles.app"
+R_BASE="$HOME_R/.lumiere-build/verify"
+R_APP="$R_BASE/Lumiere.app"
 R_LOCK="$R_BASE/lock"
 R_RUN="$R_BASE/runs/$RUN_ID"
 
@@ -122,11 +122,11 @@ LOCAL_SUM=$(cd "$APP" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sh
 REMOTE_SUM=$(remote "cat $(q "$R_BASE/app.sha256") 2>/dev/null" || true)
 if [ "$LOCAL_SUM" != "$REMOTE_SUM" ] || ! remote "test -x $(q "$R_APP/Contents/MacOS/$EXECUTABLE")"; then
     echo "verify-app: copiando o app para $HOST..."
-    ZIP=$(mktemp -t versailles-verify).zip
+    ZIP=$(mktemp -t lumiere-verify).zip
     ditto -c -k --keepParent "$APP" "$ZIP"
-    scp -q -o BatchMode=yes "$ZIP" "$HOST:$R_BASE/Versailles.zip"
-    remote "cd $(q "$R_BASE") && rm -rf Versailles.app && ditto -x -k Versailles.zip . && rm -f Versailles.zip \
-        && codesign --verify --deep --strict Versailles.app && printf %s $LOCAL_SUM > app.sha256" \
+    scp -q -o BatchMode=yes "$ZIP" "$HOST:$R_BASE/Lumiere.zip"
+    remote "cd $(q "$R_BASE") && rm -rf Lumiere.app && ditto -x -k Lumiere.zip . && rm -f Lumiere.zip \
+        && codesign --verify --deep --strict Lumiere.app && printf %s $LOCAL_SUM > app.sha256" \
         || { echo "verify-app: a cópia ou o codesign --verify falhou em $HOST" >&2; exit 1; }
 else
     remote "codesign --verify --deep --strict $(q "$R_APP")" \
@@ -143,7 +143,7 @@ if [ -n "$PROVIDER" ]; then
 fi
 
 if [ "$LAUNCHER" = auto ]; then
-    if remote "$(q "$HOME_R/.local/bin/versailles-testhost") status 2>/dev/null" | grep -q 'launchctl manager: *Aqua'; then
+    if remote "$(q "$HOME_R/.local/bin/lumiere-testhost") status 2>/dev/null" | grep -q 'launchctl manager: *Aqua'; then
         LAUNCHER=testhost
     else
         LAUNCHER=open
@@ -162,17 +162,17 @@ if [ "$LAUNCHER" = testhost ]; then
     LAUNCH="$R_RUN/launch.sh"
     {
         echo '#!/bin/sh'
-        echo 'export VERSAILLES_AGENT_TEST=1'
-        echo "export VERSAILLES_AGENT_TEST_TIMEOUT=$TIMEOUT"
-        [ -n "$PROVIDER_R" ] && echo "export VERSAILLES_AGENT_TEST_PROVIDER=$(q "$PROVIDER_R")"
+        echo 'export LUMIERE_AGENT_TEST=1'
+        echo "export LUMIERE_AGENT_TEST_TIMEOUT=$TIMEOUT"
+        [ -n "$PROVIDER_R" ] && echo "export LUMIERE_AGENT_TEST_PROVIDER=$(q "$PROVIDER_R")"
         echo "exec $(q "$APP_R/Contents/MacOS/$EXECUTABLE") --agent-test-command $(q "$COMMAND") --agent-test-report $(q "$REPORT_R")$KEYS_ARG"
     } | remote "cat > $(q "$LAUNCH") && chmod 700 $(q "$LAUNCH")"
-    remote "$(q "$HOME_R/.local/bin/versailles-testhost") run --timeout $GRACE -- $(q "$LAUNCH")" >/dev/null 2>&1
+    remote "$(q "$HOME_R/.local/bin/lumiere-testhost") run --timeout $GRACE -- $(q "$LAUNCH")" >/dev/null 2>&1
     STATUS=$?
     # exec keeps the app's argv (with the report path) for the pkill in cleanup if the TestHost gave up.
 else
-    ENVS="--env VERSAILLES_AGENT_TEST=1 --env VERSAILLES_AGENT_TEST_TIMEOUT=$TIMEOUT"
-    [ -n "$PROVIDER_R" ] && ENVS="$ENVS --env $(q "VERSAILLES_AGENT_TEST_PROVIDER=$PROVIDER_R")"
+    ENVS="--env LUMIERE_AGENT_TEST=1 --env LUMIERE_AGENT_TEST_TIMEOUT=$TIMEOUT"
+    [ -n "$PROVIDER_R" ] && ENVS="$ENVS --env $(q "LUMIERE_AGENT_TEST_PROVIDER=$PROVIDER_R")"
     remote "open -n -W $ENVS $(q "$APP_R") --args --agent-test-command $(q "$COMMAND") --agent-test-report $(q "$REPORT_R")$KEYS_ARG" >/dev/null 2>&1 &
     OPEN_PID=$!
     WAITED=0
@@ -192,7 +192,7 @@ scp -q -r -o BatchMode=yes "$HOST:$R_RUN/report/." "$LOCAL_DIR/" 2>/dev/null || 
 rm -f "$LOCAL_DIR/.log.raw"
 RESULT="$LOCAL_DIR/result.json"
 if [ ! -s "$RESULT" ]; then
-    echo "Versailles verify · $HOST · \"$COMMAND\""
+    echo "Lumiere verify · $HOST · \"$COMMAND\""
     echo "Resultado: sem result.json (o app não terminou; saída do lançador $STATUS, via $LAUNCHER)"
     echo "Ações: —"
     echo "Estados: —"
@@ -217,7 +217,7 @@ if r.get("error"):
     extra += f' · erro: {r["error"][:160]}'
 caps = r.get("captures", {})
 files = ", ".join(x for x in [caps.get("before"), caps.get("after"), "result.json", "log.txt"] if x)
-print(f'Versailles verify · {host} · "{r["command"]}"')
+print(f'Lumiere verify · {host} · "{r["command"]}"')
 print(f'Resultado: {r["outcome"]} (provedor {r["provider"]}, {r["durationMs"] / 1000:.1f} s, via {launcher}){extra}')
 if r.get("answer"):
     print(f'Resposta: {r["answer"]}')

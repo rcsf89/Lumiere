@@ -2,9 +2,9 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
-import VersaillesCore
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumiereProviders
+import LumiereRuntime
 
 /// One answer, as written to the output file.
 struct Row: Codable, Sendable {
@@ -87,8 +87,8 @@ struct Runner {
             return
         }
 
-        guard let key = ProcessInfo.processInfo.environment["VERSAILLES_ANTHROPIC_API_KEY"], !key.isEmpty else {
-            print("VERSAILLES_ANTHROPIC_API_KEY is not set; run through scripts/with-keys.sh")
+        guard let key = ProcessInfo.processInfo.environment["LUMIERE_ANTHROPIC_API_KEY"], !key.isEmpty else {
+            print("LUMIERE_ANTHROPIC_API_KEY is not set; run through scripts/with-keys.sh")
             exit(64)
         }
         let baseline = try options["--compare-system"].map { try String(contentsOfFile: $0, encoding: .utf8) }

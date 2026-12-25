@@ -1,6 +1,6 @@
 # Gravador de atalho global
 
-A pessoa clica no botão e pressiona o atalho; ele é aplicado na hora. Regras em `ShortcutRules` (`Sources/VersaillesMac/AppShell/ShortcutRecorder.swift`).
+A pessoa clica no botão e pressiona o atalho; ele é aplicado na hora. Regras em `ShortcutRules` (`Sources/LumiereMac/AppShell/ShortcutRecorder.swift`).
 
 - Tecla comum exige Command, Option ou Control; F1 a F20 valem sozinhas. Só modificadoras, exigem pelo menos duas. O Fn só vale junto de outras modificadoras, sem tecla.
 - Combinações do sistema (como ⌘Espaço, ⌘Tab e ⌘Q) são recusadas; só a combinação exata é reservada.

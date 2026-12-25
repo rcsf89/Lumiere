@@ -1,6 +1,6 @@
 # Configuração de provedores (BYOK)
 
-**Alvo:** `VersaillesRuntime/Configuration/` · **Data:** 19/12/2026
+**Alvo:** `LumiereRuntime/Configuration/` · **Data:** 19/12/2026
 
 Este documento descreve o modelo persistido, a validação e a fábrica que montam o `ProviderRegistry` (ver `docs/arquitetura/contratos.md` §5 e `docs/arquitetura/ciclo.md`) a partir das escolhas do usuário, sem gravar nenhuma chave em texto claro no disco.
 
@@ -25,8 +25,8 @@ ProviderFactory.build(...) ──► ProviderBuildResult { registry, registeredI
 
 ## 2. Arquivo `providers.json` (`ProvidersConfiguration`)
 
-- Caminho padrão do app: `~/Library/Application Support/Versailles/providers.json` no macOS; no Linux, `$XDG_CONFIG_HOME/versailles/providers.json` (se `XDG_CONFIG_HOME` for caminho absoluto não vazio) ou `~/.config/versailles/providers.json` (`ConfigurationStore.defaultURL`, via `PortableStorageDirectory`). Os testes injetam um diretório temporário.
-- Esquema versionado com `"version": 1` (`ProvidersConfiguration.currentVersion`). Versões desconhecidas são rejeitadas na decodificação com `VersaillesError.unsupported`, sem crash.
+- Caminho padrão do app: `~/Library/Application Support/Lumiere/providers.json` no macOS; no Linux, `$XDG_CONFIG_HOME/lumiere/providers.json` (se `XDG_CONFIG_HOME` for caminho absoluto não vazio) ou `~/.config/lumiere/providers.json` (`ConfigurationStore.defaultURL`, via `PortableStorageDirectory`). Os testes injetam um diretório temporário.
+- Esquema versionado com `"version": 1` (`ProvidersConfiguration.currentVersion`). Versões desconhecidas são rejeitadas na decodificação com `LumiereError.unsupported`, sem crash.
 - Cada entrada (`ConfiguredProvider`) contém:
   - `id`: `ProviderID` estável;
   - `type`: `jev`, `geminiDecision`, `openAICompatible`, `gemini`, `anthropic`, `openAISpeech`, `apple`, `chatGPTSubscription` ou `claudeCodeSubscription`;
@@ -84,16 +84,16 @@ Na leitura (`load` / `decode`) e antes de gravar (`save`):
 ## 4. Persistência atômica (`ConfigurationStore`)
 
 - Cria o diretório pai ausente com permissão `0700`.
-- Grava o JSON em um arquivo temporário irmão já criado com `0600`, reaplica `0600` explicitamente (contra `umask`), e troca no destino de forma atômica via `rename(2)` no mesmo diretório (`SecureFileStorage.renameAtomically`; falha lança `VersaillesError.system(operation:code:)` com o `errno`, sem fallback não atômico), reaplicando `0600` no final. A posse do diretório/arquivo é conferida contra o UID efetivo (`geteuid()`), não contra o nome do usuário.
+- Grava o JSON em um arquivo temporário irmão já criado com `0600`, reaplica `0600` explicitamente (contra `umask`), e troca no destino de forma atômica via `rename(2)` no mesmo diretório (`SecureFileStorage.renameAtomically`; falha lança `LumiereError.system(operation:code:)` com o `errno`, sem fallback não atômico), reaplicando `0600` no final. A posse do diretório/arquivo é conferida contra o UID efetivo (`geteuid()`), não contra o nome do usuário.
 - `loadIfPresent()` devolve `nil` quando o arquivo ainda não existe (útil no onboarding).
 
 ## 5. Montagem do registro (`ProviderFactory`)
 
 `ProviderFactory` recebe `SecretStore`, `HTTPTransport` e `PlatformProviderFactories` (fábricas injetadas pelo app para `jev`, `geminiDecision`, `appleSpeech` e `appleTextToSpeech`).
 
-- `openAICompatible`, `gemini`, `anthropic` e `openAISpeech` (STT e TTS) são instanciados diretamente usando os conectores de `VersaillesProviders`.
+- `openAICompatible`, `gemini`, `anthropic` e `openAISpeech` (STT e TTS) são instanciados diretamente usando os conectores de `LumiereProviders`.
 - `chatGPTSubscription` usa a sessão do “Sign in with ChatGPT”, e `claudeCodeSubscription` usa o Claude Code instalado pela pessoa, só depois de ela aceitar o aviso de risco. Nenhum dos dois guarda chave no arquivo.
-- `jev`, `geminiDecision` e `apple` usam os closures injetados em `PlatformProviderFactories` (mantendo o `VersaillesRuntime` portátil e desacoplado de frameworks macOS específicas).
+- `jev`, `geminiDecision` e `apple` usam os closures injetados em `PlatformProviderFactories` (mantendo o `LumiereRuntime` portátil e desacoplado de frameworks macOS específicas).
 - **Degradação graciosa:** entradas desabilitadas vão para `skippedDisabledIDs`; entradas sem chave (`missingSecret`), sem fábrica (`missingFactory`), inválidas (`invalidConfiguration`), com erro de `SecretStore` (`secretStoreError`) ou falha na inicialização (`initializationFailed`) ficam fora do registro e aparecem em `issues` sem abortar os demais provedores.
 - Mensagens de erro em `ProviderBuildIssue` passam pelo `Redactor` (truncadas em 300 caracteres) e removem o valor literal da chave caso conhecido.
 

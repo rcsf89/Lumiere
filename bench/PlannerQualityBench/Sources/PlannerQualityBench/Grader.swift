@@ -1,6 +1,6 @@
 import Foundation
-import VersaillesCore
-import VersaillesRuntime
+import LumiereCore
+import LumiereRuntime
 
 /// One request and the plans that count as right, written before the model is asked.
 struct Scenario: Decodable, Sendable {

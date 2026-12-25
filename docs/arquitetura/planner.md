@@ -115,7 +115,7 @@ O parser:
 - conta como inválida qualquer outra linha que não seja ação canônica ou controle válido;
 - valida cada referência `.element` contra o `AccessibilitySnapshot` vigente passado pelo chamador. Referência a elemento que existe mas está **desabilitado** também vira erro de linha (F13); a validação é contra o snapshot inteiro, incluindo elementos que a poda não mostrou ao modelo;
 - usa `Action.init?(line:)` e chama `validate()` antes de emitir a ação;
-- aborta o stream com `VersaillesError.invalidInput` quando o número de linhas inválidas consecutivas passa do limite configurado (3 toleradas por padrão; a quarta aborta);
+- aborta o stream com `LumiereError.invalidInput` quando o número de linhas inválidas consecutivas passa do limite configurado (3 toleradas por padrão; a quarta aborta);
 - aborta com o mesmo erro se uma única linha ultrapassar o limite de bytes configurado (64 KiB por padrão, uma proteção de memória que ainda permite texto longo a compor), evitando crescimento sem fim do buffer;
 - tem **teto total de saída** por geração (F8): no máximo 256 linhas físicas e 256 KiB no total, configuráveis em `StreamingPlanParserConfiguration` (`maxOutputLines`/`maxOutputBytes`); modelo em loop aborta em vez de produzir sem limite;
 - trata `done` e `ask` como controles terminais e, ao terminar por eles, por abort ou no fim do consumo, **encerra ativamente o upstream**: cancela a tarefa que consome o stream do gerador, e não só no cancelamento explícito do consumidor (F4). O parser envolve o stream de entrada em uma tarefa de encaminhamento cancelável justamente para poder encerrá-lo;

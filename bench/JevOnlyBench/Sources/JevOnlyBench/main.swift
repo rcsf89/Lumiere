@@ -1,15 +1,15 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumierePlatform
+import LumiereProviders
+import LumiereRuntime
 
 // jev-only-bench — the "Jev only" step loop, measured end to end.
 //
 // Real: SessionCoordinator, TurnRouterEngine, JevOnlyPlanner, FastPath, SafetyStepGate, option building.
 // Simulated: the world (pages, load times), the executor (nothing is clicked on this Mac) and the voice.
 // Jev: the real one with `--live` (paid; run through scripts/with-keys.sh; at most 40 calls, counted across
-// processes in ~/versailles-data/jev-only-bench/jev-calls.count), or an offline stand-in without `--live`.
+// processes in ~/lumiere-data/jev-only-bench/jev-calls.count), or an offline stand-in without `--live`.
 //
 //   jev-only-bench [--live] [--scenarios R1,R2,...] [--runs N] [--profile realistic,heavy,ideal]
 //                  [--net-ms X] [--max-calls N] [--accuracy] [--export-cases] [--out path]
@@ -32,7 +32,7 @@ struct Args {
     var micro = false
     var grammar = false
     var netMs = 0.0
-    var out = NSString(string: "~/versailles-data/jev-only-bench/jev-only-bench.jsonl").expandingTildeInPath
+    var out = NSString(string: "~/lumiere-data/jev-only-bench/jev-only-bench.jsonl").expandingTildeInPath
 }
 
 func parseArgs() -> Args {
@@ -97,9 +97,9 @@ let counter = PaidCounter(cap: args.maxCalls)
 let counted: CountingDecision?
 let decision: any DecisionProvider
 if args.live {
-    let key = ProcessInfo.processInfo.environment["VERSAILLES_TYPESAFE_API_KEY"] ?? ""
+    let key = ProcessInfo.processInfo.environment["LUMIERE_TYPESAFE_API_KEY"] ?? ""
     guard !key.isEmpty else {
-        print("jev-only-bench: --live needs VERSAILLES_TYPESAFE_API_KEY (run through scripts/with-keys.sh). Nothing was sent.")
+        print("jev-only-bench: --live needs LUMIERE_TYPESAFE_API_KEY (run through scripts/with-keys.sh). Nothing was sent.")
         exit(2)
     }
     let real = JevDecisionProvider(configuration: .init(model: "jev-1.16.0", apiKey: Secret(key)))
@@ -313,7 +313,7 @@ func runOnce(_ scenario: Scenario, profile: Profile, run: Int, label: String) as
             accumulator.gap = gap
             let controlled = accumulator.ax + accumulator.plan + accumulator.overhead
             lines.append(String(
-                format: "    visible %d  %-8@ gap %5.0f ms = app: settle %4.0f + exec %3.0f | page-wait %4.0f | Versailles: AX %3.0f + plan %4.0f (build %2.0f, Jev %4.0f)  -> controlled %4.0f ms  gate:%@",
+                format: "    visible %d  %-8@ gap %5.0f ms = app: settle %4.0f + exec %3.0f | page-wait %4.0f | Lumiere: AX %3.0f + plan %4.0f (build %2.0f, Jev %4.0f)  -> controlled %4.0f ms  gate:%@",
                 visibleIndex + 1, step.kind as NSString, gap, accumulator.settle, accumulator.exec, accumulator.pageWait,
                 accumulator.ax, accumulator.plan + accumulator.overhead, accumulator.build, accumulator.jev, controlled, step.gate as NSString
             ))
@@ -400,7 +400,7 @@ func runScenarios() async {
                          percentile(allGaps, 0.5), percentile(allGaps, 0.95), allGaps.max() ?? 0, under))
             print(String(format: "   first action: p50 %.0f ms, p95 %.0f ms | later actions: p50 %.0f ms, p95 %.0f ms, max %.0f ms (n=%d)",
                          percentile(firsts, 0.5), percentile(firsts, 0.95), percentile(laterGaps, 0.5), percentile(laterGaps, 0.95), laterGaps.max() ?? 0, laterGaps.count))
-            print(String(format: "   Versailles-controlled part of each gap (AX read + planning incl. Jev): p50 %.0f ms, p95 %.0f ms, max %.0f ms",
+            print(String(format: "   Lumiere-controlled part of each gap (AX read + planning incl. Jev): p50 %.0f ms, p95 %.0f ms, max %.0f ms",
                          percentile(allControlled, 0.5), percentile(allControlled, 0.95), allControlled.max() ?? 0))
         }
     }
@@ -493,7 +493,7 @@ func exportCases() {
             "options": options.map { ["key": $0.key, "label": $0.label] }, "gold": gold,
         ])
     }
-    let path = NSString(string: "~/versailles-data/jev-only-bench/choice-cases.json").expandingTildeInPath
+    let path = NSString(string: "~/lumiere-data/jev-only-bench/choice-cases.json").expandingTildeInPath
     if let data = try? JSONSerialization.data(withJSONObject: exported, options: [.prettyPrinted, .sortedKeys]) {
         try? data.write(to: URL(fileURLWithPath: path))
         print("exported \(exported.count) choice cases (synthetic pages) to \(path)")

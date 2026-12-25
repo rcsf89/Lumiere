@@ -1,8 +1,8 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumierePlatform
+import LumiereProviders
+import LumiereRuntime
 
 // MARK: - Bench-configurable fakes (swap for real Voice/Observer when approved)
 

@@ -1,8 +1,8 @@
 # FastPath — desenho da camada local sem modelo
 
-**Data:** 19/12/2026, com acréscimos datados · **Código:** `Sources/VersaillesCore/FastPath/` · **Corpus:** `docs/arquitetura/fastpath-corpus.jsonl`
+**Data:** 19/12/2026, com acréscimos datados · **Código:** `Sources/LumiereCore/FastPath/` · **Corpus:** `docs/arquitetura/fastpath-corpus.jsonl`
 
-O FastPath é a **Tier 0** do Benson (`JarvisOrchestrator.tryLocalFastPath`, `<35 ms, $0` — ver `docs/pesquisa/benson.md` §2) e os **comandos instantâneos** do Freefall ("scroll down", "next tab", "zoom in", "press cmd+t", "open Safari", "again" rodam "in about a millisecond with no model call and no key, through the same safety gate" — `docs/pesquisa/freefall.md` §2). No Versailles ele é o caminho local que resolve em **~110 ms do fim da fala à ação sem nenhuma chamada de rede** (`docs/pesquisa/latencia-jev.md`, "Orçamento de latência proposto"): VAD/STT locais, decisão por regras determinísticas, ação local. O Jev entra no máximo **uma vez por turno**, com as perguntas agrupadas, quando o FastPath não decide sozinho.
+O FastPath é a **Tier 0** do Benson (`JarvisOrchestrator.tryLocalFastPath`, `<35 ms, $0` — ver `docs/pesquisa/benson.md` §2) e os **comandos instantâneos** do Freefall ("scroll down", "next tab", "zoom in", "press cmd+t", "open Safari", "again" rodam "in about a millisecond with no model call and no key, through the same safety gate" — `docs/pesquisa/freefall.md` §2). No Lumiere ele é o caminho local que resolve em **~110 ms do fim da fala à ação sem nenhuma chamada de rede** (`docs/pesquisa/latencia-jev.md`, "Orçamento de latência proposto"): VAD/STT locais, decisão por regras determinísticas, ação local. O Jev entra no máximo **uma vez por turno**, com as perguntas agrupadas, quando o FastPath não decide sozinho.
 
 O FastPath **não** é um modelo menor: é um classificador por regras sobre o texto (parcial ou final) da transcrição, mais um resolvedor de nomes (apps, sinônimos de comando, rótulos AX). Tudo o que ele faz é barato, previsível e testável por fixture — o corpus ao lado deste documento é a fixture dos testes.
 
@@ -21,18 +21,18 @@ Parar é a exceção que confirma a regra: o comando de parada é reconhecido **
 
 ### 1.1 Palavra de ativação e variantes de transcrição
 
-A palavra de ativação é **"Versailles"**, reconhecida no início do enunciado (ou logo após um marcador de turno, §1.3). O STT local (Apple Speech / Parakeet — `docs/pesquisa/voz.md`) transcribe nomes próprios com erros previsíveis; o FastPath aceita, **apenas na posição de ativação**, as variantes normalizadas abaixo (comparação sempre sobre o texto normalizado — §4):
+A palavra de ativação é **"Lumiere"**, reconhecida no início do enunciado (ou logo após um marcador de turno, §1.3). O STT local (Apple Speech / Parakeet — `docs/pesquisa/voz.md`) transcribe nomes próprios com erros previsíveis; o FastPath aceita, **apenas na posição de ativação**, as variantes normalizadas abaixo (comparação sempre sobre o texto normalizado — §4):
 
 | Transcrição ouvida | Forma canônica |
 |---|---|
-| versailles, versai, versaie, versalhes, velsailles, versalies | Versailles |
-| "Oh Versailles", "Ei Versailles", "Oi Versailles" | Versailles (marcador de turno removido em §1.3) |
+| lumiere, lumier, lumierre, lumierre, lummiere, lumierre | Lumiere |
+| "Oh Lumiere", "Ei Lumiere", "Oi Lumiere" | Lumiere (marcador de turno removido em §1.3) |
 
 Detalhes:
 
-- A variante só vale **no início** do enunciado (primeiras duas palavras, descontado o marcador de turno). "Versailles" no meio de uma frase sobre outra coisa ("o palácio de Versailles é...") **não** é ativação — é `ignore`, salvo se a sessão estiver aberta (§1.2) e o resto for um comando.
+- A variante só vale **no início** do enunciado (primeiras duas palavras, descontado o marcador de turno). "Lumiere" no meio de uma frase sobre outra coisa ("o palácio de Lumiere é...") **não** é ativação — é `ignore`, salvo se a sessão estiver aberta (§1.2) e o resto for um comando.
 - Sem acento, caixa baixa ou pontuação não afetam: a comparação é sobre a forma normalizada (minúsculas, sem acentos).
-- Se o STT entregar a wake word isolada ("Versailles."), o turno abre a sessão (§1.2) e aguarda o comando — como a Siri.
+- Se o STT entregar a wake word isolada ("Lumiere."), o turno abre a sessão (§1.2) e aguarda o comando — como a Siri.
 
 ### 1.2 Modo de sessão aberta (follow-up)
 
@@ -61,11 +61,11 @@ O FastPath só decide "é comigo" localmente quando há evidência textual forte
 
 1. **Wake word presente** (ou sessão aberta válida, §1.2) → endereçado. É a evidência mais forte e a única que dispensa o resto.
 2. **Verbo de comando instantâneo no início** ("abre…", "fecha…", "rola…", "clica em…", "digita…", "para") **com sessão aberta** → endereçado.
-3. **Marcador de turno dirigido** no início ("Versailles,", "Ei, Versailles,", "escuta,") → endereçado se houver wake word; sem wake word, é evidência fraca.
+3. **Marcador de turno dirigido** no início ("Lumiere,", "Ei, Lumiere,", "escuta,") → endereçado se houver wake word; sem wake word, é evidência fraca.
 
 Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercita:
 
-- **Terceira pessoa / menção sem imperativo dirigido**: "ele falou 'Versailles, abre o terminal'" (citação), "a Versailles de hoje…" — `ignore`.
+- **Terceira pessoa / menção sem imperativo dirigido**: "ele falou 'Lumiere, abre o terminal'" (citação), "a Lumiere de hoje…" — `ignore`.
 - **Conversa entre pessoas**: "você viu o que ele disse?", "depois a gente decide isso com calma" — `ignore` (mesmo em sessão aberta, se não houver verbo de comando nem wake word, e o conteúdo for conversa: a sessão aberta sozinha **não** transforma conversa em comando; ela só dispensa a wake word quando o enunciado **é** um comando ou uma resposta a uma pergunta do agente).
 - **Perguntas retóricas / comentários sem destinatário**: "se o assistente fosse bom, resolvia tudo sozinho, né?" — `ignore`.
 - **Fala da TV/rádio**: frases completas em terceira pessoa, sem imperativo ao agente — `ignore`.
@@ -197,7 +197,7 @@ click on Send            → click @e12
 
 ### 3.7 Fixtures de snapshot citadas no corpus
 
-O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o harness dos testes deve montar em memória. As fixtures vivem em `Tests/VersaillesCoreTests/FastPath/` (adjacentes ao corpus — o corpus continua a fixture dos casos; os snapshots são acessórios nomeados). Em `ScreenElement` (`contratos.md` §3): `id` é o `ElementID` serializado como `e12` etc.; `role`/`actions` conforme o tipo de papel AX (`button`, `textField`, `staticText`…); só elementos com `AXPress` nas ações e `isEnabled=true` são clicáveis (§3.5). Elementos não listados não existem para efeitos da fixture.
+O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o harness dos testes deve montar em memória. As fixtures vivem em `Tests/LumiereCoreTests/FastPath/` (adjacentes ao corpus — o corpus continua a fixture dos casos; os snapshots são acessórios nomeados). Em `ScreenElement` (`contratos.md` §3): `id` é o `ElementID` serializado como `e12` etc.; `role`/`actions` conforme o tipo de papel AX (`button`, `textField`, `staticText`…); só elementos com `AXPress` nas ações e `isEnabled=true` são clicáveis (§3.5). Elementos não listados não existem para efeitos da fixture.
 
 | Fixture | Locais / app | Elementos |
 |---|---|---|
@@ -233,7 +233,7 @@ Toda comparação do FastPath roda sobre a **forma normalizada** do enunciado. A
 | o mail, o correio | Mail |
 | o spotify | Spotify |
 
-6. **Wake word:** as variantes de §1.1 são aplicadas **antes** da remoção de acentos da frase inteira (a comparação é por palavra inteira, não substring: "versailles" dentro de "aversailles" não ativa).
+6. **Wake word:** as variantes de §1.1 são aplicadas **antes** da remoção de acentos da frase inteira (a comparação é por palavra inteira, não substring: "lumiere" dentro de "alumiere" não ativa).
 
 O que a normalização **não** faz: tradução (pt↔en). Um comando em inglês com gramática inglesa é reconhecido pela gramática en (§3); misturas ("open o Safari") casam pelo verbo de qualquer locale e pelo objeto normalizado. Stemming/lematização: fora — "abrindo" não é "abre" (“abrindo o Safari” sem imperativo vai para `decision`, não para `open`).
 
@@ -282,7 +282,7 @@ O STT emite parciais contínuos (`Transcript.isFinal == false`, `contratos.md` �
 
 Risco conhecido: parciais do STT são revisadas (palavras mudam); por isso as regras 1–2 são **monotônicas e reversíveis** (abrir sessão, interromper são seguros), mas a execução da regra 3 exige o casamento **completo** da gramática na parcial atual. Se o texto final divergir do que foi executado, isso é erro do STT, não do FastPath — e o "desfaz" (§3.6) é a correção.
 
-## 7. Tipos e funções (`Sources/VersaillesCore/FastPath/`)
+## 7. Tipos e funções (`Sources/LumiereCore/FastPath/`)
 
 Parte principal da API pública do módulo (tudo se apoia em `Transcript`, `AccessibilitySnapshot` e `Action` de `contratos.md`):
 
@@ -365,7 +365,7 @@ Arquivos principais (todos portáteis, só `Foundation`):
 | `StopPhrases.swift` | §2 (listas pt-BR/en + posição de verbo) |
 | `Addressing.swift`, `CalledByName.swift`, `OpenMicrophoneFilter.swift` | §1 (wake word e variantes, conversa paralela, escuta pelo nome) |
 
-Testes: `Tests/VersaillesCoreTests/FastPath/` alimentado por `fastpath-corpus.jsonl` (este documento) como fixture — cada linha vira um caso: `addressed`, `stop`, `route` conferem; `expected` confere com `actions.map(\.line)` — **inclusive nas paradas**: `route=local`, `expected=[]`, `stop=true` (paradas são decisão local sem linha canônica, §2). O harness monta o contexto de cada linha a partir de `context` (`sessionOpen`, `snapshot` → fixture §3.7, `lastAction`); linha sem `context` usa os defaults (`false`, `nil`, `nil`). Sem rede, sem snapshot real.
+Testes: `Tests/LumiereCoreTests/FastPath/` alimentado por `fastpath-corpus.jsonl` (este documento) como fixture — cada linha vira um caso: `addressed`, `stop`, `route` conferem; `expected` confere com `actions.map(\.line)` — **inclusive nas paradas**: `route=local`, `expected=[]`, `stop=true` (paradas são decisão local sem linha canônica, §2). O harness monta o contexto de cada linha a partir de `context` (`sessionOpen`, `snapshot` → fixture §3.7, `lastAction`); linha sem `context` usa os defaults (`false`, `nil`, `nil`). Sem rede, sem snapshot real.
 
 ## Referências
 

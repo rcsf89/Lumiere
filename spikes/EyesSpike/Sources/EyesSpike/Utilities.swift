@@ -135,7 +135,7 @@ enum ProcessInspection {
     /// Reads only TCC rows that mention binaries in this remote execution chain.
     /// This is a read-only sqlite query; the spike never writes to or modifies TCC.db.
     static func relevantTCCRows() -> [TCCRow] {
-        let query = "select service,client,client_type,auth_value,auth_reason,last_modified from access where service in ('kTCCServiceAccessibility','kTCCServiceScreenCapture') and (lower(client) like '%devin%' or lower(client) like '%node%' or lower(client) like '%sshd%' or lower(client) like '%elyra%' or lower(client) like '%eyes-spike%' or lower(client) like '%versailles%' or lower(client) like '%terminal%') order by service,last_modified desc;"
+        let query = "select service,client,client_type,auth_value,auth_reason,last_modified from access where service in ('kTCCServiceAccessibility','kTCCServiceScreenCapture') and (lower(client) like '%devin%' or lower(client) like '%node%' or lower(client) like '%sshd%' or lower(client) like '%elyra%' or lower(client) like '%eyes-spike%' or lower(client) like '%lumiere%' or lower(client) like '%terminal%') order by service,last_modified desc;"
         guard let output = output(
             "/usr/bin/sqlite3",
             arguments: [

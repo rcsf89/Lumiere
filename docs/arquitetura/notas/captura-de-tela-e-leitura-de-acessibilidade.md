@@ -4,7 +4,7 @@
 
 - A geometria usa pontos globais com origem no canto superior esquerdo, a mesma convenção de AX e `CGEvent`.
 - `maxDimension` é um orçamento de pixels de saída; a captura nunca amplia além do nativo.
-- O próprio Versailles é excluído da imagem.
+- O próprio Lumiere é excluído da imagem.
 - `idleFPS = 0` vira 0,2 fps, porque o ScreenCaptureKit não tem zero fps de verdade.
 - A sessão precisa reter o `SCStreamOutput`: o `SCStream` não o retém, e sem isso nenhum quadro chega.
 - Falha na partida do fluxo chega ao consumidor como erro, não como fim limpo.

@@ -20,4 +20,4 @@ Os runners de CI são lentos e variáveis. Prazos absolutos e `sleep` fixo virar
 
 ## Defeito de produto achado assim
 
-O teste de tempo limite do Jev falhava em 29 de 50 suítes sob carga porque dois relógios de 300 ms disputavam o prazo: quando o `URLSession` vencia, `URLError.timedOut` virava "servidor inacessível". O provedor agora o converte em `VersaillesError.timeout`.
+O teste de tempo limite do Jev falhava em 29 de 50 suítes sob carga porque dois relógios de 300 ms disputavam o prazo: quando o `URLSession` vencia, `URLError.timedOut` virava "servidor inacessível". O provedor agora o converte em `LumiereError.timeout`.

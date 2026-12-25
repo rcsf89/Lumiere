@@ -2,7 +2,7 @@
 // has neither the SDK nor the weights. This shim compiles to refusal stubs
 // unless a future explicitly approved build supplies all of the required
 // static-library, source and model pins. No external process or network API.
-#include "versailles_win_native.h"
+#include "lumiere_win_native.h"
 
 #if defined(LUMIERE_WITH_REVIEWED_WHISPER)
 

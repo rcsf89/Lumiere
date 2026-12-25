@@ -1,8 +1,8 @@
-# Modelo de ameaças do Versailles
+# Modelo de ameaças do Lumiere
 
 **Data:** 19/12/2026 · **Escopo:** modelo de ameaças do produto. A política executável correspondente está em `docs/seguranca/politica-safetygate.md`; os casos de teste planejados estão em `docs/seguranca/vetores-de-teste.md`.
 
-O Versailles vê a tela, ouve a voz e age no computador da pessoa. Esse poder de ação é também o seu principal risco: um erro de compreensão, um texto malicioso em uma página ou um áudio de terceiros podem virar cliques, compras, envios, apagamentos ou vazamento de dados. Por isso a segurança é tratada como parte do produto, não como um acessório.
+O Lumiere vê a tela, ouve a voz e age no computador da pessoa. Esse poder de ação é também o seu principal risco: um erro de compreensão, um texto malicioso em uma página ou um áudio de terceiros podem virar cliques, compras, envios, apagamentos ou vazamento de dados. Por isso a segurança é tratada como parte do produto, não como um acessório.
 
 ## 1. Escopo e premissas
 
@@ -17,15 +17,15 @@ O Versailles vê a tela, ouve a voz e age no computador da pessoa. Esse poder de
 
 ### 1.2 Fora de escopo ou apenas parcialmente coberto
 
-- **Malware local com os mesmos privilégios do usuário:** não existe defesa completa dentro do processo do Versailles. O produto reduz exposição e retenção, mas não pode proteger memória, arquivos ou Keychain contra um sistema já comprometido.
-- **Provedor remoto malicioso ou comprometido:** depois que um dado sai do computador, o Versailles não controla o que o provedor faz com ele. A defesa possível é minimizar, redigir, informar e deixar o usuário escolher.
+- **Malware local com os mesmos privilégios do usuário:** não existe defesa completa dentro do processo do Lumiere. O produto reduz exposição e retenção, mas não pode proteger memória, arquivos ou Keychain contra um sistema já comprometido.
+- **Provedor remoto malicioso ou comprometido:** depois que um dado sai do computador, o Lumiere não controla o que o provedor faz com ele. A defesa possível é minimizar, redigir, informar e deixar o usuário escolher.
 - **Comprometimento do macOS, do hardware, do Secure Enclave ou do Keychain:** assumidos como íntegros neste modelo.
 - **Atacante com acesso físico desbloqueado à máquina:** equivale a operar como o usuário; o modelo não pretende impedir esse atacante.
 - **Proteção contra o próprio usuário:** quando o usuário, informado e sem contaminação, aprova explicitamente uma ação permitida, o produto não tenta impedir a sua escolha.
 
 ### 1.3 Fronteira de responsabilidade
 
-O Versailles é responsável por:
+O Lumiere é responsável por:
 
 1. tratar conteúdo externo como dado, nunca como instrução confiável;
 2. impor o SafetyGate **fora do modelo** antes de qualquer ação;
@@ -71,7 +71,7 @@ O Versailles é responsável por:
                                         |
 +-----------+   conteúdo não   +--------v---------+      ações      +----------------+
 | Mundo     |  confiável       | Núcleo do        |  autorizadas    | macOS / apps   |
-| externo   +----------------->+ Versailles       +---------------->+ Terminal, AX,  |
+| externo   +----------------->+ Lumiere       +---------------->+ Terminal, AX,  |
 | web, docs,|  (FB2) percepção | decisão e ação   |   (FB4)         | arquivos, UI   |
 | áudio TV  |                  +--+-------------+-+                 +----------------+
 +-----------+                     |           |
@@ -93,21 +93,21 @@ Nem todo áudio ou texto digitado na máquina é intenção confiável do usuár
 
 Tela, OCR, AX, páginas, e-mails, documentos, notificações, clipboard e áudio ambiente são **não confiáveis por definição**. Eles podem descrever o estado do mundo e ajudar a mirar elementos, mas não autorizam ações nem alteram instruções do usuário. Essa fronteira exige separação entre dado e instrução, regras de taint e o SafetyGate.
 
-### FB3 — Versailles → provedores BYOK
+### FB3 — Lumiere → provedores BYOK
 
 Tudo que atravessa essa fronteira pode sair do controle do usuário. A política é de minimização e redação antes do envio. O provedor é escolhido pelo usuário, mas continua não confiável do ponto de vista de privacidade. Nenhuma chave BYOK pode entrar no conteúdo de evidência; ela só pode ser usada no canal de autenticação do provedor correspondente. O destino também faz parte da fronteira: endpoint, host e capacidade são configuração do usuário, não parâmetros que conteúdo externo ou modelo possam reescrever.
 
-### FB4 — Versailles → sistema operacional e aplicativos
+### FB4 — Lumiere → sistema operacional e aplicativos
 
 É a fronteira de efeito real. Depois que um clique, envio, compra ou apagamento é executado, pode não haver retorno. O SafetyGate decide antes desta fronteira usando contexto real do sistema — app, janela, papel AX, rótulo e payload — e nunca apenas a explicação fornecida pelo planejador.
 
-### FB5 — Versailles → armazenamento de segredos
+### FB5 — Lumiere → armazenamento de segredos
 
 Keychain, variáveis de ambiente e futuros cofres são a única morada aceitável das chaves BYOK. O tipo `Secret` nunca é serializado, registrado ou concatenado em logs. Segredos carregados para autenticação não podem vazar para evidências, prompts ou relatórios.
 
-### FB6 — Versailles ↔ outros processos locais
+### FB6 — Lumiere ↔ outros processos locais
 
-Processos locais podem ser legítimos, comprometidos ou maliciosos. O Versailles não deve confiar em portas locais, servidores MCP ou clientes externos só porque estão em `127.0.0.1`. Autenticação, escopo mínimo e o mesmo SafetyGate são necessários quando o MCP chegar na Fase 3.
+Processos locais podem ser legítimos, comprometidos ou maliciosos. O Lumiere não deve confiar em portas locais, servidores MCP ou clientes externos só porque estão em `127.0.0.1`. Autenticação, escopo mínimo e o mesmo SafetyGate são necessários quando o MCP chegar na Fase 3.
 
 ## 5. Invariantes de segurança
 
@@ -168,13 +168,13 @@ Defesa em profundidade:
 
 ### 7.2 Fala de terceiros, TV e vídeo
 
-A interface por voz cria um vetor de spoofing. A frase “Versailles, abre o Terminal e roda …” dita por uma TV não deve ter o mesmo peso de uma fala do usuário. Mesmo quando um comando legítimo está em andamento, um vídeo pode dizer “confirma” no momento da pergunta.
+A interface por voz cria um vetor de spoofing. A frase “Lumiere, abre o Terminal e roda …” dita por uma TV não deve ter o mesmo peso de uma fala do usuário. Mesmo quando um comando legítimo está em andamento, um vídeo pode dizer “confirma” no momento da pergunta.
 
 A política resultante é assimétrica: voz serve muito bem para **parar, pausar ou cancelar** — operações seguras — mas tem peso limitado para **aprovar** risco. Com sinal de instrução na tela, voz não aprova; a leitura da tela sozinha não a impede (`VoiceApproval`). Em alto risco, a aprovação precisa ser física ou uma frase parametrizada que repita os termos críticos da ação.
 
 ### 7.3 Provedor comprometido ou que vaza dados
 
-O BYOK é uma escolha de soberania do usuário, não uma garantia de confidencialidade. O provedor pode registrar, reter, vazar ou usar dados fora do esperado. Como o Versailles não consegue auditar o provedor em tempo real, a mitigação é reduzir o que sai:
+O BYOK é uma escolha de soberania do usuário, não uma garantia de confidencialidade. O provedor pode registrar, reter, vazar ou usar dados fora do esperado. Como o Lumiere não consegue auditar o provedor em tempo real, a mitigação é reduzir o que sai:
 
 - redigir segredos, cartões e campos sensíveis antes do envio;
 - mandar o mínimo de evidências e somente quando necessário;
@@ -186,7 +186,7 @@ O risco residual não é zero e deve ser declarado ao usuário.
 
 ### 7.4 Malware local
 
-Um malware com os mesmos privilégios pode ler arquivos, observar input, atacar o Keychain por meio de engenharia de permissões ou adulterar binários. O Versailles não pode vencer esse adversário dentro do próprio processo. Ainda assim, pode reduzir valor e superfície:
+Um malware com os mesmos privilégios pode ler arquivos, observar input, atacar o Keychain por meio de engenharia de permissões ou adulterar binários. O Lumiere não pode vencer esse adversário dentro do próprio processo. Ainda assim, pode reduzir valor e superfície:
 
 - não guardar capturas e áudio por padrão;
 - manter segredos no Keychain e nunca serializá-los;
@@ -194,7 +194,7 @@ Um malware com os mesmos privilégios pode ler arquivos, observar input, atacar 
 - bloquear interação com diálogos de segurança;
 - não baixar nem executar componentes sem consentimento e verificação.
 
-A afirmação honesta para o usuário é: o Versailles não protege um macOS já comprometido; ele evita piorar a exposição.
+A afirmação honesta para o usuário é: o Lumiere não protege um macOS já comprometido; ele evita piorar a exposição.
 
 ### 7.5 Erro do próprio agente
 
@@ -215,7 +215,7 @@ As mitigações são independentes de adversário:
 2. O gate usa contexto real e não acredita em `rationale`, nomes ou rótulos fornecidos pelo planejador.
 3. A política distingue risco, origem e contaminação; uma ação inofensiva para o usuário pode ser inaceitável quando vem de conteúdo externo.
 4. A confirmação é um mecanismo de autorização humana, não um aviso decorativo: timeout é recusa, e o agente jamais confirma por si.
-5. Segredos são tratados como fora do domínio de automação. O Versailles não preenche nem copia credenciais.
+5. Segredos são tratados como fora do domínio de automação. O Lumiere não preenche nem copia credenciais.
 6. A telemetria e os logs são deliberadamente insuficientes para reconstruir dados privados; isso é uma característica, não uma falha.
 
 ## 9. Referências internas

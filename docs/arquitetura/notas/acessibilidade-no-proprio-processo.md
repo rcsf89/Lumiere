@@ -8,9 +8,9 @@ Um pedido AX ao próprio processo não passa por IPC: o HIServices o atende **na
 
 ## Regra
 
-Quem decide se algo é do Versailles é a identidade do processo e a geometria do servidor de janelas, nunca a AX (`OwnProcessAccessibility`). O contrato por método está em [`contratos.md`](../contratos.md).
+Quem decide se algo é do Lumiere é a identidade do processo e a geometria do servidor de janelas, nunca a AX (`OwnProcessAccessibility`). O contrato por método está em [`contratos.md`](../contratos.md).
 
-- Snapshot do próprio app é vazio, o que mantém o bloqueio de autoaprovação: `snapshot.app` continua sendo o Versailles. Informar o "último app externo" esconderia do gate que o foco está na UI própria.
+- Snapshot do próprio app é vazio, o que mantém o bloqueio de autoaprovação: `snapshot.app` continua sendo o Lumiere. Informar o "último app externo" esconderia do gate que o foco está na UI própria.
 - O observador de notificações AX filtra o próprio pid.
 - **Hit test com app alvo** (`element(at:in:)`) vai só ao pid externo. Prefira sempre esta forma.
 - **Sem app alvo**, se qualquer janela própria contém o ponto, a resposta é a superfície própria. Não vale a ordem z: o Dock mantém uma janela de tela inteira, que deixa o clique passar, à frente das janelas normais, e o hit test do `systemWide` a atravessava até a nossa. Resta uma corrida documentada entre ler a lista de janelas e fazer o hit test.

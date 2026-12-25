@@ -16,4 +16,4 @@ No SDK 26.5 o bloco de entrada do conversor é `Sendable`; no 27.3 não. Captura
 ## Testes
 
 - Testes que precisam de microfone ou de um arquivo de áudio local usam `.enabled(if:)` com o motivo: sem a condição aparecem como **pulados**, nunca como aprovados.
-- O microfone real roda pelo VersaillesTestHost (ver [`testhost.md`](../testhost.md)).
+- O microfone real roda pelo LumiereTestHost (ver [`testhost.md`](../testhost.md)).

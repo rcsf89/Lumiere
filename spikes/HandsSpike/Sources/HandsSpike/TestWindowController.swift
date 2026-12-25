@@ -59,7 +59,7 @@ final class TestWindowController: NSObject, NSWindowDelegate, NSTextFieldDelegat
             backing: .buffered,
             defer: false
         )
-        window.title = "Versailles HandsSpike"
+        window.title = "Lumiere HandsSpike"
         window.isReleasedWhenClosed = false
 
         statusLabel = NSTextField(labelWithString: "Ready — automated test window (self-only).")

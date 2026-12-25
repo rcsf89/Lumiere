@@ -1,6 +1,6 @@
 # Observador de tela
 
-`Sources/VersaillesRuntime/Observation/`. `ScreenObserver` é um actor portátil sobre `AccessibilityReader` e `ScreenSource`; a porta detalhada é `DetailedObserver`.
+`Sources/LumiereRuntime/Observation/`. `ScreenObserver` é um actor portátil sobre `AccessibilityReader` e `ScreenSource`; a porta detalhada é `DetailedObserver`.
 
 ## Geração e assentamento
 
@@ -20,7 +20,7 @@ Desempenho: classificar 5.000 elementos caiu de 2,27 s para 19 ms em debug (19/1
 
 ## UI própria e hit-test
 
-- O snapshot do planejador exclui os elementos do Versailles e seus descendentes, e a captura exclui as janelas próprias.
+- O snapshot do planejador exclui os elementos do Lumiere e seus descendentes, e a captura exclui as janelas próprias.
 - Como isso esconderia do gate um botão próprio sob o ponteiro, `hitTest(_:)` consulta o snapshot **cru** e devolve só fatos (dono, papel, UI própria, campo seguro, geração), nunca `value`. Vence o elemento de menor área; nos empates, o mais restritivo.
 - Os metadados levam ao gate fatos brutos (app em foco, elemento focado, dono por elemento), não decisões prontas.
 - O app em primeiro plano é `.external`, `.ownProcess` ou `.unknown`. Como a consulta começa antes do snapshot, um `.ownProcess` acompanhado de snapshot externo é consultado de novo.

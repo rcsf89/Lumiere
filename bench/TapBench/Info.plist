@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>tap-bench</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.versailles.tap-bench</string>
+    <string>dev.lumiere.tap-bench</string>
     <key>CFBundleName</key>
     <string>TapBench</string>
     <key>CFBundlePackageType</key>

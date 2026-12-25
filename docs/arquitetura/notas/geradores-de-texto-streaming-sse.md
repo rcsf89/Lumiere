@@ -1,6 +1,6 @@
 # Geradores de texto: streaming SSE
 
-Conectores `GeneratorProvider` sobre `HTTPTransport`, sem dependências externas, para APIs compatíveis com OpenAI, Gemini e Anthropic (`Sources/VersaillesProviders/Generators/`).
+Conectores `GeneratorProvider` sobre `HTTPTransport`, sem dependências externas, para APIs compatíveis com OpenAI, Gemini e Anthropic (`Sources/LumiereProviders/Generators/`).
 
 ## Decisões
 
@@ -18,4 +18,4 @@ Conectores `GeneratorProvider` sobre `HTTPTransport`, sem dependências externas
 
 ## Testes ao vivo
 
-Opcionais, com `VERSAILLES_LIVE=1`; sem a chave correspondente, são pulados.
+Opcionais, com `LUMIERE_LIVE=1`; sem a chave correspondente, são pulados.

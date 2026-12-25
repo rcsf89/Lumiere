@@ -1,6 +1,6 @@
 # Composição do app no macOS
 
-O executável fica na barra de menus. `Sources/VersaillesApp/AppComposition.swift` instancia adaptadores, provedores, janelas, atalho e HUD; `Sources/VersaillesMac/AppShell/SessionAssembly.swift` monta cada sessão a partir de portas reais ou de teste.
+O executável fica na barra de menus. `Sources/LumiereApp/AppComposition.swift` instancia adaptadores, provedores, janelas, atalho e HUD; `Sources/LumiereMac/AppShell/SessionAssembly.swift` monta cada sessão a partir de portas reais ou de teste.
 
 ## Decisões
 
@@ -20,4 +20,4 @@ O ciclo interrompível precisa de Acessibilidade, Gravação de Tela e Monitoram
 
 ## Animação de abertura e empacotamento
 
-`scripts/package-app.sh` compila `AppShell/Shaders/Mare.metal` e inclui a `Mare.metallib` antes de assinar. Sem as ferramentas (`xcodebuild -downloadComponent MetalToolchain`), avisa e segue: o app usa o material nativo, sem a refração extra. Reduzir Movimento troca a animação por uma transição de opacidade. `VERSAILLES_REPLAY_ONBOARDING=1` revê a abertura sem perder o progresso.
+`scripts/package-app.sh` compila `AppShell/Shaders/Mare.metal` e inclui a `Mare.metallib` antes de assinar. Sem as ferramentas (`xcodebuild -downloadComponent MetalToolchain`), avisa e segue: o app usa o material nativo, sem a refração extra. Reduzir Movimento troca a animação por uma transição de opacidade. `LUMIERE_REPLAY_ONBOARDING=1` revê a abertura sem perder o progresso.

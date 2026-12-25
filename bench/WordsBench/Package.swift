@@ -7,11 +7,11 @@ let package = Package(
     name: "WordsBench",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "words-bench", targets: ["WordsBench"])],
-    dependencies: [.package(name: "Versailles", path: "../..")],
+    dependencies: [.package(name: "Lumiere", path: "../..")],
     targets: [
         .executableTarget(
             name: "WordsBench",
-            dependencies: [.product(name: "VersaillesCore", package: "Versailles")],
+            dependencies: [.product(name: "LumiereCore", package: "Lumiere")],
             path: "Sources/WordsBench"
         )
     ]

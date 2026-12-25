@@ -1,1 +1,1 @@
-../../../../../Sources/VersaillesMac/Speech/PersonalWords.swift
+../../../../../Sources/LumiereMac/Speech/PersonalWords.swift

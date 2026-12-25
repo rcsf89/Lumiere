@@ -1,6 +1,6 @@
 # Invocação pelo atalho único
 
-O atalho (ou "Digitar comando…") abre um painel onde a pessoa fala ou digita. A lógica é a `InvocationSession` (`Sources/VersaillesRuntime/Invocation/`), uma `struct` pura e síncrona: recebe eventos e devolve efeitos. Sem actor nem `sleep`, não há reentrância em corridas do mesmo instante.
+O atalho (ou "Digitar comando…") abre um painel onde a pessoa fala ou digita. A lógica é a `InvocationSession` (`Sources/LumiereRuntime/Invocation/`), uma `struct` pura e síncrona: recebe eventos e devolve efeitos. Sem actor nem `sleep`, não há reentrância em corridas do mesmo instante.
 
 ## Estados
 

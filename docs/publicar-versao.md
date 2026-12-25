@@ -1,6 +1,6 @@
 # Como publicar uma versão
 
-Para quem mantém o projeto. O resultado é `Versailles-<versão>.dmg`, assinado e
+Para quem mantém o projeto. O resultado é `Lumiere-<versão>.dmg`, assinado e
 notarizado, que abre em Macs com chip Apple e macOS 14 ou mais novo sem aviso de
 segurança. O `scripts/release.sh` não publica nada: a publicação é o último passo, à mão.
 
@@ -12,10 +12,10 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
 2. **Certificado.** É preciso participar do Apple Developer Program e ter no chaveiro um
    certificado **Developer ID Application** (Xcode › Settings › Accounts › Manage
    Certificates). Certificados "Apple Development" não servem para distribuir.
-3. **Identidade.** Fica fora do repositório, em `~/.config/versailles/signing.env`:
+3. **Identidade.** Fica fora do repositório, em `~/.config/lumiere/signing.env`:
 
    ```sh
-   VERSAILLES_SIGN_IDENTITY="Developer ID Application: <nome> (<TEAMID>)"
+   LUMIERE_SIGN_IDENTITY="Developer ID Application: <nome> (<TEAMID>)"
    ```
 
    Também vale a impressão digital do certificado (os 40 caracteres que
@@ -28,11 +28,11 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
 4. **Perfil de notarização.** Crie uma senha específica de app na conta Apple e rode:
 
    ```sh
-   xcrun notarytool store-credentials versailles-notary
+   xcrun notarytool store-credentials lumiere-notary
    ```
 
    Responda às perguntas no próprio comando; assim a senha não fica no histórico do
-   shell. Ela é guardada no chaveiro. Outro nome de perfil: `VERSAILLES_NOTARY_PROFILE`.
+   shell. Ela é guardada no chaveiro. Outro nome de perfil: `LUMIERE_NOTARY_PROFILE`.
 
 ## A cada versão
 
@@ -60,11 +60,11 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
    recebe os relatos (veja `relay/PUBLICAR.md`). Sem ele, o app só copia ou salva o relatório:
 
    ```sh
-   VERSAILLES_REPORT_URL="https://<endereço>" scripts/release.sh --version 0.1.1
+   LUMIERE_REPORT_URL="https://<endereço>" scripts/release.sh --version 0.1.1
    ```
 
-   Os arquivos ficam em `~/.versailles-build/release/dist/` (`.dmg` e `.dmg.sha256`).
-   Outra pasta: `VERSAILLES_RELEASE_DIR`.
+   Os arquivos ficam em `~/.lumiere-build/release/dist/` (`.dmg` e `.dmg.sha256`).
+   Outra pasta: `LUMIERE_RELEASE_DIR`.
 5. **Teste como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o
    arquivo pelo navegador (só assim o macOS aplica a quarentena), abra o dmg, arraste para
    Aplicativos, abra, conceda as permissões e faça um pedido. Confira a janela do instalador
@@ -75,7 +75,7 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
 
 ## Como a versão chega a quem já tem o app
 
-Uma vez por dia o app lê `releases/latest` no GitHub, baixa `Versailles-<versão>.dmg` e troca a
+Uma vez por dia o app lê `releases/latest` no GitHub, baixa `Lumiere-<versão>.dmg` e troca a
 si mesmo quando a pessoa sai ou clica em "Reiniciar e atualizar". Para isso funcionar:
 
 - a etiqueta é `v<versão>` com três números, e o nome do `.dmg` é o que o `release.sh` gera;
@@ -89,14 +89,14 @@ Para provar antes de publicar, abra a versão antiga com um endereço deste Mac.
 local ou `localhost`, e todas as verificações de assinatura continuam valendo:
 
 ```sh
-open -n /Applications/Versailles.app --args --update-feed /caminho/feed.json
+open -n /Applications/Lumiere.app --args --update-feed /caminho/feed.json
 ```
 
 O `feed.json` tem o formato do GitHub, com `browser_download_url` apontando para o arquivo:
 
 ```json
-{"tag_name": "v0.2.2", "assets": [{"name": "Versailles-0.2.2.dmg", "size": 12345678,
-  "digest": "sha256:<resumo>", "browser_download_url": "file:///caminho/Versailles-0.2.2.dmg"}]}
+{"tag_name": "v0.2.2", "assets": [{"name": "Lumiere-0.2.2.dmg", "size": 12345678,
+  "digest": "sha256:<resumo>", "browser_download_url": "file:///caminho/Lumiere-0.2.2.dmg"}]}
 ```
 
 ## A janela do instalador
@@ -112,7 +112,7 @@ repositório; gerar uma versão não abre o Finder nem pede instalação de nada
   a janela sem assinar nada:
 
   ```sh
-  scripts/dmg/make-dmg.sh <pasta>/Versailles.app teste.dmg
+  scripts/dmg/make-dmg.sh <pasta>/Lumiere.app teste.dmg
   ```
 
 Para mudar o desenho, siga as instruções no começo de cada arquivo. As posições dos ícones
@@ -128,7 +128,7 @@ o escreve em preto quando há imagem de fundo: deixe claro o que fica atrás del
 - **"could not create the disk image":** o motivo aparece logo acima. O script desmonta o que
   montou, mesmo quando falha.
 - **`--check` acusa o perfil de notarização:** sem rede o teste também falha.
-- **`--check` acusa o perfil de provisionamento:** o de `VERSAILLES_PROVISION_PROFILE` lista
+- **`--check` acusa o perfil de provisionamento:** o de `LUMIERE_PROVISION_PROFILE` lista
   aparelhos (é de desenvolvimento) ou não pôde ser lido. Ele iria dentro do app: use um de
   Developer ID ou tire a variável.
 - **"contains a path under your home folder":** sobrou no app um caminho da sua pasta pessoal,

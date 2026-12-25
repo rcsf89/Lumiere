@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// Synthetic screens for the bench. Nothing here comes from a real window: titles are invented, but the
 /// shape (roles, label length, chrome around the page, ads, shelves, a few hundred elements before pruning)

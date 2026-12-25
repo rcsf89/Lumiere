@@ -1,6 +1,6 @@
 import Foundation
-import VersaillesCore
-import VersaillesRuntime
+import LumiereCore
+import LumiereRuntime
 
 /// One request the bench walks through the real coordinator, router and planner over a simulated world.
 struct Scenario: Sendable {

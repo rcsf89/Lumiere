@@ -1,6 +1,6 @@
 # Entrar com ChatGPT
 
-O plano do próprio usuário como provedor de texto (issue #7). Código em `Sources/VersaillesProviders/ChatGPT/`, `Generators/ChatGPTSubscriptionGenerator.swift` (Responses API), `Runtime/Configuration/ChatGPTSubscriptionSupport.swift` e `Mac/AppShell/ChatGPTSignIn.swift`.
+O plano do próprio usuário como provedor de texto (issue #7). Código em `Sources/LumiereProviders/ChatGPT/`, `Generators/ChatGPTSubscriptionGenerator.swift` (Responses API), `Runtime/Configuration/ChatGPTSubscriptionSupport.swift` e `Mac/AppShell/ChatGPTSignIn.swift`.
 
 ## Decisões
 

@@ -12,7 +12,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 VERIFY_SCRIPT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)/verify-app.sh
 [ -f "$VERIFY_SCRIPT" ] || { echo "FAIL: verify-app.sh not found at $VERIFY_SCRIPT" >&2; exit 1; }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/versailles-verify-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/lumiere-verify-test.XXXXXX")
 cleanup_work() {
     rm -rf "$WORK"
 }
@@ -45,21 +45,21 @@ assert_true() {
 }
 
 # Build a minimal valid fake app bundle.
-FAKE_APP="$WORK/Versailles.app"
+FAKE_APP="$WORK/Lumiere.app"
 mkdir -p "$FAKE_APP/Contents/MacOS" "$FAKE_APP/Contents/Resources"
 cat > "$FAKE_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleExecutable</key><string>VersaillesApp</string>
-  <key>CFBundleIdentifier</key><string>local.versailles.test</string>
+  <key>CFBundleExecutable</key><string>LumiereApp</string>
+  <key>CFBundleIdentifier</key><string>local.lumiere.test</string>
 </dict></plist>
 PLIST
-cat > "$FAKE_APP/Contents/MacOS/VersaillesApp" <<'BIN'
+cat > "$FAKE_APP/Contents/MacOS/LumiereApp" <<'BIN'
 #!/bin/sh
 exit 0
 BIN
-chmod +x "$FAKE_APP/Contents/MacOS/VersaillesApp"
+chmod +x "$FAKE_APP/Contents/MacOS/LumiereApp"
 printf 'v1' > "$FAKE_APP/Contents/Resources/data.txt"
 
 # Stubs directory.
@@ -244,8 +244,8 @@ CODESIGN_LINE=$(grep -n '^codesign: --verify --deep --strict' "$TRACE" | head -n
 OPEN_LINE=$(grep -n '^open: ' "$TRACE" | head -n1 | cut -d: -f1)
 assert_true "codesign ran before open" test -n "$CODESIGN_LINE" -a -n "$OPEN_LINE" -a "$CODESIGN_LINE" -lt "$OPEN_LINE"
 assert_true "pkill ran at end" grep -q '^pkill: -f -- ' "$TRACE"
-assert_true "lock removed" test ! -e "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
-assert_eq "runs dir empty" "0" "$(find "$STUB_REMOTE_HOME/.versailles-build/verify/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+assert_true "lock removed" test ! -e "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
+assert_eq "runs dir empty" "0" "$(find "$STUB_REMOTE_HOME/.lumiere-build/verify/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
 
 # --- Test 3: exit code 3 (awaitingConfirmation) ---
 echo "Test 3: awaitingConfirmation -> exit 3"
@@ -256,7 +256,7 @@ run_verify bench-mac "fecha janela" --app "$FAKE_APP" --launcher open >/dev/null
 RC=$?
 set -e
 assert_eq "exit code" "3" "$RC"
-assert_true "lock removed" test ! -e "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
+assert_true "lock removed" test ! -e "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
 assert_true "pkill ran" grep -q '^pkill: -f -- ' "$TRACE"
 
 # --- Test 4: exit code 1 (timedOut, missing result.json, codesign failure) ---
@@ -268,7 +268,7 @@ run_verify bench-mac "espera" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "timedOut exit code" "1" "$RC"
-assert_true "lock removed on timedOut" test ! -e "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
+assert_true "lock removed on timedOut" test ! -e "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
 assert_true "pkill ran on timedOut" grep -q '^pkill: -f -- ' "$TRACE"
 
 setup_case missing_result
@@ -278,7 +278,7 @@ run_verify bench-mac "sem relatorio" --app "$FAKE_APP" --launcher open >/dev/nul
 RC=$?
 set -e
 assert_eq "missing result exit code" "1" "$RC"
-assert_true "lock removed on missing result" test ! -e "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
+assert_true "lock removed on missing result" test ! -e "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
 assert_true "pkill ran on missing result" grep -q '^pkill: -f -- ' "$TRACE"
 
 setup_case codesign_fail
@@ -289,19 +289,19 @@ RC=$?
 set -e
 assert_eq "codesign fail exit code" "1" "$RC"
 assert_true "open did not run after codesign fail" sh -c "! grep -q '^open: ' '$TRACE'"
-assert_true "lock removed on codesign fail" test ! -e "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
+assert_true "lock removed on codesign fail" test ! -e "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
 
 # --- Test 5: exit code 4 (bench busy) ---
 echo "Test 5: bench busy -> exit 4"
 setup_case busy
-mkdir -p "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
-printf 'other@host pid 999' > "$STUB_REMOTE_HOME/.versailles-build/verify/lock/owner"
+mkdir -p "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
+printf 'other@host pid 999' > "$STUB_REMOTE_HOME/.lumiere-build/verify/lock/owner"
 set +e
 run_verify bench-mac "abre" --app "$FAKE_APP" --launcher open >/dev/null 2>&1
 RC=$?
 set -e
 assert_eq "busy exit code" "4" "$RC"
-assert_true "existing lock preserved" test -d "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
+assert_true "existing lock preserved" test -d "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
 assert_true "open did not run when busy" sh -c "! grep -q '^open: ' '$TRACE'"
 
 # --- Test 6: SIGINT releases lock, removes run dir, and runs pkill ---
@@ -337,8 +337,8 @@ PY
 set -e
 assert_true "open stub started before SIGINT" test -e "$MARKER"
 assert_eq "SIGINT exit code" "130" "$RC"
-assert_true "lock removed on SIGINT" test ! -e "$STUB_REMOTE_HOME/.versailles-build/verify/lock"
-assert_eq "runs dir empty on SIGINT" "0" "$(find "$STUB_REMOTE_HOME/.versailles-build/verify/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+assert_true "lock removed on SIGINT" test ! -e "$STUB_REMOTE_HOME/.lumiere-build/verify/lock"
+assert_eq "runs dir empty on SIGINT" "0" "$(find "$STUB_REMOTE_HOME/.lumiere-build/verify/runs" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
 assert_true "pkill ran on SIGINT" grep -q '^pkill: -f -- ' "$TRACE"
 
 # --- Test 7: nothing is ever written inside the repository cwd (remote or local) ---
@@ -353,8 +353,8 @@ RC=$?
 set -e
 assert_eq "repo isolation exit code" "0" "$RC"
 assert_eq "no files created inside repo dir" "0" "$(find "$FAKE_REPO" -mindepth 1 | wc -l | tr -d ' ')"
-assert_true "remote state created under \$HOME/.versailles-build/verify" test -d "$STUB_REMOTE_HOME/.versailles-build/verify/Versailles.app"
-assert_true "ssh trace uses absolute \$HOME/.versailles-build/verify path" grep -q "$STUB_REMOTE_HOME/.versailles-build/verify/lock" "$TRACE"
+assert_true "remote state created under \$HOME/.lumiere-build/verify" test -d "$STUB_REMOTE_HOME/.lumiere-build/verify/Lumiere.app"
+assert_true "ssh trace uses absolute \$HOME/.lumiere-build/verify path" grep -q "$STUB_REMOTE_HOME/.lumiere-build/verify/lock" "$TRACE"
 
 # --- Test 8: --keys forwards --agent-test-keys; without --keys it does not ---
 echo "Test 8: --keys flag forwarding"

@@ -2,9 +2,9 @@
 
 Only needed when the layout changes; scripts/release.sh just copies the result.
 
-    python3 -m venv ~/.versailles-build/dmg-venv
-    ~/.versailles-build/dmg-venv/bin/pip install ds_store==1.3.1 mac_alias==2.2.2
-    ~/.versailles-build/dmg-venv/bin/python scripts/dmg/make-ds-store.py
+    python3 -m venv ~/.lumiere-build/dmg-venv
+    ~/.lumiere-build/dmg-venv/bin/pip install ds_store==1.3.1 mac_alias==2.2.2
+    ~/.lumiere-build/dmg-venv/bin/python scripts/dmg/make-ds-store.py
 
 The positions are the ones draw-background.swift draws for.
 """
@@ -18,7 +18,7 @@ from mac_alias import Alias
 from mac_alias.alias import ALIAS_FIXED_DISK, ALIAS_KIND_FILE, TargetInfo, VolumeInfo
 
 WINDOW = (660, 448)  # 420 of content and 28 of title bar.
-ICONS = {"Versailles.app": (170, 194), "Applications": (490, 194)}
+ICONS = {"Lumiere.app": (170, 194), "Applications": (490, 194)}
 # Out of sight even for people who show hidden files.
 HIDDEN = [".background", ".DS_Store", ".VolumeIcon.icns", ".fseventsd", ".Trashes"]
 
@@ -27,11 +27,11 @@ def background_alias():
     # Written by hand, so it holds nothing from this Mac. Dates and file numbers change
     # with every image: these match none, and the system falls back to the path.
     epoch = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
-    volume = VolumeInfo("Versailles", epoch, b"H+", ALIAS_FIXED_DISK, 0, b"\0\0", posix_path="/Volumes/Versailles")
+    volume = VolumeInfo("Lumiere", epoch, b"H+", ALIAS_FIXED_DISK, 0, b"\0\0", posix_path="/Volumes/Lumiere")
     target = TargetInfo(
         ALIAS_KIND_FILE, "background.tiff", 0, 0, epoch, b"\0\0\0\0", b"\0\0\0\0",
         folder_name=".background",
-        carbon_path="Versailles:.background:\0background.tiff",
+        carbon_path="Lumiere:.background:\0background.tiff",
         posix_path="/.background/background.tiff",
     )
     return Alias(volume=volume, target=target).to_bytes()

@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesProviders
+import LumiereProviders
 
 /// Where the time of one call went, read from the stream itself and from `URLSessionTaskMetrics`.
 struct Timing: Codable, Sendable {

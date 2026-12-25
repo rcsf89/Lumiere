@@ -40,7 +40,7 @@ O auxiliar lê apenas dados do registo/imagem de convidado, estado local de rede
 
 ```powershell
 # $scratchNova é uma pasta local nova sob .build já revista.
-.\scripts\build-windows.cmd build --scratch-path $scratchNova --build-system native -c release --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
+.\scripts\build-windows.cmd build --scratch-path $scratchNova --build-system native -c release --product LumiereWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
 ```
 
 Registar o código de saída; se necessário rever o primeiro erro e corrigir código, voltar a fixar SHA e repetir os gates. Não prosseguir automaticamente para execução. A compilação do alvo CLI e de código de teste segue autorização adequada e área nova; executar testes, criar instalador `unsigned-dev` (o empacotador recompila) e instalar numa segunda VM são decisões **distintas**, na ordem do roteiro de QA. Repetir confirmação de controlo do hipervisor e ficheiros após build; não ligar rede para preencher um requisito falhado.

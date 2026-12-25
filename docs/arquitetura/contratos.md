@@ -14,7 +14,7 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
   - Assíncronas: `async throws`.
   - Contínuas: `AsyncStream` ou `AsyncThrowingStream`.
   - Nada de callback, de `@MainActor` ou de singleton nos alvos portáteis.
-- **Alvos portáteis** (`VersaillesCore`, `VersaillesProviders`, `VersaillesPlatform`, `VersaillesRuntime`, `VersaillesTestSupport` e `versailles-mcp`):
+- **Alvos portáteis** (`LumiereCore`, `LumiereProviders`, `LumierePlatform`, `LumiereRuntime`, `LumiereTestSupport` e `lumiere-mcp`):
   - Importam só `Foundation`, mais `FoundationNetworking` com `#if canImport`.
   - Proibido: AppKit, CoreGraphics, ScreenCaptureKit, AVFoundation, Speech, Security, ApplicationServices, Cocoa, os e Combine.
   - O `scripts/check-portable.sh` falha o CI se aparecer um desses imports.
@@ -32,35 +32,35 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
 
 | Diretório | Conteúdo |
 |---|---|
-| `Sources/VersaillesCore/Model/` | tipos do modelo |
-| `Sources/VersaillesCore/Events/` | eventos |
-| `Sources/VersaillesCore/Logging/` | log e redação |
-| `Sources/VersaillesCore/Safety/` | política de segurança |
-| `Sources/VersaillesCore/Journal/` | diário e undo |
-| `Sources/VersaillesRuntime/Execution/` | `ActionExecutor` |
-| `Sources/VersaillesCore/FastPath/` | camada local sem modelo |
-| `Sources/VersaillesRuntime/Loop/` | coordenador do ciclo em tempo real (`ciclo.md`) |
-| `Sources/VersaillesRuntime/Planner/` | prompt e parser em streaming |
-| `Sources/VersaillesRuntime/Routing/` | roteador e especulação |
-| `Sources/VersaillesRuntime/Voice/` | pipeline de voz, barge-in, TTS |
-| `Sources/VersaillesRuntime/Observation/` | snapshot, diff, pré-busca |
-| `Sources/VersaillesProviders/Contracts/` | contratos dos provedores |
-| `Sources/VersaillesProviders/Decision/` | provedores de decisão |
-| `Sources/VersaillesProviders/Generators/` | geradores de texto |
-| `Sources/VersaillesProviders/Speech/` | STT e TTS em nuvem |
-| `Sources/VersaillesPlatform/` | protocolos e `EnvironmentSecretStore` |
-| `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
-| `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | tela e acessibilidade |
-| `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | entrada e apps |
-| `Sources/VersaillesMac/Audio/` e `Sources/VersaillesMac/Speech/` | áudio e fala |
-| `Sources/VersaillesMac/System/` | Keychain, permissões, perfil de hardware |
-| `Sources/VersaillesMac/Overlay/` e `Sources/VersaillesApp/` | overlay e app |
+| `Sources/LumiereCore/Model/` | tipos do modelo |
+| `Sources/LumiereCore/Events/` | eventos |
+| `Sources/LumiereCore/Logging/` | log e redação |
+| `Sources/LumiereCore/Safety/` | política de segurança |
+| `Sources/LumiereCore/Journal/` | diário e undo |
+| `Sources/LumiereRuntime/Execution/` | `ActionExecutor` |
+| `Sources/LumiereCore/FastPath/` | camada local sem modelo |
+| `Sources/LumiereRuntime/Loop/` | coordenador do ciclo em tempo real (`ciclo.md`) |
+| `Sources/LumiereRuntime/Planner/` | prompt e parser em streaming |
+| `Sources/LumiereRuntime/Routing/` | roteador e especulação |
+| `Sources/LumiereRuntime/Voice/` | pipeline de voz, barge-in, TTS |
+| `Sources/LumiereRuntime/Observation/` | snapshot, diff, pré-busca |
+| `Sources/LumiereProviders/Contracts/` | contratos dos provedores |
+| `Sources/LumiereProviders/Decision/` | provedores de decisão |
+| `Sources/LumiereProviders/Generators/` | geradores de texto |
+| `Sources/LumiereProviders/Speech/` | STT e TTS em nuvem |
+| `Sources/LumierePlatform/` | protocolos e `EnvironmentSecretStore` |
+| `Sources/LumiereTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
+| `Sources/LumiereMac/Screen/` e `Sources/LumiereMac/Accessibility/` | tela e acessibilidade |
+| `Sources/LumiereMac/Input/` e `Sources/LumiereMac/Apps/` | entrada e apps |
+| `Sources/LumiereMac/Audio/` e `Sources/LumiereMac/Speech/` | áudio e fala |
+| `Sources/LumiereMac/System/` | Keychain, permissões, perfil de hardware |
+| `Sources/LumiereMac/Overlay/` e `Sources/LumiereApp/` | overlay e app |
 
 Os testes de cada área ficam em `Tests/<Alvo>Tests/<Area>/`.
 
-> Decisão de 19/12/2026: o Core não depende do Platform. Por isso, a composição que usa os protocolos de plataforma (executor e ciclo) fica no alvo portátil `VersaillesRuntime`, acima de Core, Platform e Providers. Nada de protocolos espelhados no Core.
+> Decisão de 19/12/2026: o Core não depende do Platform. Por isso, a composição que usa os protocolos de plataforma (executor e ciclo) fica no alvo portátil `LumiereRuntime`, acima de Core, Platform e Providers. Nada de protocolos espelhados no Core.
 
-## 3. VersaillesCore, tipos do modelo (`Model/`)
+## 3. LumiereCore, tipos do modelo (`Model/`)
 
 Geometria, sem CGRect:
 - `Point`: `x` e `y`, ambos `Double`.
@@ -96,7 +96,7 @@ Mídia:
 Entrada e ações:
 - `MouseButton`: `left`, `right`, `middle`.
 - `Modifier`: `command`, `option`, `control`, `shift`, `function`.
-- `KeyCombo`: `key: String` (nome canônico: `"return"`, `"escape"`, `"tab"`, `"space"`, `"a"`, `"f5"`, `"left"` etc., documentado num enum de nomes válidos) e `modifiers: Set<Modifier>`. `init(key:modifiers:) throws` normaliza um nome conhecido e lança `VersaillesError.invalidInput` para nome desconhecido.
+- `KeyCombo`: `key: String` (nome canônico: `"return"`, `"escape"`, `"tab"`, `"space"`, `"a"`, `"f5"`, `"left"` etc., documentado num enum de nomes válidos) e `modifiers: Set<Modifier>`. `init(key:modifiers:) throws` normaliza um nome conhecido e lança `LumiereError.invalidInput` para nome desconhecido.
 - `ActionTarget`: `.element(ElementID)`, `.point(Point)` ou `.focused`.
 - `Action`, um enum `Codable`. Cada caso tem uma linha canônica de texto, para o planejador e o diário (ver 3.1):
   - `click(target, button, count)`
@@ -135,7 +135,7 @@ Segredos:
 - `SecretRef(name: String)`, por exemplo `"provider.jev.apiKey"`.
 
 Erro:
-- `VersaillesError: Error, Sendable`, com os casos:
+- `LumiereError: Error, Sendable`, com os casos:
   - `permissionDenied(Permission)`
   - `missingCapability(String)`
   - `providerUnavailable(String)`
@@ -161,9 +161,9 @@ Formato texto, uma ação por linha, à moda do Freefall:
 - `open-url https://…`
 - `wait 300`
 
-`Action` precisa ter `init?(line:)`, `func validate() throws` e `var line: String { get throws }`, com ida e volta testada. O `Decodable` valida o mesmo domínio e falha com `DecodingError.dataCorrupted`; uma linha inválida devolve `nil` e uma serialização inválida lança `VersaillesError.invalidInput`, nunca derruba o processo. É o idioma em que o planejador escreve e em que o diário registra.
+`Action` precisa ter `init?(line:)`, `func validate() throws` e `var line: String { get throws }`, com ida e volta testada. O `Decodable` valida o mesmo domínio e falha com `DecodingError.dataCorrupted`; uma linha inválida devolve `nil` e uma serialização inválida lança `LumiereError.invalidInput`, nunca derruba o processo. É o idioma em que o planejador escreve e em que o diário registra.
 
-## 4. VersaillesCore, eventos e log (`Events/` e `Logging/`)
+## 4. LumiereCore, eventos e log (`Events/` e `Logging/`)
 
 - `AgentEvent`:
   - `stateChanged(AgentState)`
@@ -173,7 +173,7 @@ Formato texto, uma ação por linha, à moda do Freefall:
   - `confirmationRequested(ConfirmationRequest)`
   - `interrupted(InterruptSource)`
   - `assistantSpeech(String)`
-  - `failure(VersaillesError)`
+  - `failure(LumiereError)`
 - `EventBus`: um actor com `publish(_:)` e `subscribe() -> AsyncStream<AgentEvent>`. Vários assinantes; nenhum assinante lento bloqueia os outros (buffer com descarte das mais antigas).
 - Log:
   - `LogLevel`: `debug`, `info`, `notice`, `warning`, `error`.
@@ -181,7 +181,7 @@ Formato texto, uma ação por linha, à moda do Freefall:
   - Um `StderrLogSink` portátil.
   - O utilitário `Redactor.httpBodyPreview(_:limit:)`, que corta em 300 caracteres e mascara `Bearer …`, `key=…` e o padrão de chaves conhecidas.
 
-## 5. VersaillesProviders, contratos (`Contracts/`)
+## 5. LumiereProviders, contratos (`Contracts/`)
 
 Identificação:
 - `ProviderID(rawValue: String)`, por exemplo `"jev"`, `"gemini-decision"`, `"openai-decisions"`, `"openrouter-decisions"`.
@@ -258,7 +258,7 @@ Configuração e registro:
   - `URLSessionTransport`, com uma única `URLSession` reaproveitada e HTTP/2.
   - Um método de streaming, `func stream(_:) -> AsyncThrowingStream<Data, Error>`, para SSE.
 
-## 6. VersaillesPlatform, protocolos
+## 6. LumierePlatform, protocolos
 
 - `PermissionsProvider`:
   - `status(_ p: Permission) async -> PermissionStatus`;
@@ -278,7 +278,7 @@ Configuração e registro:
   - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (aditivo, 19/12/2026): hit test endereçado só a `app`. Quem conhece o app alvo deve preferir esta forma. A implementação padrão filtra o resultado de `element(at:)` pelo dono;
   - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (20/12/2026): prende um elemento já aprovado ao seu handle vivo, sem reler a árvore. Aceita também o elemento devolvido por um `pin` anterior: confere o mesmo handle e mantém o id;
   - `pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement` (aditivo, 20/12/2026): o mesmo, e confere que um clique em `point` ainda chega nesse elemento. Se outro estiver na frente, lança `ApprovedElementError.covered`. A implementação padrão combina `pin` com `element(at:)`. No leitor do Mac, “outro na frente” inclui a janela de outro app que a lista de janelas põe primeiro no ponto, fora as nossas, a barra de menus e a camada transparente do Dock (20/12/2026);
-  - `perform(_ actionName: String, on: ElementID) async throws`. Depois de enviada a ação, só “ação não suportada” é recusa do app (`VersaillesError.invalidInput`). Sem resposta a tempo é `VersaillesError.timeout`. Qualquer outro erro, como “elemento inválido” ou a falha genérica, lança `AccessibilityActionError.unconfirmed(id, action:)`: a ação pode ter acontecido. Erros antes do envio seguem como antes. No leitor do Mac, a ação espera até 400 ms, e as leituras continuam com 80 ms (20/12/2026);
+  - `perform(_ actionName: String, on: ElementID) async throws`. Depois de enviada a ação, só “ação não suportada” é recusa do app (`LumiereError.invalidInput`). Sem resposta a tempo é `LumiereError.timeout`. Qualquer outro erro, como “elemento inválido” ou a falha genérica, lança `AccessibilityActionError.unconfirmed(id, action:)`: a ação pode ter acontecido. Erros antes do envio seguem como antes. No leitor do Mac, a ação espera até 400 ms, e as leituras continuam com 80 ms (20/12/2026);
   - `setValue(_ value: String, on: ElementID) async throws`;
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
@@ -286,19 +286,19 @@ Configuração e registro:
   - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
     - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo, posição e tamanho aproximados; `placeholder` e `help` quando não há título nem rótulo; e o valor, em textos sem nome). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` aceita um valor aprovado que o observador ocultou. Se o elemento sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
     - o elemento devolvido traz os atributos atuais e um id que vale para aquele handle em `perform`, `setValue` e `focus`, mesmo que um snapshot posterior reaproveite o id aprovado;
-    - a implementação padrão do protocolo recusa com `VersaillesError.unsupported`;
-    - no `VersaillesRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez;
+    - a implementação padrão do protocolo recusa com `LumiereError.unsupported`;
+    - no `LumiereRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez;
     - `StepExecutor.executeStep(_:approvedTarget:approvedDropTarget:approvedApplication:)` (aditivo, 20/12/2026) traz também o elemento no destino de um arraste e o app que estava na frente quando o gate avaliou o passo. A implementação padrão chama a forma curta;
     - **teclado:** digitar, colar (Cmd+V) e apertar teclas sem Cmd nem Ctrl exigem um elemento aprovado com foco. Os demais atalhos com Cmd ou Ctrl exigem só que o app da frente seja o aprovado; com foco desconhecido, continuam com risco alto e pedem confirmação. A última conferência antes de cada tecla, ou grupo de teclas, é que o app do elemento aprovado continua na frente; se outro app veio para a frente, o passo para ali, sem trazê-lo de volta e sem repetir o que já foi enviado (20/12/2026). Quebra de linha e Tab saem como teclas próprias (Return e Tab), e o foco é conferido antes do trecho seguinte. Num texto multilinha, como uma nota, o Tab vira texto e o foco fica. Os outros caracteres de controle (U+0000 a U+001F e U+007F) são recusados em `typeText`, pelo gate (`SafetyReason.controlCharacter`, bloqueio absoluto) e pelo executor, e nada é digitado (20/12/2026);
     - **clique por acessibilidade:** um `AXPress` que expira, ou que recebe `AccessibilityActionError.unconfirmed`, não vira clique físico. O passo falha com `effectApplied == true` e a nova leitura da tela decide. O clique físico só substitui um `AXPress` que o app recusou (“ação não suportada”) ou que falhou antes do envio (decisão de 20/12/2026). O mesmo vale para `performElementAction`, que nunca repete a ação (20/12/2026);
     - **recusa antes da pergunta:** o que já se sabe que será recusado é recusado antes de pedir confirmação, com mensagem em português.
-  - **O próprio processo (issue #5).** Nenhuma implementação envia pedido AX ao processo do Versailles. Um pedido ao próprio pid é atendido dentro do processo, na thread de quem chama, e levou o AppKit e o SwiftUI para fora da main no travamento do “Teste final”. Para o próprio processo, o contrato é:
+  - **O próprio processo (issue #5).** Nenhuma implementação envia pedido AX ao processo do Lumiere. Um pedido ao próprio pid é atendido dentro do processo, na thread de quem chama, e levou o AppKit e o SwiftUI para fora da main no travamento do “Teste final”. Para o próprio processo, o contrato é:
     - `frontmostApplication()` devolve `nil`, e `frontmostResolution()` devolve `.ownProcess`. Assim, `nil` continua compatível, mas quem precisa distinguir “sou eu” de “desconhecido” usa `frontmostResolution()`. É o caso do `ScreenObserver`, que alimenta o `focusedApp` do gate;
     - `snapshot` com o próprio app, explícito ou resolvido pela frente, devolve um snapshot **vazio** do próprio app (`elements == []`, `focusedElement == nil`), sem exigir permissão, e descarta os handles anteriores;
     - `element(at:)`, sem alvo, é *fail-closed*: se **qualquer** janela própria visível contém o ponto, devolve uma superfície própria sintética, sem AX. A ordem z e a camada não importam. Essa superfície tem `rawRole == "AXWindow"`, `app` igual ao próprio app, `isEnabled == false` e nenhum handle, então ações nela dão `elementNotFound`. O hit test global só roda quando nenhuma janela própria contém o ponto;
     - `element(at:in:)` com o próprio app devolve a mesma superfície sintética, sem AX. Com um app externo, o pedido vai só para aquele pid;
     - `element(at:in:)` responde qual é o elemento **daquele app** no ponto, e não o que um clique ali atingiria. Uma janela nossa por cima do ponto não aparece nessa resposta. Quem valida um clique por coordenada precisa, além disso, do fato “há UI própria no ponto”, que o leitor não informa;
-    - `perform`, `setValue` e `focus` num handle do próprio processo dão `VersaillesError.unsupported`;
+    - `perform`, `setValue` e `focus` num handle do próprio processo dão `LumiereError.unsupported`;
     - `changes(for: próprio)` termina na hora, e o stream de todos os apps nunca observa o próprio pid.
 - `InputDriver`:
   - `execute(_ primitive: InputPrimitive) async throws`, onde `InputPrimitive` é um de: `moveMouse(to)`, `mouseDown(button, at)`, `mouseUp(button, at)`, `click(button, at, count)`, `scroll(at, dx, dy)`, `press(KeyCombo)`, `typeText(String)`.
@@ -328,12 +328,12 @@ Configuração e registro:
   - `secret(for ref: SecretRef) async throws -> Secret?`;
   - `setSecret(_ secret: Secret, for ref: SecretRef) async throws`;
   - `removeSecret(for ref: SecretRef) async throws`.
-  - Implementação portável incluída: `EnvironmentSecretStore`, com o mapa de `SecretRef` para variável de ambiente (`provider.jev.apiKey` → `VERSAILLES_TYPESAFE_API_KEY`, `provider.gemini.apiKey` → `VERSAILLES_GEMINI_API_KEY`, `provider.openrouter.apiKey` → `VERSAILLES_OPENROUTER_API_KEY`, `provider.quebragalho.apiKey` e `provider.quebragalho-anthropic.apiKey` → `VERSAILLES_QUEBRAGALHO_API_KEY`, `provider.opencode.apiKey` → `VERSAILLES_OPENCODE_API_KEY`, `provider.openai.apiKey` → `OPENAI_API_KEY`, `provider.anthropic.apiKey` → `ANTHROPIC_API_KEY`). Os quatro nomes antigos de TypeSafe, Gemini, OpenRouter e QuebraGalho sem prefixo não são lidos. Escrever nele lança `unsupported`.
+  - Implementação portável incluída: `EnvironmentSecretStore`, com o mapa de `SecretRef` para variável de ambiente (`provider.jev.apiKey` → `LUMIERE_TYPESAFE_API_KEY`, `provider.gemini.apiKey` → `LUMIERE_GEMINI_API_KEY`, `provider.openrouter.apiKey` → `LUMIERE_OPENROUTER_API_KEY`, `provider.quebragalho.apiKey` e `provider.quebragalho-anthropic.apiKey` → `LUMIERE_QUEBRAGALHO_API_KEY`, `provider.opencode.apiKey` → `LUMIERE_OPENCODE_API_KEY`, `provider.openai.apiKey` → `OPENAI_API_KEY`, `provider.anthropic.apiKey` → `ANTHROPIC_API_KEY`). Os quatro nomes antigos de TypeSafe, Gemini, OpenRouter e QuebraGalho sem prefixo não são lidos. Escrever nele lança `unsupported`.
 - `HardwareProfileProvider`:
   - `current() async -> HardwareInfo`.
   - `HardwareInfo`: `chip: String`, `architecture: String`, `physicalMemoryBytes: UInt64`, `performanceCores: Int?`, `efficiencyCores: Int?`, `hasNeuralEngine: Bool`, `osName: String`, `osVersion: OperatingSystemVersion` ou equivalente portátil.
 
-## 7. VersaillesTestSupport
+## 7. LumiereTestSupport
 
 Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:
 - `FakeScreenSource`, que emite quadros roteirizados.
@@ -353,9 +353,9 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 
 ## 8. Package.swift e CI
 
-- `VersaillesTestSupport` (portátil) depende de Core, Providers e Platform.
-- `VersaillesRuntime` (portátil), exportado como library, depende de Core, Platform e Providers e recebe a composição de alto nível.
-- Alvos de teste portáteis: `VersaillesCoreTests`, `VersaillesProvidersTests`, `VersaillesPlatformTests` e `VersaillesRuntimeTests`; `VersaillesMacTests` só no macOS.
+- `LumiereTestSupport` (portátil) depende de Core, Providers e Platform.
+- `LumiereRuntime` (portátil), exportado como library, depende de Core, Platform e Providers e recebe a composição de alto nível.
+- Alvos de teste portáteis: `LumiereCoreTests`, `LumiereProvidersTests`, `LumierePlatformTests` e `LumiereRuntimeTests`; `LumiereMacTests` só no macOS.
 - `scripts/check-portable.sh` procura os imports proibidos nos alvos portáteis e sai com erro.
 - CI: build e testes no macOS; no Linux, só os alvos portáteis; o `check-portable.sh` roda nos dois.
 

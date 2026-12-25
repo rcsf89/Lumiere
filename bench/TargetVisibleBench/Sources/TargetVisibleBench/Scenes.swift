@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// One thing on an invented 1440x900 screen: how it is drawn and, unless `inTree` is false, how accessibility reads it.
 struct Item: Sendable {

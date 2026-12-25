@@ -275,12 +275,12 @@ try {
     Require-PlainFile $cmd
     Assert-Clean
     Assert-Offline
-    & $cmd build --build-system native --scratch-path $scratch -c release --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup @argsNative
+    & $cmd build --build-system native --scratch-path $scratch -c release --product LumiereWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup @argsNative
     if ($LASTEXITCODE -ne 0) { throw 'Compiler/linker failed; no approved build exists.' }
     Assert-Clean
     Assert-Offline
     Verify-Tree $bundleRoot.FullName
-    $exe = [IO.Path]::GetFullPath((Join-Path $scratch 'x86_64-unknown-windows-msvc/release/VersaillesWinApp.exe'))
+    $exe = [IO.Path]::GetFullPath((Join-Path $scratch 'x86_64-unknown-windows-msvc/release/LumiereWinApp.exe'))
     foreach ($name in (Read-Imports $exe)) {
         if (!$expectedImports.Contains($name)) { throw "Unexpected direct PE import: $name; build is not approved." }
     }

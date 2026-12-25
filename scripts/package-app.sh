@@ -1,52 +1,52 @@
 #!/bin/sh
-# Builds VersaillesApp in release and assembles a signed Versailles.app bundle
+# Builds LumiereApp in release and assembles a signed Lumiere.app bundle
 # with a stable identity, so macOS TCC grants belong to the app (not to the
 # terminal that launched it) and survive rebuilds.
 #
-# Set VERSAILLES_SIGN_IDENTITY, directly or in ~/.config/versailles/signing.env,
+# Set LUMIERE_SIGN_IDENTITY, directly or in ~/.config/lumiere/signing.env,
 # to use an Apple Development or Developer ID Application identity. Without it,
 # signing reuses the dedicated local identity created by
-# tools/VersaillesTestHost/setup-signing.sh (its own keychain). This script
+# tools/LumiereTestHost/setup-signing.sh (its own keychain). This script
 # never touches TCC (no tccutil, no TCC.db, no sudo): only the user grants
 # permissions.
 #
-# VERSAILLES_VERSION, when set, marks a release (scripts/release.sh sets it): it
+# LUMIERE_VERSION, when set, marks a release (scripts/release.sh sets it): it
 # replaces the version in Info.plist and removes this Mac's paths from the binary.
 #
-# VERSAILLES_REPORT_URL, when set, is the HTTPS address that receives "Report a
+# LUMIERE_REPORT_URL, when set, is the HTTPS address that receives "Report a
 # problem". Without it the app only offers to copy or save the report.
 #
 # Usage:
 #   scripts/package-app.sh             build + sign, leave bundle in the scratch path
-#   scripts/package-app.sh --install   also install to ~/Applications/Versailles.app
+#   scripts/package-app.sh --install   also install to ~/Applications/Lumiere.app
 #
-# The bundle is written outside the repository, under ~/.versailles-build/.
+# The bundle is written outside the repository, under ~/.lumiere-build/.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-BUNDLE_ID="dev.versailles.app"
-APP_NAME="Versailles.app"
-SCRATCH_PATH="${VERSAILLES_SCRATCH_PATH:-${HOME}/.versailles-build/app-local}"
+BUNDLE_ID="dev.lumiere.app"
+APP_NAME="Lumiere.app"
+SCRATCH_PATH="${LUMIERE_SCRATCH_PATH:-${HOME}/.lumiere-build/app-local}"
 APP_DEST="${SCRATCH_PATH}/${APP_NAME}"
 INSTALL_DIR="${HOME}/Applications"
 INSTALL_DEST="${INSTALL_DIR}/${APP_NAME}"
 
-# Same constants as tools/VersaillesTestHost/setup-signing.sh / install.sh.
-CERT_NAME="Versailles Local TestHost Signing"
-KEYCHAIN_PATH="${HOME}/Library/Keychains/versailles-signing.keychain-db"
-PASS_FILE="${HOME}/.config/versailles/testhost-keychain.password"
-SIGNING_ENV="${HOME}/.config/versailles/signing.env"
+# Same constants as tools/LumiereTestHost/setup-signing.sh / install.sh.
+CERT_NAME="Lumiere Local TestHost Signing"
+KEYCHAIN_PATH="${HOME}/Library/Keychains/lumiere-signing.keychain-db"
+PASS_FILE="${HOME}/.config/lumiere/testhost-keychain.password"
+SIGNING_ENV="${HOME}/.config/lumiere/signing.env"
 
-SIGN_IDENTITY="${VERSAILLES_SIGN_IDENTITY:-}"
+SIGN_IDENTITY="${LUMIERE_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_IDENTITY" ] && [ -f "$SIGNING_ENV" ]; then
     . "$SIGNING_ENV"
-    SIGN_IDENTITY="${VERSAILLES_SIGN_IDENTITY:-}"
+    SIGN_IDENTITY="${LUMIERE_SIGN_IDENTITY:-}"
 fi
-SCRATCH_PATH="${VERSAILLES_SCRATCH_PATH:-${HOME}/.versailles-build/app-local}"
+SCRATCH_PATH="${LUMIERE_SCRATCH_PATH:-${HOME}/.lumiere-build/app-local}"
 APP_DEST="${SCRATCH_PATH}/${APP_NAME}"
-SIGN_ENTITLEMENTS="${VERSAILLES_SIGN_ENTITLEMENTS:-${ROOT}/Resources/Versailles.entitlements}"
-PROVISION_PROFILE="${VERSAILLES_PROVISION_PROFILE:-}"
+SIGN_ENTITLEMENTS="${LUMIERE_SIGN_ENTITLEMENTS:-${ROOT}/Resources/Lumiere.entitlements}"
+PROVISION_PROFILE="${LUMIERE_PROVISION_PROFILE:-}"
 DEVELOPER_ID=0
 case "$SIGN_IDENTITY" in
     "Developer ID Application"*) DEVELOPER_ID=1 ;;
@@ -73,22 +73,22 @@ done
 cd "$ROOT"
 
 # 1. Build in release, outside the repository.
-echo "[package-app] Building VersaillesApp (release, scratch=${SCRATCH_PATH})..."
+echo "[package-app] Building LumiereApp (release, scratch=${SCRATCH_PATH})..."
 mkdir -p "$SCRATCH_PATH"
 set --
-if [ -n "${VERSAILLES_VERSION:-}" ]; then
+if [ -n "${LUMIERE_VERSION:-}" ]; then
     # A file meant for download must not show the account name of who built it.
     set -- -Xswiftc -file-prefix-map -Xswiftc "${HOME}=/build"
 fi
-swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --jobs 2 "$@"
+swift build -c release --product LumiereApp --scratch-path "$SCRATCH_PATH" --jobs 2 "$@"
 
-BIN_DIR=$(swift build -c release --product VersaillesApp --scratch-path "$SCRATCH_PATH" --show-bin-path)
-BIN="$BIN_DIR/VersaillesApp"
+BIN_DIR=$(swift build -c release --product LumiereApp --scratch-path "$SCRATCH_PATH" --show-bin-path)
+BIN="$BIN_DIR/LumiereApp"
 if [ ! -x "$BIN" ]; then
-    BIN=$(find "$SCRATCH_PATH" -type f -name VersaillesApp -path '*/release/*' | head -n 1)
+    BIN=$(find "$SCRATCH_PATH" -type f -name LumiereApp -path '*/release/*' | head -n 1)
 fi
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-    echo "[package-app] ERROR: VersaillesApp binary not found under $SCRATCH_PATH" >&2
+    echo "[package-app] ERROR: LumiereApp binary not found under $SCRATCH_PATH" >&2
     exit 1
 fi
 
@@ -97,7 +97,7 @@ CERT_PEM=""
 if [ -z "$SIGN_IDENTITY" ]; then
     # Idempotent: reuse the TestHost keychain and certificate, never create a second one here.
     echo "[package-app] Ensuring local signing identity via setup-signing.sh..."
-    "$ROOT/tools/VersaillesTestHost/setup-signing.sh"
+    "$ROOT/tools/LumiereTestHost/setup-signing.sh"
 
     if [ ! -f "$PASS_FILE" ]; then
         echo "[package-app] ERROR: keychain password file missing: $PASS_FILE" >&2
@@ -118,7 +118,7 @@ if [ -z "$SIGN_IDENTITY" ]; then
     REQ_STRING="=designated => identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${CERT_SHA1}\""
 else
     if ! security find-identity -v -p codesigning | grep -F -- "$SIGN_IDENTITY" >/dev/null; then
-        echo "[package-app] ERROR: VERSAILLES_SIGN_IDENTITY is not a valid codesigning identity." >&2
+        echo "[package-app] ERROR: LUMIERE_SIGN_IDENTITY is not a valid codesigning identity." >&2
         exit 1
     fi
     if [ ! -f "$SIGN_ENTITLEMENTS" ]; then
@@ -133,8 +133,8 @@ fi
 echo "[package-app] Assembling $APP_DEST..."
 rm -rf "$APP_DEST"
 mkdir -p "$APP_DEST/Contents/MacOS"
-cp "$BIN" "$APP_DEST/Contents/MacOS/Versailles"
-chmod 755 "$APP_DEST/Contents/MacOS/Versailles"
+cp "$BIN" "$APP_DEST/Contents/MacOS/Lumiere"
+chmod 755 "$APP_DEST/Contents/MacOS/Lumiere"
 
 mkdir -p "$APP_DEST/Contents/Resources"
 cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
@@ -142,7 +142,7 @@ cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP_DEST/Contents/Resources/"
 
 # Optional optical layer. SwiftPM builds use the native glass/material alone.
-MARE_SOURCE="$ROOT/Sources/VersaillesMac/AppShell/Shaders/Mare.metal"
+MARE_SOURCE="$ROOT/Sources/LumiereMac/AppShell/Shaders/Mare.metal"
 if xcrun metal --version >/dev/null 2>&1 && xcrun metallib --version >/dev/null 2>&1; then
     echo "[package-app] Compiling Mare.metallib..."
     mkdir -p "$APP_DEST/Contents/Resources"
@@ -167,13 +167,13 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Versailles</string>
+    <string>Lumiere</string>
     <key>CFBundleExecutable</key>
-    <string>Versailles</string>
+    <string>Lumiere</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.versailles.app</string>
+    <string>dev.lumiere.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleLocalizations</key>
@@ -182,7 +182,7 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
         <string>pt-BR</string>
     </array>
     <key>CFBundleName</key>
-    <string>Versailles</string>
+    <string>Lumiere</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -194,34 +194,34 @@ cat > "$APP_DEST/Contents/Info.plist" <<'PLIST'
     <key>LSUIElement</key>
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>Versailles uses the sound your Mac is playing only to tell your voice from the music. Nothing is saved to a file.</string>
+    <string>Lumiere uses the sound your Mac is playing only to tell your voice from the music. Nothing is saved to a file.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>To hear your commands when you start listening.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>To transcribe voice commands for Versailles.</string>
+    <string>To transcribe voice commands for Lumiere.</string>
 </dict>
 </plist>
 PLIST
 
-if [ -n "${VERSAILLES_VERSION:-}" ]; then
-    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSAILLES_VERSION}" "$APP_DEST/Contents/Info.plist"
+if [ -n "${LUMIERE_VERSION:-}" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${LUMIERE_VERSION}" "$APP_DEST/Contents/Info.plist"
 fi
 
-if [ -n "${VERSAILLES_REPORT_URL:-}" ]; then
-    plutil -insert VersaillesReportURL -string "$VERSAILLES_REPORT_URL" "$APP_DEST/Contents/Info.plist"
+if [ -n "${LUMIERE_REPORT_URL:-}" ]; then
+    plutil -insert LumiereReportURL -string "$LUMIERE_REPORT_URL" "$APP_DEST/Contents/Info.plist"
 fi
 
 # macOS shows these sentences in the permission requests, in the person's language.
 mkdir -p "$APP_DEST/Contents/Resources/en.lproj" "$APP_DEST/Contents/Resources/pt-BR.lproj"
 cat > "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
-"NSAudioCaptureUsageDescription" = "Versailles uses the sound your Mac is playing only to tell your voice from the music. Nothing is saved to a file.";
+"NSAudioCaptureUsageDescription" = "Lumiere uses the sound your Mac is playing only to tell your voice from the music. Nothing is saved to a file.";
 "NSMicrophoneUsageDescription" = "To hear your commands when you start listening.";
-"NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Versailles.";
+"NSSpeechRecognitionUsageDescription" = "To transcribe voice commands for Lumiere.";
 STRINGS
 cat > "$APP_DEST/Contents/Resources/pt-BR.lproj/InfoPlist.strings" <<'STRINGS'
-"NSAudioCaptureUsageDescription" = "O Versailles usa o som que o Mac está tocando só para separar a sua voz da música. Nada é gravado em arquivo.";
+"NSAudioCaptureUsageDescription" = "O Lumiere usa o som que o Mac está tocando só para separar a sua voz da música. Nada é gravado em arquivo.";
 "NSMicrophoneUsageDescription" = "Ouvir seus comandos quando você ativa a escuta.";
-"NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Versailles.";
+"NSSpeechRecognitionUsageDescription" = "Transcrever comandos de voz para o Lumiere.";
 STRINGS
 
 plutil -lint "$APP_DEST/Contents/Info.plist" "$APP_DEST/Contents/Resources/en.lproj/InfoPlist.strings" \
@@ -229,8 +229,8 @@ plutil -lint "$APP_DEST/Contents/Info.plist" "$APP_DEST/Contents/Resources/en.lp
 
 # A file meant for download must not carry this Mac's paths: they show the
 # account name. Before signing, because both commands change the binary.
-if [ -n "${VERSAILLES_VERSION:-}" ]; then
-    EXECUTABLE="$APP_DEST/Contents/MacOS/Versailles"
+if [ -n "${LUMIERE_VERSION:-}" ]; then
+    EXECUTABLE="$APP_DEST/Contents/MacOS/Lumiere"
     xcrun strip -S "$EXECUTABLE"
     xcrun otool -l "$EXECUTABLE" |
         awk '$1 == "cmd" { rpath = ($2 == "LC_RPATH") }
@@ -253,7 +253,7 @@ fi
 # outside the public repository because it contains the team's identifiers.
 if [ -n "$PROVISION_PROFILE" ]; then
     if [ -z "$SIGN_IDENTITY" ] || [ ! -f "$PROVISION_PROFILE" ]; then
-        echo "[package-app] ERROR: a configured identity and a valid VERSAILLES_PROVISION_PROFILE are required." >&2
+        echo "[package-app] ERROR: a configured identity and a valid LUMIERE_PROVISION_PROFILE are required." >&2
         exit 1
     fi
     cp "$PROVISION_PROFILE" "$APP_DEST/Contents/embedded.provisionprofile"
@@ -263,11 +263,11 @@ fi
 #    entitlement. Developer ID also gets a secure timestamp. The unconfigured
 #    path intentionally keeps the original local signing behavior.
 if [ -n "$SIGN_IDENTITY" ]; then
-    echo "[package-app] Signing ${APP_NAME} with VERSAILLES_SIGN_IDENTITY..."
+    echo "[package-app] Signing ${APP_NAME} with LUMIERE_SIGN_IDENTITY..."
     set -- --force --sign "$SIGN_IDENTITY" --options runtime \
         --entitlements "$SIGN_ENTITLEMENTS" --identifier "$BUNDLE_ID"
     # A release always needs Apple's timestamp, also when the identity is a fingerprint and does not say what it is.
-    if [ "$DEVELOPER_ID" -eq 1 ] || [ -n "${VERSAILLES_VERSION:-}" ]; then
+    if [ "$DEVELOPER_ID" -eq 1 ] || [ -n "${LUMIERE_VERSION:-}" ]; then
         set -- "$@" --timestamp
     else
         set -- "$@" --timestamp=none
@@ -305,18 +305,18 @@ fi
 
 # 5. Optional install to ~/Applications, replacing the previous copy.
 if [ "$INSTALL" -eq 1 ]; then
-    if pgrep -f "${INSTALL_DEST}/Contents/MacOS/Versailles" >/dev/null 2>&1; then
-        echo "[package-app] ERROR: Versailles appears to be running from $INSTALL_DEST" >&2
+    if pgrep -f "${INSTALL_DEST}/Contents/MacOS/Lumiere" >/dev/null 2>&1; then
+        echo "[package-app] ERROR: Lumiere appears to be running from $INSTALL_DEST" >&2
         echo "[package-app] Quit it first, then re-run with --install." >&2
         exit 1
     fi
     # Keys saved by the installed build belong to its cdhash (no Team ID): a new build cannot read
     # them. Before replacing it, the new build takes them over through the installed one
     # (KeychainHandoff: signature checked on both sides, values only through a pipe).
-    OLD_EXEC="${INSTALL_DEST}/Contents/MacOS/Versailles"
+    OLD_EXEC="${INSTALL_DEST}/Contents/MacOS/Lumiere"
     if [ -x "$OLD_EXEC" ]; then
         echo "[package-app] Handing saved keys from the installed build to the new one..."
-        if ! "$APP_DEST/Contents/MacOS/Versailles" --keychain-handoff-import "$OLD_EXEC"; then
+        if ! "$APP_DEST/Contents/MacOS/Lumiere" --keychain-handoff-import "$OLD_EXEC"; then
             echo "[package-app] WARNING: key hand-off did not complete; keys saved by the installed build may have to be entered again once in Ajustes." >&2
         fi
     fi
@@ -334,5 +334,5 @@ fi
 
 echo "[package-app] Done. Bundle: $APP_DEST"
 if [ "$INSTALL" -eq 1 ]; then
-    echo "[package-app] Open it with: open ~/Applications/Versailles.app"
+    echo "[package-app] Open it with: open ~/Applications/Lumiere.app"
 fi

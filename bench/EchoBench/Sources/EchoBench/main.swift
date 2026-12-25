@@ -5,7 +5,7 @@ import Foundation
 //   echo-bench real <folder with mic.wav and ref.wav> [--model <folder>] [--out <file.wav>] [--cut auto | --cut 12.5-15,20-22] [--music 1-5] [--start 29] [--headphones]
 // Nothing is played and the microphone is not opened.
 
-let phrases = ["Versailles.", "Coloca em tela cheia.", "Pausa a música.", "Aumenta o volume.", "Pula dez segundos.",
+let phrases = ["Lumiere.", "Coloca em tela cheia.", "Pausa a música.", "Aumenta o volume.", "Pula dez segundos.",
                "Próxima música.", "Volta para as notas."]
 let lyrics = "Eu vim de longe pra te ver dançar, a noite inteira sem parar. Leva meu coração contigo, meu amor, "
     + "que a cidade acorda devagar e o sol já vem."
@@ -32,7 +32,7 @@ func pad(_ text: String, _ width: Int) -> String {
     text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
 }
 
-let model = folder("--model", "~/versailles-data/modelos-voz/parakeet-ultra-coreml")
+let model = folder("--model", "~/lumiere-data/modelos-voz/parakeet-ultra-coreml")
 if arguments.first == "real" {
     try await real()
 } else {
@@ -40,7 +40,7 @@ if arguments.first == "real" {
 }
 
 @MainActor func simulated() async throws {
-    let data = folder("--data", "~/versailles-data/eco-bench")
+    let data = folder("--data", "~/lumiere-data/eco-bench")
     try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
     let withText = arguments.contains("--text"), detail = arguments.contains("--detail")
     let recognizer = withText ? Recognizer(model: model) : nil

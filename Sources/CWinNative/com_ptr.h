@@ -1,8 +1,8 @@
 // Minimal COM smart pointer shared by the CWinNative translation units.
 // Not a public header: lives outside include/ so Swift never sees it.
 
-#ifndef VERSAILLES_WIN_NATIVE_COM_PTR_H
-#define VERSAILLES_WIN_NATIVE_COM_PTR_H
+#ifndef LUMIERE_WIN_NATIVE_COM_PTR_H
+#define LUMIERE_WIN_NATIVE_COM_PTR_H
 
 template <typename T>
 struct ComPtr {
@@ -44,4 +44,4 @@ void** ppv(ComPtr<T>& p) {
     return reinterpret_cast<void**>(p.out());
 }
 
-#endif // VERSAILLES_WIN_NATIVE_COM_PTR_H
+#endif // LUMIERE_WIN_NATIVE_COM_PTR_H

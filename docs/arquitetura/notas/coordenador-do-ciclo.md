@@ -1,6 +1,6 @@
 # Coordenador do ciclo em tempo real
 
-`Sources/VersaillesRuntime/Loop/`. O desenho geral do ciclo está em [`ciclo.md`](../ciclo.md); aqui ficam as decisões de concorrência e de segurança do `SessionCoordinator`.
+`Sources/LumiereRuntime/Loop/`. O desenho geral do ciclo está em [`ciclo.md`](../ciclo.md); aqui ficam as decisões de concorrência e de segurança do `SessionCoordinator`.
 
 ## Peças e portas
 

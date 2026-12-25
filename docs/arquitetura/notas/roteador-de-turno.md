@@ -1,6 +1,6 @@
 # Roteador de turno
 
-`Sources/VersaillesRuntime/Routing/`: `RouteDecision.swift` (tipos), `DecisionBatchBuilder.swift` (monta e interpreta o lote) e `TurnRouterEngine.swift` (fluxo).
+`Sources/LumiereRuntime/Routing/`: `RouteDecision.swift` (tipos), `DecisionBatchBuilder.swift` (monta e interpreta o lote) e `TurnRouterEngine.swift` (fluxo).
 
 ## Fluxo
 

@@ -34,9 +34,9 @@ A medição usou limiar fixo de 0,02 RMS (−34 dBFS). Depois dela o código gan
 
 ## "Reduzir ruído"
 
-`VoiceInputSettings` (`Versailles.reduceNoise`), lido a cada início de escuta, liga o processamento de voz do sistema com o mínimo de atenuação dos outros sons. **Padrão desligado.**
+`VoiceInputSettings` (`Lumiere.reduceNoise`), lido a cada início de escuta, liga o processamento de voz do sistema com o mínimo de atenuação dos outros sons. **Padrão desligado.**
 
-Medimos: com ele ligado, os outros apps recebem o microfone cerca de 27 dB mais baixo enquanto o Versailles está aberto. Acontece mesmo sem escutar, porque o motor de áudio fica preparado para o próximo atalho. É um defeito conhecido do macOS ([WebKit 294623](https://bugs.webkit.org/show_bug.cgi?id=294623), [Mozilla 1922313](https://bugzilla.mozilla.org/show_bug.cgi?id=1922313)). No uso real com a opção desligada, o reconhecimento funcionou bem.
+Medimos: com ele ligado, os outros apps recebem o microfone cerca de 27 dB mais baixo enquanto o Lumiere está aberto. Acontece mesmo sem escutar, porque o motor de áudio fica preparado para o próximo atalho. É um defeito conhecido do macOS ([WebKit 294623](https://bugs.webkit.org/show_bug.cgi?id=294623), [Mozilla 1922313](https://bugzilla.mozilla.org/show_bug.cgi?id=1922313)). No uso real com a opção desligada, o reconhecimento funcionou bem.
 
 A opção fica em Ajustes › Voz e vale na hora: o motor preparado é trocado. Ao desligar, o motor com processamento de voz é solto logo ou, se estiver em uso, quando a escuta (ou a resposta que toca nele) termina.
 

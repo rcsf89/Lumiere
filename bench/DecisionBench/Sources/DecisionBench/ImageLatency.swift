@@ -12,11 +12,11 @@ import UniformTypeIdentifiers
 //
 // Hard cap: 40 Jev calls total per run. Zero Gemini calls. Zero OpenRouter calls.
 // Raw data and persistent call counter are written outside the repo to
-// `~/versailles-data/image-latency/` (no screenshots committed to the repo).
+// `~/lumiere-data/image-latency/` (no screenshots committed to the repo).
 //
 // Usage:
-//   swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/image-latency decision-bench image-latency --dry-run
-//   scripts/with-keys.sh swift run --package-path bench/DecisionBench --scratch-path ~/.versailles-build/image-latency decision-bench image-latency
+//   swift run --package-path bench/DecisionBench --scratch-path ~/.lumiere-build/image-latency decision-bench image-latency --dry-run
+//   scripts/with-keys.sh swift run --package-path bench/DecisionBench --scratch-path ~/.lumiere-build/image-latency decision-bench image-latency
 
 private let imageLatencyMaxCalls = 40
 private let imageLatencyModel = "jev-1.16.0"
@@ -97,7 +97,7 @@ private func routerQuestions(includeBox: Bool) -> [DecisionQuestion] {
         DecisionQuestion(
             key: "addressed",
             type: "noul",
-            instructions: "The speaker's utterance in `utterance` is directly addressed to a desktop assistant named Versailles (a wake word, a command, or a question for it) rather than side conversation, a citation, or speech to someone else."
+            instructions: "The speaker's utterance in `utterance` is directly addressed to a desktop assistant named Lumiere (a wake word, a command, or a question for it) rather than side conversation, a citation, or speech to someone else."
         ),
         DecisionQuestion(
             key: "route",
@@ -442,9 +442,9 @@ func runImageLatency(dryRun: Bool, dataRoot: String) async {
         return
     }
 
-    let typesafeKey = ProcessInfo.processInfo.environment["VERSAILLES_TYPESAFE_API_KEY"] ?? ""
+    let typesafeKey = ProcessInfo.processInfo.environment["LUMIERE_TYPESAFE_API_KEY"] ?? ""
     guard !typesafeKey.isEmpty else {
-        FileHandle.standardError.write("image-latency: missing VERSAILLES_TYPESAFE_API_KEY (run via scripts/with-keys.sh)\n".data(using: .utf8)!)
+        FileHandle.standardError.write("image-latency: missing LUMIERE_TYPESAFE_API_KEY (run via scripts/with-keys.sh)\n".data(using: .utf8)!)
         exit(2)
     }
 
@@ -490,7 +490,7 @@ func runImageLatency(dryRun: Bool, dataRoot: String) async {
     if warmRes.httpStatus == 401 || warmRes.httpStatus == 403 {
         authAborted = true
         FileHandle.standardError.write(
-            "image-latency: aborting after auth failure (HTTP \(warmRes.httpStatus)) on warmup; check VERSAILLES_TYPESAFE_API_KEY in ~/.config/versailles/keys.env\n".data(using: .utf8)!
+            "image-latency: aborting after auth failure (HTTP \(warmRes.httpStatus)) on warmup; check LUMIERE_TYPESAFE_API_KEY in ~/.config/lumiere/keys.env\n".data(using: .utf8)!
         )
     }
 
@@ -557,7 +557,7 @@ func runImageLatency(dryRun: Bool, dataRoot: String) async {
         if res.httpStatus == 401 || res.httpStatus == 403 {
             authAborted = true
             FileHandle.standardError.write(
-                "image-latency: aborting after auth failure (HTTP \(res.httpStatus)) on \(call.condition); check VERSAILLES_TYPESAFE_API_KEY in ~/.config/versailles/keys.env\n".data(using: .utf8)!
+                "image-latency: aborting after auth failure (HTTP \(res.httpStatus)) on \(call.condition); check LUMIERE_TYPESAFE_API_KEY in ~/.config/lumiere/keys.env\n".data(using: .utf8)!
             )
         }
     }

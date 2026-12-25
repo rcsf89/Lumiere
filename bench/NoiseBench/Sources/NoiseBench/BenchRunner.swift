@@ -1,6 +1,6 @@
 import Foundation
-import VersaillesCore
-import VersaillesRuntime
+import LumiereCore
+import LumiereRuntime
 
 struct Measurement: Sendable {
     let noise: NoiseKind

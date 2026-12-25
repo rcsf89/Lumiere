@@ -2,7 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
-import VersaillesCore
+import LumiereCore
 
 /// The scene as the app would capture it: 768 px wide, JPEG 0.55 (`ScreenObserverConfiguration`).
 func picture(of scene: Scene) -> ImagePayload {

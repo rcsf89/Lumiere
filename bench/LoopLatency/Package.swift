@@ -2,7 +2,7 @@
 import PackageDescription
 
 // LoopLatency — end-to-end latency bench for the agent cycle (ciclo.md §5).
-// Depends on the Versailles package by relative path; builds its products
+// Depends on the Lumiere package by relative path; builds its products
 // without touching the main package tree.
 let package = Package(
     name: "LoopLatency",
@@ -11,15 +11,15 @@ let package = Package(
         .executable(name: "loop-latency", targets: ["LoopLatency"])
     ],
     dependencies: [
-        .package(name: "Versailles", path: "../..")
+        .package(name: "Lumiere", path: "../..")
     ],
     targets: [
         .executableTarget(
             name: "LoopLatency",
             dependencies: [
-                .product(name: "VersaillesCore", package: "Versailles"),
-                .product(name: "VersaillesProviders", package: "Versailles"),
-                .product(name: "VersaillesRuntime", package: "Versailles"),
+                .product(name: "LumiereCore", package: "Lumiere"),
+                .product(name: "LumiereProviders", package: "Lumiere"),
+                .product(name: "LumiereRuntime", package: "Lumiere"),
             ],
             path: "Sources/LoopLatency"
         )

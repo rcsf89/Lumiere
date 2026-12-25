@@ -33,7 +33,7 @@ default: print("voices, pieces, read, boost, check or cut?")
 }
 
 @MainActor func voices() async throws {
-    let data = path("--data", "~/versailles-data/words-bench/voices")
+    let data = path("--data", "~/lumiere-data/words-bench/voices")
     try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
     // Base readings first (the plain speakers), so two jobs never make the same one.
     let plain = arguments.contains("--rotate") ? [] : readings().filter { ["luciana", "luciana-fast", "joana"].contains($0.0.name) }
@@ -54,7 +54,7 @@ default: print("voices, pieces, read, boost, check or cut?")
 }
 
 @MainActor func pieces() throws {
-    let vocabulary = path("--model", "~/versailles-data/modelos-voz/parakeet-ultra-coreml").appendingPathComponent("parakeet_vocab.json")
+    let vocabulary = path("--model", "~/lumiere-data/modelos-voz/parakeet-ultra-coreml").appendingPathComponent("parakeet_vocab.json")
     let tokenizer = try ParakeetTokenizer(url: vocabulary)
     let ids = tokenizer.idsByPiece()
     for word in corpus.words {
@@ -75,7 +75,7 @@ struct Item { let voice: String; let sentence: Sentence; let encoded: Encoded }
 
 /// Every recording through the encoder (kept on disk after the first time). `--every 3` takes one in three.
 @MainActor func items(_ lab: Lab) async throws -> [Item] {
-    let data = path("--data", "~/versailles-data/words-bench/voices"), frames = data.deletingLastPathComponent().appendingPathComponent("frames")
+    let data = path("--data", "~/lumiere-data/words-bench/voices"), frames = data.deletingLastPathComponent().appendingPathComponent("frames")
     try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: true)
     let every = Int(option("--every") ?? "1") ?? 1
     var result: [Item] = [], index = 0
@@ -145,7 +145,7 @@ func walked(_ trace: Trace, _ span: Range<Int>, _ end: Int) -> Float {
 }
 
 @MainActor func read() async throws {
-    let lab = try await Lab(model: path("--model", "~/versailles-data/modelos-voz/parakeet-ultra-coreml"))
+    let lab = try await Lab(model: path("--model", "~/lumiere-data/modelos-voz/parakeet-ultra-coreml"))
     let words = listed(lab), clock = ContinuousClock()
     let everything = try await items(lab)
     var lines: [String] = [], reading = Duration.zero, asking = Duration.zero
@@ -162,7 +162,7 @@ func walked(_ trace: Trace, _ span: Range<Int>, _ end: Int) -> Float {
         }
         asking += clock.now - start
     }
-    let out = path("--out", "~/versailles-data/words-bench/read.tsv")
+    let out = path("--out", "~/lumiere-data/words-bench/read.tsv")
     try (lines.joined(separator: "\n") + "\n").write(to: out, atomically: true, encoding: .utf8)
     let one = clock.now
     for index in 0..<200 { _ = try lab.joint(everything[0].encoded, index % everything[0].encoded.count, lab.predictor(after: nil, 8192)) }
@@ -172,7 +172,7 @@ func walked(_ trace: Trace, _ span: Range<Int>, _ end: Int) -> Float {
 
 /// Path a: points for every piece that begins or goes on with a listed word.
 @MainActor func boost() async throws {
-    let lab = try await Lab(model: path("--model", "~/versailles-data/modelos-voz/parakeet-ultra-coreml"))
+    let lab = try await Lab(model: path("--model", "~/lumiere-data/modelos-voz/parakeet-ultra-coreml"))
     let words = listed(lab), everything = try await items(lab), overBlank = arguments.contains("--blank")
     let plain = try everything.map { lab.tokenizer.decode(try lab.read($0.encoded).tokens.map(\.id)) }
     for bonus in (option("--bonus") ?? "0").split(separator: ",").compactMap({ Float($0) }) {
@@ -208,7 +208,7 @@ func walked(_ trace: Trace, _ span: Range<Int>, _ end: Int) -> Float {
 }
 
 @MainActor func cut() async throws {
-    let inference = ParakeetCoreMLInference(directory: path("--model", "~/versailles-data/modelos-voz/parakeet-ultra-coreml"), idleTimeout: .seconds(600))
+    let inference = ParakeetCoreMLInference(directory: path("--model", "~/lumiere-data/modelos-voz/parakeet-ultra-coreml"), idleTimeout: .seconds(600))
     let all = try samples(URL(fileURLWithPath: (arguments[1] as NSString).expandingTildeInPath)), list = PersonalWords(corpus.words)
     print("seconds | without the list | with it, when it changes something")
     for part in (option("--cut") ?? "").split(separator: ",") {
@@ -221,8 +221,8 @@ func walked(_ trace: Trace, _ span: Range<Int>, _ end: Int) -> Float {
 
 /// The app's code from end to end, on the same recordings: what the list changes, right or wrong, and what it costs.
 @MainActor func check() async throws {
-    let data = path("--data", "~/versailles-data/words-bench/voices"), clock = ContinuousClock()
-    let inference = ParakeetCoreMLInference(directory: path("--model", "~/versailles-data/modelos-voz/parakeet-ultra-coreml"), idleTimeout: .seconds(600))
+    let data = path("--data", "~/lumiere-data/words-bench/voices"), clock = ContinuousClock()
+    let inference = ParakeetCoreMLInference(directory: path("--model", "~/lumiere-data/modelos-voz/parakeet-ultra-coreml"), idleTimeout: .seconds(600))
     try await inference.warmUp()
     let list = PersonalWords(corpus.words), every = Int(option("--every") ?? "1") ?? 1
     let silence = [Float](repeating: 0, count: 16_000), first = clock.now

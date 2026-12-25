@@ -12,7 +12,7 @@
 #define NOMINMAX
 #endif
 
-#include "versailles_win_native.h"
+#include "lumiere_win_native.h"
 #include "com_ptr.h"
 #include "lumiere_render_lane.h"
 #include <memory>
@@ -112,8 +112,8 @@ struct AudioInputState {
     std::atomic<bool> ready{false};
     int targetRate = 0;
     int targetChannels = 0;
-    versailles_win_audio_chunk_callback onChunk = nullptr;
-    versailles_win_audio_error_callback onError = nullptr;
+    lumiere_win_audio_chunk_callback onChunk = nullptr;
+    lumiere_win_audio_error_callback onError = nullptr;
     void* context = nullptr;
     void release() {
         if (owners.fetch_sub(1, std::memory_order_acq_rel) == 1) {
@@ -200,11 +200,11 @@ struct AudioOutputState {
 
 extern "C" {
 
-void* versailles_win_audio_input_start(
+void* lumiere_win_audio_input_start(
     int target_sample_rate,
     int target_channels,
-    versailles_win_audio_chunk_callback on_chunk,
-    versailles_win_audio_error_callback on_error,
+    lumiere_win_audio_chunk_callback on_chunk,
+    lumiere_win_audio_error_callback on_error,
     void* context) {
     try {
         if (target_sample_rate < 8000 || target_sample_rate > 192000 ||
@@ -226,7 +226,7 @@ void* versailles_win_audio_input_start(
         }
         if (WaitForSingleObject(state->startup, 5000) != WAIT_OBJECT_0 ||
             !state->ready.load(std::memory_order_acquire)) {
-            versailles_win_audio_input_stop(state);
+            lumiere_win_audio_input_stop(state);
             return nullptr;
         }
         return state;
@@ -235,7 +235,7 @@ void* versailles_win_audio_input_start(
     }
 }
 
-void versailles_win_audio_input_stop(void* handle) {
+void lumiere_win_audio_input_stop(void* handle) {
     try {
         auto* state = static_cast<AudioInputState*>(handle);
         if (!state) return;
@@ -255,7 +255,7 @@ void versailles_win_audio_input_stop(void* handle) {
     }
 }
 
-int versailles_win_has_microphone(void) {
+int lumiere_win_has_microphone(void) {
     try {
         AudioApartment apartment;
         ComPtr<IMMDevice> device;
@@ -397,7 +397,7 @@ struct ThreadOwnedOutput {
     AudioOutputState* device = nullptr; // fixed between open and close
 };
 
-void* versailles_win_audio_output_open(int sample_rate, int channels) {
+void* lumiere_win_audio_output_open(int sample_rate, int channels) {
     try {
         auto output = std::make_unique<ThreadOwnedOutput>();
         output->device = static_cast<AudioOutputState*>(output->lane.invoke([&]{
@@ -407,7 +407,7 @@ void* versailles_win_audio_output_open(int sample_rate, int channels) {
     } catch (...) { return nullptr; }
 }
 
-int versailles_win_audio_output_write(void* handle, const int16_t* samples, size_t count) {
+int lumiere_win_audio_output_write(void* handle, const int16_t* samples, size_t count) {
     try {
         auto* out = static_cast<ThreadOwnedOutput*>(handle);
         if (!out) return -1;
@@ -415,14 +415,14 @@ int versailles_win_audio_output_write(void* handle, const int16_t* samples, size
     } catch (...) { return -1; }
 }
 
-void versailles_win_audio_output_drain(void* handle) {
+void lumiere_win_audio_output_drain(void* handle) {
     try {
         auto* out = static_cast<ThreadOwnedOutput*>(handle);
         if (out) out->lane.invoke([&]{ outputDrainOnOwner(out->device); });
     } catch (...) {}
 }
 
-void versailles_win_audio_output_stop(void* handle) {
+void lumiere_win_audio_output_stop(void* handle) {
     try {
         auto* out = static_cast<ThreadOwnedOutput*>(handle);
         if (!out) return;
@@ -432,7 +432,7 @@ void versailles_win_audio_output_stop(void* handle) {
     } catch (...) {}
 }
 
-void versailles_win_audio_output_close(void* handle) {
+void lumiere_win_audio_output_close(void* handle) {
     try {
         std::unique_ptr<ThreadOwnedOutput> out(static_cast<ThreadOwnedOutput*>(handle));
         if (!out) return;
@@ -629,7 +629,7 @@ int lumiere_win_sapi_portugal_voices(lumiere_win_voice_callback callback, void* 
     } catch (...) { return -1; }
 }
 
-int versailles_win_sapi_synthesize(
+int lumiere_win_sapi_synthesize(
     const char* text_utf8, const char* locale_utf8,
     int16_t** out_samples, size_t* out_sample_count, int* out_sample_rate) {
     return lumiere_win_sapi_synthesize_voice(text_utf8, locale_utf8, nullptr,

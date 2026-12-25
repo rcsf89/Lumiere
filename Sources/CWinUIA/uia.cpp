@@ -1,8 +1,8 @@
 // UI Automation bridge: COM implementation behind the plain C ABI in
-// versailles_uia.h. Swift cannot import UIAutomation.h (C++ COM interfaces),
+// lumiere_uia.h. Swift cannot import UIAutomation.h (C++ COM interfaces),
 // so every UIA call lives here and Swift sees only JSON and integer codes.
 
-#include "versailles_uia.h"
+#include "lumiere_uia.h"
 
 #include <windows.h>
 #include <UIAutomation.h>
@@ -907,7 +907,7 @@ struct UiEventWatcher {
     HANDLE readyEvent = nullptr;
     HWINEVENTHOOK hookObjectRange = nullptr;  // EVENT_OBJECT_CREATE..EVENT_OBJECT_VALUECHANGE
     HWINEVENTHOOK hookForeground = nullptr;   // EVENT_SYSTEM_FOREGROUND
-    versailles_uia_event_callback callback = nullptr;
+    lumiere_uia_event_callback callback = nullptr;
     void* context = nullptr;
     int32_t targetPid = 0;
     long long lastReorderMs = -100000;  // steady-clock ms of last kind-0 emit
@@ -996,7 +996,7 @@ DWORD WINAPI uiEventThreadProc(LPVOID param) {
 
 extern "C" {
 
-char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
+char* lumiere_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
@@ -1009,7 +1009,7 @@ char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int m
     }
 }
 
-char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
+char* lumiere_uia_snapshot_desktop(int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
@@ -1022,7 +1022,7 @@ char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max
     }
 }
 
-char* versailles_uia_element_from_point(int x, int y) {
+char* lumiere_uia_element_from_point(int x, int y) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
@@ -1038,7 +1038,7 @@ char* versailles_uia_element_from_point(int x, int y) {
     }
 }
 
-char* versailles_uia_element_by_runtime_id(const char* runtime_id) {
+char* lumiere_uia_element_by_runtime_id(const char* runtime_id) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
@@ -1052,7 +1052,7 @@ char* versailles_uia_element_by_runtime_id(const char* runtime_id) {
     }
 }
 
-int versailles_uia_perform(const char* runtime_id, const char* action) {
+int lumiere_uia_perform(const char* runtime_id, const char* action) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
@@ -1145,7 +1145,7 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
     }
 }
 
-int versailles_uia_set_value(const char* runtime_id, const char* value_utf8) {
+int lumiere_uia_set_value(const char* runtime_id, const char* value_utf8) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
@@ -1175,7 +1175,7 @@ int versailles_uia_set_value(const char* runtime_id, const char* value_utf8) {
     }
 }
 
-int versailles_uia_set_focus(const char* runtime_id) {
+int lumiere_uia_set_focus(const char* runtime_id) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
@@ -1186,7 +1186,7 @@ int versailles_uia_set_focus(const char* runtime_id) {
     }
 }
 
-char* versailles_uia_focused_element(void) {
+char* lumiere_uia_focused_element(void) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
@@ -1201,7 +1201,7 @@ char* versailles_uia_focused_element(void) {
     }
 }
 
-char* versailles_uia_page_address(uintptr_t hwnd) {
+char* lumiere_uia_page_address(uintptr_t hwnd) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
@@ -1228,7 +1228,7 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
     }
 }
 
-int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id) {
+int lumiere_uia_same_window(const char* one_runtime_id, const char* other_runtime_id) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
@@ -1255,7 +1255,7 @@ int versailles_uia_same_window(const char* one_runtime_id, const char* other_run
     }
 }
 
-int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id) {
+int lumiere_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id) {
     try {
         ensureThreadCOM();
         const std::string ancestorId = ancestor_runtime_id ? ancestor_runtime_id : "";
@@ -1285,7 +1285,7 @@ int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char*
     }
 }
 
-void* versailles_uia_events_start(int32_t target_pid, versailles_uia_event_callback callback, void* context) {
+void* lumiere_uia_events_start(int32_t target_pid, lumiere_uia_event_callback callback, void* context) {
     try {
         if (!callback) return nullptr;
         auto* watcher = new UiEventWatcher();
@@ -1310,7 +1310,7 @@ void* versailles_uia_events_start(int32_t target_pid, versailles_uia_event_callb
     }
 }
 
-void versailles_uia_events_stop(void* handle) {
+void lumiere_uia_events_stop(void* handle) {
     try {
         UiEventWatcher* watcher = static_cast<UiEventWatcher*>(handle);
         if (!watcher) return;
@@ -1334,7 +1334,7 @@ void versailles_uia_events_stop(void* handle) {
     }
 }
 
-void versailles_uia_free(char* text) {
+void lumiere_uia_free(char* text) {
     std::free(text);
 }
 

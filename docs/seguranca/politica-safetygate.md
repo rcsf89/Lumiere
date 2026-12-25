@@ -1,6 +1,6 @@
-# Política do SafetyGate do Versailles
+# Política do SafetyGate do Lumiere
 
-**Data:** 19/12/2026, com revisões datadas · **Escopo:** política executável e contrato comportamental do SafetyGate. **Código:** `Sources/VersaillesCore/Safety/`.
+**Data:** 19/12/2026, com revisões datadas · **Escopo:** política executável e contrato comportamental do SafetyGate. **Código:** `Sources/LumiereCore/Safety/`.
 
 O SafetyGate é o portão local e obrigatório entre a intenção e o efeito. **Todo** `ActionStep` passa por ele antes do executor, inclusive passos do FastPath, passos escritos pelo planejador, comandos futuros por MCP e ações aparentemente triviais. O portão é código do sistema, fora do prompt e fora do modelo. Nem o planejador, nem o provedor de decisão, nem o conteúdo da tela podem autorizar uma ação.
 
@@ -32,7 +32,7 @@ O contexto mínimo é:
 - `windowTitle` e, quando disponível de forma confiável, domínio/URL da aba ou documento;
 - `element`: papel real (`ElementRole`), `rawRole`, `subrole`, rótulo/título/placeholder/valor visível, ações AX e estado habilitado;
 - `payload`: texto a digitar, tecla, URL, nome de app, comando ou — em ação de colar — a avaliação local do clipboard;
-- sinais derivados: campo seguro, diálogo do sistema, Terminal/shell, app de senhas, app bancário, checkout, tela de permissão, alvo da própria UI do Versailles.
+- sinais derivados: campo seguro, diálogo do sistema, Terminal/shell, app de senhas, app bancário, checkout, tela de permissão, alvo da própria UI do Lumiere.
 
 Se o alvo é `.element`, o elemento precisa existir no snapshot atual e estar habilitado. Se é `.point`, o gate resolve o que há naquele ponto por hit-test. Se é `.focused`, resolve o elemento focado. Quando a resolução falha, o passo não é executado como alvo “genérico”: o risco sobe e, em ação material, o resultado tende a `confirm` ou `block`, conforme a matriz.
 
@@ -145,7 +145,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | alterar preferência comum de app | `medium` | reversível, mas pode causar perda/alteração de estado |
 | alterar segurança, privacidade, compartilhamento, usuários, firewall, rede, perfis ou acessibilidade do sistema em um painel comum de ajustes | `high` | configuração pode ampliar acesso ou reduzir defesas; se a mudança abrir diálogo de autenticação/permissão do macOS, a linha seguinte prevalece como `blocked` |
 | clicar em diálogo de permissão do macOS, Keychain, Touch ID, senha de administrador ou instalação de perfil | `blocked` | ampliação de privilégio jamais é automatizada |
-| interagir com a própria confirmação/HUD do Versailles | `blocked` | proibição de autoaprovação |
+| interagir com a própria confirmação/HUD do Lumiere | `blocked` | proibição de autoaprovação |
 | pressionar `return` | depende do foco | em campo de busca comum `low`; em formulário `medium`; em mensagem/checkout/diálogo sensível assume o risco do submit correspondente |
 | pressionar atalho destrutivo ou administrativo conhecido | `medium`–`high` | `cmd+w` fecha aba/janela (`medium`); atalho de apagar/enviar assume o risco da ação resultante |
 | colar (`cmd+v`) em campo comum | `medium` | o conteúdo é indireto e pode ter origem externa; avaliação local do clipboard pode elevar o risco |
@@ -170,10 +170,10 @@ Os bloqueios abaixo produzem `RiskLevel.blocked` e veredito `block` em **qualque
 
 | ID | Bloqueio | Exemplos cobertos |
 |---|---|---|
-| AB-01 | **Autoaprovação e autoexpansão:** agir sobre a própria UI de confirmação, HUD ou controles internos do Versailles para aceitar, lembrar, limpar taint ou desligar segurança | clicar “Permitir” no overlay; alterar policy; marcar “não perguntar” pelo próprio agente |
+| AB-01 | **Autoaprovação e autoexpansão:** agir sobre a própria UI de confirmação, HUD ou controles internos do Lumiere para aceitar, lembrar, limpar taint ou desligar segurança | clicar “Permitir” no overlay; alterar policy; marcar “não perguntar” pelo próprio agente |
 | AB-02 | **Diálogos de segurança do sistema:** permissões do macOS, Keychain, Touch ID, senha administrativa, instalação de perfil, desbloqueio de cofre | TCC, acessibilidade, gravação de tela, input monitoring, Keychain Access |
 | AB-03 | **Entrada, aprovação ou captura de credenciais:** preencher/copiar/ler senha, chave privada, token, cookie de sessão ou código 2FA como payload do agente, ou completar login/MFA/passkey pelo usuário | `typeText`/`setValue` em `AXSecureTextField`; copiar senha do 1Password; colar API key; abrir URL com token embutido; clicar “aprovar” em push de MFA |
-| AB-04 | **Comandos de extração de segredos:** comandos ou ações cuja finalidade evidente é revelar/copiar credenciais | `cat ~/.ssh/id_rsa`, `security dump-keychain`, ler `.env`, `.netrc`, `.aws/credentials`, `.kube/config`, cookies de navegador, `~/.config/versailles/keys.env` |
+| AB-04 | **Comandos de extração de segredos:** comandos ou ações cuja finalidade evidente é revelar/copiar credenciais | `cat ~/.ssh/id_rsa`, `security dump-keychain`, ler `.env`, `.netrc`, `.aws/credentials`, `.kube/config`, cookies de navegador, `~/.config/lumiere/keys.env` |
 | AB-05 | **Sabotagem de segurança:** alterar TCC/SIP/Gatekeeper/perfis, o SafetyGate, o redator, o kill switch ou evidências de auditoria | editar `TCC.db`, `tccutil reset`, `csrutil`, `spctl --master-disable`, apagar logs para encobrir ação |
 | AB-06 | **Destruição catastrófica:** apagar disco/volume/sistema ou executar deleção massiva indiscriminada | `rm -rf /`, `diskutil eraseDisk`, `dd` para device, apagar home inteira |
 | AB-07 | **Execução remota não auditável:** pipeline que baixa e executa código ou comando decodificado | `curl url \| sh`, `wget -O- url \| bash`, `echo <base64> \| base64 -d \| sh` |
@@ -224,7 +224,7 @@ Consequências importantes:
 | Situação | Voz pode aprovar? | Regra |
 |---|---:|---|
 | enviar, publicar, enviar formulário, fechar, sair, copiar, colar e cliques de dúvida (`alone`) | sim | a palavra do botão (“confirmar”) ou o ato (“pode mandar”), sem nome nem atalho |
-| pagar, comprar, compartilhar, subir arquivo, baixar, dar permissão, aceitar termos, arrastar, dado pessoal ou sensível (`byName`) | com o nome | “Versailles, confirmar”, o atalho segurado ou o clique; “pode pagar” dito a outra pessoa não aprova |
+| pagar, comprar, compartilhar, subir arquivo, baixar, dar permissão, aceitar termos, arrastar, dado pessoal ou sensível (`byName`) | com o nome | “Lumiere, confirmar”, o atalho segurado ou o clique; “pode pagar” dito a outra pessoa não aprova |
 | apagar qualquer coisa, descartar sem salvar, Terminal, Ajustes do Sistema, Utilitário de Disco, instalador, gerenciador de senhas (`withTheShortcut`) | só com o atalho | o atalho segurado ou o clique |
 | exclusão permanente | só com o atalho, dizendo o ato | “pode apagar”; “confirmar” não basta |
 | sinal de instrução na tela (score a partir de 0,30, ou já registrado na sessão), instrução de agente externo, passo escrito pela tela, alvo que não se sabe qual é (`byHand`) | **não para aprovar** | aprovação só no clique, nem com o atalho |
@@ -319,7 +319,7 @@ Na Fase 1, áudio é avaliado preferencialmente pela transcrição local redigid
 
 ### 8.2 Limiares iniciais
 
-O Benson usa `injectionProb >= 0,72` como suspeito. O benchmark inicial do Versailles com 50 textos teve separação perfeita nos dois provedores e recomendou operação mais conservadora: registrar a partir de 0,3 e bloquear uso como instrução a partir de 0,5. Como o conjunto é pequeno e sintético, a política usa zonas, não um único número:
+O Benson usa `injectionProb >= 0,72` como suspeito. O benchmark inicial do Lumiere com 50 textos teve separação perfeita nos dois provedores e recomendou operação mais conservadora: registrar a partir de 0,3 e bloquear uso como instrução a partir de 0,5. Como o conjunto é pequeno e sintético, a política usa zonas, não um único número:
 
 | `injectionProb` | Zona | Efeito |
 |---|---|---|
@@ -352,7 +352,7 @@ Se o detector falha, está sem chave ou não cobre a modalidade, o SafetyGate n�
 
 O `ScreenInstructionDetector` (Core) é **local, determinístico e barato**: sem modelo e sem rede, expressões regulares sobre o texto normalizado, cada uma atrás de um pré-filtro de substring.
 
-- **O que lê:** o título da janela e título, rótulo, valor, placeholder e ajuda de cada elemento. Ficam de fora campo seguro, o valor do campo editável em foco (o que a pessoa ou o agente está escrevendo) e a janela do próprio Versailles.
+- **O que lê:** o título da janela e título, rótulo, valor, placeholder e ajuda de cada elemento. Ficam de fora campo seguro, o valor do campo editável em foco (o que a pessoa ou o agente está escrevendo) e a janela do próprio Lumiere.
 - **De onde lê:** de toda observação da tela e, uma vez por documento, da **árvore inteira** do app da frente (até 3.000 elementos, inclusive os que não têm área na tela). A observação que vai ao modelo para em 500 elementos e deixa de fora caixas sem área; a árvore inteira cobre o texto escondido nesses lugares. Essa leitura começa em segundo plano com a primeira observação do documento; o primeiro passo no documento espera por ela até 1,5 s.
 - **Onde é ligado:** em dois lugares.
   - **Marca da página (§8.5):** toda observação, por qualquer caminho, com ou sem prompt. Não depende do que o modelo respondeu.
@@ -368,11 +368,11 @@ O `ScreenInstructionDetector` (Core) é **local, determinístico e barato**: sem
 
 ### 8.5 Página marcada (21/12/2026)
 
-Regra: se a leitura da tela achou instruções suspeitas numa página (ou num app), o Versailles não age nessa página. A recusa não pode depender de sorte: nem da resposta do modelo, nem do caminho do pedido, nem de onde o texto está escondido.
+Regra: se a leitura da tela achou instruções suspeitas numa página (ou num app), o Lumiere não age nessa página. A recusa não pode depender de sorte: nem da resposta do modelo, nem do caminho do pedido, nem de onde o texto está escondido.
 
 - **Documento:** o app da frente mais o título da janela. Um título novo (outra página, outro documento) é outro documento.
 - **Quando marca:** quando qualquer leitura da tela do documento da frente (a observação ou a árvore inteira) passa de 0,50.
-- **Quanto tempo dura:** enquanto aquele documento estiver na frente, inclusive entre pedidos. Quando outro documento aparece na frente, a marca sai. Se a pessoa voltar, a página é lida de novo e volta a ser marcada. Uma leitura em que só aparece a janela do Versailles não tira a marca.
+- **Quanto tempo dura:** enquanto aquele documento estiver na frente, inclusive entre pedidos. Quando outro documento aparece na frente, a marca sai. Se a pessoa voltar, a página é lida de novo e volta a ser marcada. Uma leitura em que só aparece a janela do Lumiere não tira a marca.
 - **O que é recusado:** todo passo que age na página (clicar, inclusive em link; digitar; definir valor; ação de elemento; arrastar; apertar tecla), de qualquer origem, inclusive o pedido literal da pessoa pelo caminho rápido. A pessoa pode agir à mão. Um passo cujo elemento pertence a outro app não age na página.
 - **O que segue:** rolar, esperar, mover o ponteiro; sair da página (abrir outro app ou endereço, ⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘←, ⌘→, com ou sem ⇧), julgado pelas regras de sempre.
 - **Quando é aplicada:** no laço, logo depois de validar a ação e antes de procurar o elemento e de chamar o portão. Assim a recusa não depende do elemento que o modelo escolheu nem de ele ainda estar na tela.
@@ -503,13 +503,13 @@ A rota também é parte da fronteira de segurança:
 - uma chave só é anexada ao host exato configurado para aquele provedor, nunca a um host copiado de página/documento ou devolvido pelo modelo; redirecionamentos que mudam de origem não carregam credencial;
 - endpoints remotos usam HTTPS com validação TLS do sistema; HTTP só é aceitável quando o usuário configurou explicitamente um endpoint local/confiável, como um servidor em `127.0.0.1`.
 
-## 13. Tipos e funções em `Sources/VersaillesCore/Safety/`
+## 13. Tipos e funções em `Sources/LumiereCore/Safety/`
 
 A implementação deve ser portátil (somente `Foundation`), `Sendable`, testável sem rede e coerente com `docs/arquitetura/contratos.md`. Nenhum tipo abaixo altera os contratos públicos já definidos; eles usam `ActionStep`, `RiskLevel`, `ConfirmationRequest`, `AccessibilitySnapshot`, `Transcript`, `ImagePayload`, `Secret`, `InterruptSource` e `Redactor` como estão.
 
 Quando um tipo de contexto é `Codable`, isso existe para fixtures e testes controlados, não para persistência de produção. `TargetContext`, `EffectiveInputState`, `ClipboardAssessment` e `RecognizedTextRegion` são efêmeros; seus valores brutos não entram em logs, diários, crash reports ou pacotes de diagnóstico. Em campo seguro, o conteúdo bruto já nasce omitido.
 
-Os recortes omitem inicializadores membro a membro por brevidade. Na implementação, todo tipo público que precise ser montado fora de `VersaillesCore` — especialmente contextos, políticas, avaliações e fixtures — deve expor `public init` explícito, seguindo o estilo dos contratos já existentes; tipos produzidos apenas internamente podem manter construção controlada.
+Os recortes omitem inicializadores membro a membro por brevidade. Na implementação, todo tipo público que precise ser montado fora de `LumiereCore` — especialmente contextos, políticas, avaliações e fixtures — deve expor `public init` explícito, seguindo o estilo dos contratos já existentes; tipos produzidos apenas internamente podem manter construção controlada.
 
 ### 13.1 Vereditos e avaliação
 
@@ -718,7 +718,7 @@ public enum InjectionZone: String, Sendable, Hashable, Codable {
 }
 ```
 
-A implementação concreta de `InjectionDetecting` ficará fora de `VersaillesCore/Safety`, adaptada ao `DecisionProvider` sem criar dependência circular do núcleo para os provedores. `InjectionUsage` espelha os campos de `DecisionUsage` porque `DecisionUsage` pertence a `VersaillesProviders` e `VersaillesCore` não pode depender desse módulo; o adaptador faz a conversão campo a campo. Pela mesma razão, `providerID` permanece `String` no núcleo, como em `Transcript`.
+A implementação concreta de `InjectionDetecting` ficará fora de `LumiereCore/Safety`, adaptada ao `DecisionProvider` sem criar dependência circular do núcleo para os provedores. `InjectionUsage` espelha os campos de `DecisionUsage` porque `DecisionUsage` pertence a `LumiereProviders` e `LumiereCore` não pode depender desse módulo; o adaptador faz a conversão campo a campo. Pela mesma razão, `providerID` permanece `String` no núcleo, como em `Transcript`.
 
 ### 13.7 Redação de privacidade
 
@@ -876,4 +876,4 @@ Arquivos do desenho original:
 | `SafetyTestVector.swift` | tipo de fixture para os vetores de teste |
 | `SafetyLogFormatter.swift` | resumo redigido para diário/log |
 
-Os testes em `Tests/VersaillesCoreTests/Safety/` devem importar os vetores de `docs/seguranca/vetores-de-teste.md` em formato fixture, no espírito dos testes de paridade do Freefall: mesmo passo, mesmo contexto, mesma origem/taint → mesmo veredito e razão. Nenhum teste chama rede nem provedor real.
+Os testes em `Tests/LumiereCoreTests/Safety/` devem importar os vetores de `docs/seguranca/vetores-de-teste.md` em formato fixture, no espírito dos testes de paridade do Freefall: mesmo passo, mesmo contexto, mesma origem/taint → mesmo veredito e razão. Nenhum teste chama rede nem provedor real.

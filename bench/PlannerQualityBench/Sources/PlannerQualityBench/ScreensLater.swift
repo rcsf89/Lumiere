@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// Invented screens for the rounds after the first (halves `H` and `I`): what a step of the same request left on
 /// screen. Some show it worked, some that it did not, some are still loading, some have a window nobody asked for.

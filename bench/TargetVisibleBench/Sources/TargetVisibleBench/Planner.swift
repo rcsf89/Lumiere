@@ -1,13 +1,13 @@
 import Foundation
-import VersaillesCore
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumiereProviders
+import LumiereRuntime
 
 /// Requests that name an app which is not in front, to the text model, with and without the line that says it exists.
 /// "Lumora" is an invented app, so the model cannot know it. 36 calls, four at a time.
 func comparePlanner() async {
-    guard let key = ProcessInfo.processInfo.environment["VERSAILLES_ANTHROPIC_API_KEY"], !key.isEmpty else {
-        print("VERSAILLES_ANTHROPIC_API_KEY is not set; run through scripts/with-keys.sh")
+    guard let key = ProcessInfo.processInfo.environment["LUMIERE_ANTHROPIC_API_KEY"], !key.isEmpty else {
+        print("LUMIERE_ANTHROPIC_API_KEY is not set; run through scripts/with-keys.sh")
         return
     }
     let generator = AnthropicGenerator(configuration: .init(model: "claude-haiku-5-5", apiKey: Secret(key)))

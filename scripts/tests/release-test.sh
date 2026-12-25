@@ -18,7 +18,7 @@ RELEASE_SCRIPT="$ROOT/scripts/release.sh"
 [ -f "$RELEASE_SCRIPT" ] || { echo "FAIL: release.sh not found at $RELEASE_SCRIPT" >&2; exit 1; }
 [ -x /usr/libexec/PlistBuddy ] || { echo "SKIP: release.sh needs macOS"; exit 0; }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/versailles-release-test.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/lumiere-release-test.XXXXXX")
 cleanup_work() {
     rm -rf "$WORK"
 }
@@ -63,9 +63,9 @@ FINGERPRINT="ABCDEF0123456789ABCDEF0123456789ABCDEF01"
 OTHER_FINGERPRINT="1234567890ABCDEF1234567890ABCDEF12345678"
 export FAKE_FINGERPRINT="$FINGERPRINT" FAKE_OTHER_FINGERPRINT="$OTHER_FINGERPRINT"
 export FAKE_NAME="$NAME" FAKE_TEAM="$TEAM" FAKE_EMAIL="$EMAIL" FAKE_IDENTITY="$IDENTITY"
-unset VERSAILLES_SIGN_IDENTITY VERSAILLES_NOTARY_PROFILE VERSAILLES_PROVISION_PROFILE \
-    VERSAILLES_SIGN_ENTITLEMENTS VERSAILLES_VERSION VERSAILLES_SCRATCH_PATH VERSAILLES_RELEASE_DIR \
-    VERSAILLES_REPORT_URL
+unset LUMIERE_SIGN_IDENTITY LUMIERE_NOTARY_PROFILE LUMIERE_PROVISION_PROFILE \
+    LUMIERE_SIGN_ENTITLEMENTS LUMIERE_VERSION LUMIERE_SCRATCH_PATH LUMIERE_RELEASE_DIR \
+    LUMIERE_REPORT_URL
 
 STUBS="$WORK/bin"
 mkdir -p "$STUBS"
@@ -94,8 +94,8 @@ if [ "$show" -eq 1 ]; then
 else
     echo "swift: $arguments" >> "$STUB_TRACE"
     mkdir -p "$scratch/bin"
-    printf '#!/bin/sh\n%s\n' "${STUB_BINARY_TEXT:-}" > "$scratch/bin/VersaillesApp"
-    chmod +x "$scratch/bin/VersaillesApp"
+    printf '#!/bin/sh\n%s\n' "${STUB_BINARY_TEXT:-}" > "$scratch/bin/LumiereApp"
+    chmod +x "$scratch/bin/LumiereApp"
 fi
 EOF
 
@@ -218,7 +218,7 @@ setup_case() {
     : > "$TRACE"
     export STUB_TRACE="$TRACE"
     unset STUB_REFUSE STUB_PROFILE_STATUS STUB_EXTRA_LIBRARY STUB_MINOS STUB_KEYCHAIN_IDENTITY STUB_XCODEBUILD_STATUS \
-        STUB_BINARY_TEXT STUB_HDIUTIL_FAILS STUB_XATTR_STATUS VERSAILLES_PROVISION_PROFILE
+        STUB_BINARY_TEXT STUB_HDIUTIL_FAILS STUB_XATTR_STATUS LUMIERE_PROVISION_PROFILE
 }
 
 # run_release <script> <args...>; sets RC, output in $LOG.
@@ -226,8 +226,8 @@ run_script() {
     script=$1
     shift
     set +e
-    HOME="$CASE_DIR/home" PATH="$STUBS:$PATH" VERSAILLES_RELEASE_DIR="$OUT" \
-        VERSAILLES_SIGN_IDENTITY="${CASE_IDENTITY-$IDENTITY}" sh "$script" "$@" > "$LOG" 2>&1
+    HOME="$CASE_DIR/home" PATH="$STUBS:$PATH" LUMIERE_RELEASE_DIR="$OUT" \
+        LUMIERE_SIGN_IDENTITY="${CASE_IDENTITY-$IDENTITY}" sh "$script" "$@" > "$LOG" 2>&1
     RC=$?
     set -e
     cat "$LOG" >> "$WORK/all-output.log"
@@ -235,14 +235,14 @@ run_script() {
 run_release() { run_script "$RELEASE_SCRIPT" "$@"; }
 
 submissions() { grep -c '^xcrun: notarytool submit' "$TRACE" || true; }
-no_release_file() { [ ! -e "$OUT/dist/Versailles-0.1.0.dmg" ] && [ ! -e "$OUT/dist/Versailles-0.1.0.dmg.sha256" ]; }
+no_release_file() { [ ! -e "$OUT/dist/Lumiere-0.1.0.dmg" ] && [ ! -e "$OUT/dist/Lumiere-0.1.0.dmg.sha256" ]; }
 
 echo "Test 1: a real run"
 setup_case real
 run_release --version 0.1.0
 assert_eq "exit code" "0" "$RC"
-assert_true "disk image exists" test -f "$OUT/dist/Versailles-0.1.0.dmg"
-assert_true "checksum verifies" sh -c 'cd "$1" && shasum -a 256 -c Versailles-0.1.0.dmg.sha256 >/dev/null' _ "$OUT/dist"
+assert_true "disk image exists" test -f "$OUT/dist/Lumiere-0.1.0.dmg"
+assert_true "checksum verifies" sh -c 'cd "$1" && shasum -a 256 -c Lumiere-0.1.0.dmg.sha256 >/dev/null' _ "$OUT/dist"
 assert_eq "app and disk image submitted" "2" "$(submissions)"
 assert_eq "app and disk image stapled" "2" "$(grep -c '^xcrun: stapler staple' "$TRACE")"
 assert_true "disk image assessed" has "spctl: --assess --verbose=4 --type open" "$TRACE"
@@ -254,8 +254,8 @@ assert_true "disk icon switched on" has "xattr: -wx com.apple.FinderInfo 0000000
 assert_true "mounted without opening a window" has "-nobrowse -noautoopen" "$TRACE"
 assert_true "unmounted at the end" test ! -e "$TRACE.mounted"
 assert_true "still HFS+ and compressed" sh -c 'grep -q "create .*-fs HFS+" "$1" && grep -q "convert .*-format UDZO" "$1"' _ "$TRACE"
-assert_true "LICENSE in the app" cmp -s "$ROOT/LICENSE" "$OUT/build/Versailles.app/Contents/Resources/LICENSE"
-assert_true "NOTICE in the app" cmp -s "$ROOT/NOTICE" "$OUT/build/Versailles.app/Contents/Resources/NOTICE"
+assert_true "LICENSE in the app" cmp -s "$ROOT/LICENSE" "$OUT/build/Lumiere.app/Contents/Resources/LICENSE"
+assert_true "NOTICE in the app" cmp -s "$ROOT/NOTICE" "$OUT/build/Lumiere.app/Contents/Resources/NOTICE"
 assert_true "debug paths stripped" has "xcrun: strip -S" "$TRACE"
 assert_true "build folder rpath removed" has "install_name_tool -delete_rpath /Users/someone/build/Frameworks" "$TRACE"
 assert_true "system rpath kept" lacks "-delete_rpath /usr/lib/swift" "$TRACE"
@@ -267,15 +267,15 @@ setup_case version
 run_release --version 2.3.4
 assert_eq "exit code" "0" "$RC"
 assert_eq "Info.plist version" "2.3.4" \
-    "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OUT/build/Versailles.app/Contents/Info.plist")"
-assert_true "no report address by default" lacks "VersaillesReportURL" "$OUT/build/Versailles.app/Contents/Info.plist"
+    "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OUT/build/Lumiere.app/Contents/Info.plist")"
+assert_true "no report address by default" lacks "LumiereReportURL" "$OUT/build/Lumiere.app/Contents/Info.plist"
 setup_case report_address
-export VERSAILLES_REPORT_URL="https://reports.example.com/a&b"
+export LUMIERE_REPORT_URL="https://reports.example.com/a&b"
 run_release --version 2.3.4
-unset VERSAILLES_REPORT_URL
+unset LUMIERE_REPORT_URL
 assert_eq "exit code with a report address" "0" "$RC"
 assert_eq "Info.plist report address" "https://reports.example.com/a&b" \
-    "$(/usr/libexec/PlistBuddy -c 'Print :VersaillesReportURL' "$OUT/build/Versailles.app/Contents/Info.plist")"
+    "$(/usr/libexec/PlistBuddy -c 'Print :LumiereReportURL' "$OUT/build/Lumiere.app/Contents/Info.plist")"
 
 echo "Test 3: --dry-run sends nothing"
 setup_case dry
@@ -283,7 +283,7 @@ run_release --version 0.1.0 --dry-run
 assert_eq "exit code" "0" "$RC"
 assert_eq "no submission" "0" "$(submissions)"
 assert_true "no stapling" lacks "xcrun: stapler" "$TRACE"
-assert_true "image kept apart" test -f "$OUT/dist/dry-run/Versailles-0.1.0.dmg"
+assert_true "image kept apart" test -f "$OUT/dist/dry-run/Lumiere-0.1.0.dmg"
 assert_true "no file where a real release goes" no_release_file
 assert_true "warns it is not notarized" has "NOT notarized" "$LOG"
 
@@ -299,7 +299,7 @@ run_release --check
 unset CASE_IDENTITY
 assert_eq "exit code when missing" "1" "$RC"
 assert_true "names the identity" has "MISSING: Developer ID Application signing identity" "$LOG"
-assert_true "names the profile" has "MISSING: notarization keychain profile 'versailles-notary'" "$LOG"
+assert_true "names the profile" has "MISSING: notarization keychain profile 'lumiere-notary'" "$LOG"
 assert_true "nothing created" test ! -e "$OUT"
 
 echo "Test 5: missing notary profile stops before building"
@@ -351,7 +351,7 @@ setup_case refuse_app
 export STUB_REFUSE=zip
 run_release --version 0.1.0
 assert_eq "exit code" "1" "$RC"
-assert_true "says it was refused" has "Apple did not accept Versailles-0.1.0.zip" "$LOG"
+assert_true "says it was refused" has "Apple did not accept Lumiere-0.1.0.zip" "$LOG"
 assert_true "prints Apple's log" has '"issue":"not signed"' "$LOG"
 assert_true "nothing stapled" lacks "xcrun: stapler" "$TRACE"
 assert_true "no release file" no_release_file
@@ -359,7 +359,7 @@ assert_true "no release file" no_release_file
 echo "Test 8: Apple refuses the disk image; an older file does not survive"
 setup_case refuse_dmg
 mkdir -p "$OUT/dist"
-echo old > "$OUT/dist/Versailles-0.1.0.dmg"
+echo old > "$OUT/dist/Lumiere-0.1.0.dmg"
 export STUB_REFUSE=dmg
 run_release --version 0.1.0
 assert_eq "exit code" "1" "$RC"
@@ -407,7 +407,7 @@ FAKE_ROOT="$CASE_DIR/repo"
 mkdir -p "$FAKE_ROOT/scripts"
 cp -R "$ROOT/Resources" "$ROOT/LICENSE" "$ROOT/NOTICE" "$FAKE_ROOT/"
 cp -R "$RELEASE_SCRIPT" "$ROOT/scripts/dmg" "$FAKE_ROOT/scripts/"
-sed 's/ShortVersionString ${VERSAILLES_VERSION}/ShortVersionString 9.9.9/' \
+sed 's/ShortVersionString ${LUMIERE_VERSION}/ShortVersionString 9.9.9/' \
     "$ROOT/scripts/package-app.sh" > "$FAKE_ROOT/scripts/package-app.sh"
 run_script "$FAKE_ROOT/scripts/release.sh" --version 0.1.0
 assert_eq "exit code" "1" "$RC"
@@ -441,24 +441,24 @@ profile() {
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s<key>TeamIdentifier</key><array><string>%s</string></array></dict></plist>\n' "$1" "$TEAM"
 }
 setup_case profile_devices
-export VERSAILLES_PROVISION_PROFILE="$CASE_DIR/development.provisionprofile"
-profile "<key>ProvisionedDevices</key><array><string>$DEVICE</string></array>" > "$VERSAILLES_PROVISION_PROFILE"
+export LUMIERE_PROVISION_PROFILE="$CASE_DIR/development.provisionprofile"
+profile "<key>ProvisionedDevices</key><array><string>$DEVICE</string></array>" > "$LUMIERE_PROVISION_PROFILE"
 run_release --version 0.1.0
 assert_eq "exit code" "1" "$RC"
 assert_true "says why" has "MISSING: provisioning profile for distribution" "$LOG"
 assert_true "no build" lacks "swift: build" "$TRACE"
 assert_true "the device is not printed" lacks "$DEVICE" "$LOG"
 setup_case profile_unreadable
-export VERSAILLES_PROVISION_PROFILE="$CASE_DIR/none.provisionprofile"
+export LUMIERE_PROVISION_PROFILE="$CASE_DIR/none.provisionprofile"
 run_release --version 0.1.0
 assert_eq "one that cannot be read: exit code" "1" "$RC"
 assert_true "no build" lacks "swift: build" "$TRACE"
 setup_case profile_distribution
-export VERSAILLES_PROVISION_PROFILE="$CASE_DIR/distribution.provisionprofile"
-profile "<key>ProvisionsAllDevices</key><true/>" > "$VERSAILLES_PROVISION_PROFILE"
+export LUMIERE_PROVISION_PROFILE="$CASE_DIR/distribution.provisionprofile"
+profile "<key>ProvisionsAllDevices</key><true/>" > "$LUMIERE_PROVISION_PROFILE"
 run_release --version 0.1.0
 assert_eq "one for every Mac: exit code" "0" "$RC"
-assert_true "it is in the app" cmp -s "$VERSAILLES_PROVISION_PROFILE" "$OUT/build/Versailles.app/Contents/embedded.provisionprofile"
+assert_true "it is in the app" cmp -s "$LUMIERE_PROVISION_PROFILE" "$OUT/build/Lumiere.app/Contents/embedded.provisionprofile"
 
 echo "Test 11: secrets that try to reach the log"
 setup_case unknown_argument
@@ -466,13 +466,13 @@ run_release --password "$PASSWORD"
 assert_eq "exit code" "2" "$RC"
 # Identity read from signing.env, as on a maintainer's Mac.
 setup_case signing_env
-mkdir -p "$CASE_DIR/home/.config/versailles"
-printf 'VERSAILLES_SIGN_IDENTITY="%s"\n' "$IDENTITY" > "$CASE_DIR/home/.config/versailles/signing.env"
+mkdir -p "$CASE_DIR/home/.config/lumiere"
+printf 'LUMIERE_SIGN_IDENTITY="%s"\n' "$IDENTITY" > "$CASE_DIR/home/.config/lumiere/signing.env"
 CASE_IDENTITY=""
 run_release --version 0.1.0
 assert_eq "signing.env is used" "0" "$RC"
 # A broken line must not be echoed back by the shell.
-printf 'VERSAILLES_SIGN_IDENTITY="x"\n%s)(\n' "$PASSWORD" > "$CASE_DIR/home/.config/versailles/signing.env"
+printf 'LUMIERE_SIGN_IDENTITY="x"\n%s)(\n' "$PASSWORD" > "$CASE_DIR/home/.config/lumiere/signing.env"
 run_release --version 0.1.0
 unset CASE_IDENTITY
 assert_true "broken signing.env fails" test "$RC" -ne 0

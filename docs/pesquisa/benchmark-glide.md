@@ -65,7 +65,7 @@ Preços de 20/12/2026 por milhão de tokens de entrada; saída a US$ 0: GLiDE US
 ## API oficial do GLiDE
 
 - Endpoint: `POST https://api.fastino.ai/v1/systemone`.
-- Autenticação: header `X-API-Key`; a execução leu `VERSAILLES_FASTINO_API_KEY` somente por `scripts/with-keys.sh`.
+- Autenticação: header `X-API-Key`; a execução leu `LUMIERE_FASTINO_API_KEY` somente por `scripts/with-keys.sh`.
 - Modelo pedido: **`fastino/GLiDE`**, sem variantes v1.2/v1.3. O serviço respondeu com o identificador interno `glide_ro27`, preservado nos resultados brutos junto do modelo solicitado.
 - Formato: `model`, `state` e `questions` nomeadas (`noul`, `choice`, `score`); respostas em `answers` e consumo em `usage`. A execução usou `store: false`.
 - Imagens: aceitas em `state` como partes `image_url`, inclusive data URL JPEG. Por isso o `ax-screenshot` foi executado, e não apenas registrado como ausente.
@@ -94,8 +94,8 @@ Fontes:
 Compilação e execução:
 
 ```bash
-swift build --package-path bench/DecisionBench --scratch-path ~/.versailles-build/decision-bench-benserade
-scripts/with-keys.sh ~/.versailles-build/decision-bench-benserade/debug/decision-bench glide-compare
+swift build --package-path bench/DecisionBench --scratch-path ~/.lumiere-build/decision-bench-benserade
+scripts/with-keys.sh ~/.lumiere-build/decision-bench-benserade/debug/decision-bench glide-compare
 ```
 
 ## Limitações

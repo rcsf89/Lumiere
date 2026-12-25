@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// Every screen of the bench, with invented content.
 ///

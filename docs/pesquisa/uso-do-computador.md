@@ -1,4 +1,4 @@
-# Uso do computador: como dois projetos fazem e o que recomendamos para o Versailles
+# Uso do computador: como dois projetos fazem e o que recomendamos para o Lumiere
 
 ## Resumo
 
@@ -7,7 +7,7 @@
 3. Assim, o cursor da pessoa não sai do lugar e o botão certo é apertado mesmo que a janela tenha mudado de posição.
 4. Para escrever, dá para inserir o texto inteiro de uma vez, com acentos, em vez de tecla por tecla.
 5. Arrastar, passar o mouse por cima e clicar em desenhos (Figma, jogos) ainda exigem o mouse de verdade.
-6. Nesses casos, o Versailles deve avisar, agir rápido, devolver o cursor ao lugar e parar se a pessoa mexer no mouse.
+6. Nesses casos, o Lumiere deve avisar, agir rápido, devolver o cursor ao lugar e parar se a pessoa mexer no mouse.
 7. Há truques não oficiais da Apple que fazem mais coisas em segundo plano. Eles quebram quando o macOS muda; a recomendação é não usar.
 
 ## 1. O que cada projeto faz
@@ -88,7 +88,7 @@ O CUA só usa o evento global depois de confirmar o app da frente **e** a janela
 
 - **Acentos.** O Unicode vai dentro do evento, sem depender do layout do teclado. Exceção: o Chrome em segundo plano ignora o Unicode na tecla 0, e o CUA passa a usar códigos reais de tecla, deixando o Unicode só para caracteres sem tecla (`CUA:input/keyboard.rs:262-314`). **Inferência:** acentos são o ponto frágil do Chrome em segundo plano. Testar "ação", "você" e "às".
 - **Colar.** Nenhum dos dois usa a área de transferência para digitar. O CUA só sugere `Cmd+V` quando o app não aceita outra coisa e recusa colar se o foco estiver na barra do navegador (`CUA:tools/hotkey.rs:68-72,353-374`). O benchmark deles conta mudança na área de transferência como incômodo.
-- **Senhas.** Os dois aceitam escrever em campo seguro. O AD não lê o valor (`AD:tree/properties/echo_readback.rs:29-34`). O CUA grava `AXValue` sem mandar teclas e não trata a releitura mascarada como prova de falha (`CUA:tools/set_value.rs:61,1431-1433`). **O Versailles bloqueia campos seguros, e deve continuar assim** (`Sources/VersaillesCore/Safety/AbsoluteBlockDetector.swift:95-117`).
+- **Senhas.** Os dois aceitam escrever em campo seguro. O AD não lê o valor (`AD:tree/properties/echo_readback.rs:29-34`). O CUA grava `AXValue` sem mandar teclas e não trata a releitura mascarada como prova de falha (`CUA:tools/set_value.rs:61,1431-1433`). **O Lumiere bloqueia campos seguros, e deve continuar assim** (`Sources/LumiereCore/Safety/AbsoluteBlockDetector.swift:95-117`).
 
 ### 1.5 Como mostram o que estão fazendo
 
@@ -105,7 +105,7 @@ O README da biblioteca de movimento do CUA ainda diz que o clique acontece na ch
 
 - **AD:** não encontramos detecção de mouse ou teclado da pessoa durante a ação. Há só uma trava entre agentes e a guarda de foco.
 - **CUA:** antes de uma ação que pode piscar uma janela, espera 3 s sem teclas nem botões e 0,5 s sem movimento, por no máximo 8 s. Depois devolve `user_busy` (`CUA-core:user_activity.rs:41-62`). Não vimos interrupção no meio de uma ação de fundo.
-- **Versailles:** já é mais cuidadoso, porque mouse, clique e tecla interrompem a ação em curso.
+- **Lumiere:** já é mais cuidadoso, porque mouse, clique e tecla interrompem a ação em curso.
 
 ### 1.7 Velocidade
 
@@ -135,7 +135,7 @@ A Cua criou as tarefas e concorre no teste, e os intervalos são largos. Ainda a
 
 ### 1.8 Permissões do macOS
 
-| Permissão | AD | CUA | Versailles |
+| Permissão | AD | CUA | Lumiere |
 |---|---|---|---|
 | Acessibilidade | Obrigatória | Obrigatória | Obrigatória (AX e envio de eventos) |
 | Gravação de Tela | Só para captura | Pedida por padrão | Para captura |
@@ -146,7 +146,7 @@ Fontes: `AD-docs:platforms/macos.mdx:9-13,37`, `MACOS.md:120-134,284-316` e `doc
 
 ## 2. Diferença de contexto
 
-**Inferência.** AD e CUA foram feitos para um agente que trabalha *atrás* da janela da pessoa. No Versailles, a pessoa fala sobre o app que está *na frente*, quase sempre. O foco já está certo, e a parte mais difícil e frágil dos dois projetos deixa de ser necessária. Para nós, "segundo plano" significa sobretudo **não mexer no cursor**.
+**Inferência.** AD e CUA foram feitos para um agente que trabalha *atrás* da janela da pessoa. No Lumiere, a pessoa fala sobre o app que está *na frente*, quase sempre. O foco já está certo, e a parte mais difícil e frágil dos dois projetos deixa de ser necessária. Para nós, "segundo plano" significa sobretudo **não mexer no cursor**.
 
 ## 3. Desenho recomendado
 
@@ -172,7 +172,7 @@ Regras:
 1. O app-alvo está na frente? Se não, ativar e confirmar, com prazo.
 2. Conferir que o elemento no ponto ainda é o esperado e que nada o cobre (`element(at:in:)` já existe).
 3. Guardar a posição do cursor e o app da frente.
-4. Mostrar o cursor do Versailles chegando ao ponto.
+4. Mostrar o cursor do Lumiere chegando ao ponto.
 5. Mover, apertar, esperar de 10 a 28 ms e soltar. Garantir que o botão sempre seja solto.
 6. Devolver o cursor e o foco, **a menos que** a pessoa tenha mexido ou que a ação devesse mudar de app.
 
@@ -191,12 +191,12 @@ Ele cabe na janela que já existe, atrás de `Overlay.showPointerIntent(at:)`: t
 | Ponto | Hoje | Proposta |
 |---|---|---|
 | Duração | 1,13 s | 90 a 200 ms, conforme a distância |
-| Origem | Sempre a pílula | Última posição do cursor do Versailles; a pílula só na primeira vez |
+| Origem | Sempre a pílula | Última posição do cursor do Lumiere; a pílula só na primeira vez |
 | Ação por AX | Só contorno | O cursor viaja **junto** com a ação, sem atrasá-la |
 | Ação com mouse real | Não espera | Espera a chegada, com teto de 150 ms |
 | Reduzir Movimento | Aparece direto no ponto | Manter |
 
-**Armadilha encontrada.** A segurança trata qualquer ponto coberto por uma janela nossa como "interface do próprio Versailles", mesmo se ela for transparente a cliques (`OwnProcessAccessibility.swift:28-38`). Consequências:
+**Armadilha encontrada.** A segurança trata qualquer ponto coberto por uma janela nossa como "interface do próprio Lumiere", mesmo se ela for transparente a cliques (`OwnProcessAccessibility.swift:28-38`). Consequências:
 
 - **não** usar uma janela do tamanho da tela para o cursor, como faz o CUA: todo clique por ponto cairia em "interface própria";
 - antes de testar o ponto seguinte, esconder o cursor ou usar `element(at:in:)`, que pergunta só ao app-alvo.

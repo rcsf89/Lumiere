@@ -12,7 +12,7 @@ Duas ou mais modificadoras juntas (Fn + Control, Control + Option etc.) formam u
 | `CGEventTap` só de escuta | vê tudo em ordem, inclusive teclas consumidas por outro app | **escolhido** |
 
 - O tap usa o Monitoramento de Entrada, que o onboarding já pede; nenhuma permissão nova.
-- `ModifierChord` (puro) cancela o acorde se entrar outra modificadora, tecla, clique, rolagem ou tecla de mídia. `ModifierChordMonitor` ignora os eventos gerados pelo próprio Versailles.
+- `ModifierChord` (puro) cancela o acorde se entrar outra modificadora, tecla, clique, rolagem ou tecla de mídia. `ModifierChordMonitor` ignora os eventos gerados pelo próprio Lumiere.
 - De uma tecla comum, o código usa só o fato de ter sido pressionada.
 - O tap só existe com um atalho desse tipo ativo ou durante uma gravação.
 

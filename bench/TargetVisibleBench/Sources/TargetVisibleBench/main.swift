@@ -1,7 +1,7 @@
 import Foundation
-import VersaillesCore
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumiereProviders
+import LumiereRuntime
 
 // target-visible-bench: does the decision model know when what was asked is not on the screen?
 //
@@ -158,8 +158,8 @@ if let folder = value(after: "--pictures") {
     let decoder = JSONDecoder()
     grade(try String(contentsOfFile: file, encoding: .utf8).split(separator: "\n").map { try decoder.decode(Row.self, from: Data($0.utf8)) })
 } else if let file = value(after: "--run") ?? value(after: "--compare") {
-    guard let key = ProcessInfo.processInfo.environment["VERSAILLES_TYPESAFE_API_KEY"], !key.isEmpty else {
-        print("VERSAILLES_TYPESAFE_API_KEY is not set; run through scripts/with-keys.sh")
+    guard let key = ProcessInfo.processInfo.environment["LUMIERE_TYPESAFE_API_KEY"], !key.isEmpty else {
+        print("LUMIERE_TYPESAFE_API_KEY is not set; run through scripts/with-keys.sh")
         exit(64)
     }
     let provider = JevDecisionProvider(configuration: .init(apiKey: Secret(key)))

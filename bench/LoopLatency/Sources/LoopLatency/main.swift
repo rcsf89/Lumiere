@@ -1,8 +1,8 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumierePlatform
+import LumiereProviders
+import LumiereRuntime
 
 // LoopLatency — end-to-end latency bench for the agent cycle (ciclo.md §5).
 //
@@ -16,14 +16,14 @@ import VersaillesRuntime
 //    turn, quantifying RT3 (speculation reuse) and RT4 (`sessionOpen` gap).
 //
 // Usage:
-//   swift run --package-path bench/LoopLatency --scratch-path ~/.versailles-build/loop-latency-bench loop-latency [fake|live] [--spec|--nospec]
+//   swift run --package-path bench/LoopLatency --scratch-path ~/.lumiere-build/loop-latency-bench loop-latency [fake|live] [--spec|--nospec]
 // Env:
-//   VERSAILLES_LIVE=1   enable live arm (reads VERSAILLES_TYPESAFE_API_KEY; never printed)
+//   LUMIERE_LIVE=1   enable live arm (reads LUMIERE_TYPESAFE_API_KEY; never printed)
 //   LAT_REPS            repetitions per case per arm (default 3)
 //   LAT_DECISION_MS     fake decision latency ms (default 120)
 //   LAT_GENERATOR_MS    fake per-line generation latency ms (default 80)
 //   LAT_EXECUTOR_MS     fake per-step execution latency ms (default 5)
-//   BENCH_DATA          output dir (default ~/versailles-data/loop-latency)
+//   BENCH_DATA          output dir (default ~/lumiere-data/loop-latency)
 //   LOOP_LATENCY_ONLY   comma list of arm names
 
 let args = CommandLine.arguments
@@ -33,7 +33,7 @@ if args.count > 1 && args[1] == "live" {
     mode = "live"
 } else if args.count > 1 && args[1] == "fake" {
     mode = "fake"
-} else if env["VERSAILLES_LIVE"] == "1" {
+} else if env["LUMIERE_LIVE"] == "1" {
     mode = "live"
 } else {
     mode = "fake"
@@ -46,7 +46,7 @@ let reps = max(1, envInt("LAT_REPS", 3))
 let decisionMs = envInt("LAT_DECISION_MS", 120)
 let generatorMs = envInt("LAT_GENERATOR_MS", 80)
 let executorMs = envInt("LAT_EXECUTOR_MS", 5)
-let dataRoot = env["BENCH_DATA"] ?? (NSHomeDirectory() + "/versailles-data/loop-latency")
+let dataRoot = env["BENCH_DATA"] ?? (NSHomeDirectory() + "/lumiere-data/loop-latency")
 let onlyList = (env["LOOP_LATENCY_ONLY"] ?? "").split(separator: ",").map(String.init)
 
 struct Arm: Hashable {
@@ -133,9 +133,9 @@ func stageMs(_ events: [LoopTimingEvent], _ stage: LoopTimingStage) -> Double {
 
 func makeDecisionProvider(arm: Arm) -> any DecisionProvider {
     if arm.provider == "live" {
-        let key = env["VERSAILLES_TYPESAFE_API_KEY"] ?? ""
+        let key = env["LUMIERE_TYPESAFE_API_KEY"] ?? ""
         guard !key.isEmpty else {
-            FileHandle.standardError.write("Missing VERSAILLES_TYPESAFE_API_KEY for live arm\n".data(using: .utf8)!)
+            FileHandle.standardError.write("Missing LUMIERE_TYPESAFE_API_KEY for live arm\n".data(using: .utf8)!)
             exit(2)
         }
         return JevDecisionProvider(configuration: .init(

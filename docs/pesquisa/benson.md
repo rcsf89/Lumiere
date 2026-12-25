@@ -121,7 +121,7 @@ opcionais**: sem chave no Keychain, retorno `nil` e o `JarvisOrchestrator` segue
   `recordGeminiDecisionUsage`/`recordJevUsage` (`:7583-7600`) com custo estimado de tokens de entrada.
 - **[FATO]** Prewarm de conexão em provider ativo (`prewarmActiveProvider` `:389-405`).
 - **[INFERÊNCIA]** O desenho "acelerador opcional com fallback silencioso para nil" é a parte mais copiável
-  do Benson para o Versailles: nenhum caminho depende de decisão; ela só acelera/substitui julgamento caro.
+  do Benson para o Lumiere: nenhum caminho depende de decisão; ela só acelera/substitui julgamento caro.
 
 ## 4. Mira na tela — `Hands/ScreenVisionEngine.swift` (3.328 linhas) + `Hands/AccessibilityEngine.swift`
 
@@ -237,10 +237,10 @@ Modo selecionável `STTProviderMode` (`CloudSTTClient.swift:9-16`): `appleLocal`
 3. **[INFERÊNCIA]** Percepção especulativa durante a fala (prewarm + draft-cancel) e steering sem reiniciar.
 4. **[INFERÊNCIA]** Ring buffer SCStream com `.idle` zero-work + boost 12 FPS agindo; settle-wait antes de agir.
 5. **[INFERÊNCIA]** SafetyGate de OS (não de prompt) com hard-blocks, web-taint persistente e confirmação com
-   timeout — ideia central a reimplementar no Versailles.
+   timeout — ideia central a reimplementar no Lumiere.
 6. **[INFERÊNCIA]** Voz toda opt-in, sem downloads silenciosos, falha aberta em camadas (Silero→RMS,
    SmartTurn→silêncio, Parakeet→Earlybird), 0% CPU quando desligado.
-7. **[INFERÊNCIA]** Diário de ações reversíveis (`ActionJournal`) como base do undo no VersaillesCore.
+7. **[INFERÊNCIA]** Diário de ações reversíveis (`ActionJournal`) como base do undo no LumiereCore.
 
 ## 9. O que é código MIT reaproveitável (com atribuição)
 

@@ -1,6 +1,6 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
+import LumiereCore
+import LumierePlatform
 
 /// Invented screens shaped like a real accessibility read: depth first, each row holding its own texts, and the
 /// window's toolbar (or the page's last controls) at the end of the list. On these, the controls asked for are

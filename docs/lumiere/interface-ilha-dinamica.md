@@ -1,6 +1,6 @@
 # Lumière para Windows: cápsula e definições
 
-A decisão do Rui é manter o vidro e os reflexos da interface original do Versailles para Mac. A identidade nova é a **estrela 07**: quatro pontas cruzadas sobre quatro elementos em degraus, em dourado. Não aplicar dourado à moldura, às ondas nem aos controlos. A cor que se vê através do vidro depende do que está atrás da janela, não de uma tonalidade azul imposta.
+A decisão do Rui é manter o vidro e os reflexos da interface do projeto de origem para Mac. A identidade nova é a **estrela 07**: quatro pontas cruzadas sobre quatro elementos em degraus, em dourado. Não aplicar dourado à moldura, às ondas nem aos controlos. A cor que se vê através do vidro depende do que está atrás da janela, não de uma tonalidade azul imposta.
 
 ## Estados e movimento
 

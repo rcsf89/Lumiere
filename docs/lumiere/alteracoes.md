@@ -1,5 +1,10 @@
 # Alterações — Lumière
 
+## 25/12/2026 — Renomeacao integral Lumiere
+
+- Todos os targets, importacoes, nomes de ficheiros, executaveis de desenvolvimento, simbolos nativos, inicios de sessao/identificadores tecnicos, instalador e testes foram alinhados com a identidade Lumiere. Mantidos a licenca, NOTICE, creditos e historico.
+- Manifesto SwiftPM validado com o wrapper Windows; faltam compilar e executar as suites na nova revisao. A compilacao anterior e os 4 081 testes nao validam esta mudanca. Ver [renomeacao e guia de compilacao](renomeacao-2026-12-25.md).
+
 ## 25/12/2026 — Compilação Windows, correção de bugs e regressão completa (4.081 testes)
 
 - **Contexto:** primeira compilação e execução integral das suítes de testes sobre a base `6b3908a` (Swift 6.4.4 `x86_64-unknown-windows-msvc` com `scripts\build-windows.cmd --build-system native`). O motor por omissão `swiftbuild` falha em `CWinNative` (`winsqlite/winsqlite3.h`); o perfil `--build-system native` continua obrigatório nesta toolchain.

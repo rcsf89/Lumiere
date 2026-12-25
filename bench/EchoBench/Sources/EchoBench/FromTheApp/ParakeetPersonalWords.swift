@@ -1,1 +1,1 @@
-../../../../../Sources/VersaillesMac/Speech/Parakeet/ParakeetPersonalWords.swift
+../../../../../Sources/LumiereMac/Speech/Parakeet/ParakeetPersonalWords.swift

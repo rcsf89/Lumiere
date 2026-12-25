@@ -221,10 +221,10 @@ Require-PlainFile $scriptPath
 Require-PlainFile $iss
 Assert-ApprovedSource
 $commit = $ExpectedCommit.ToLowerInvariant()
-& $scriptPath build --scratch-path $scratch --build-system native -c release --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
+& $scriptPath build --scratch-path $scratch --build-system native -c release --product LumiereWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
 if ($LASTEXITCODE -ne 0) { throw 'Build failed; no installer was prepared.' }
 Assert-ApprovedSource
-$exe = Join-Path $scratch 'x86_64-unknown-windows-msvc\release\VersaillesWinApp.exe'
+$exe = Join-Path $scratch 'x86_64-unknown-windows-msvc\release\LumiereWinApp.exe'
 Require-PlainFile $exe
 # Check the main executable also uses the Windows GUI subsystem.
 $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))

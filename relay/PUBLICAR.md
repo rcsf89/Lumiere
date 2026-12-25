@@ -5,7 +5,7 @@ Uma vez só, com a pasta `relay` já na `main`.
 ## 1. Chave do GitHub
 
 No GitHub: **Settings** › **Developer settings** › **Fine-grained tokens** › **Generate new token**.
-Nome `versailles-relatos`, **Only select repositories** › `Versailles`, só **Issues** em
+Nome `lumiere-relatos`, **Only select repositories** › `Lumiere`, só **Issues** em
 **Read and write**, até 366 dias (anote: vencida, os relatos param). Ela só aparece uma vez.
 
 ## 2. Criar o serviço
@@ -25,7 +25,7 @@ read -rs GH
 ```sh
 guara() { printf 'X-API-Key: %s\n' "$GUARA" | curl -sS -H @- -H 'Content-Type: application/json' "https://api.guaracloud.com/api/v1/$1" "${@:2}"; }
 campo() { printf '%s' "$R" | plutil -extract "data.$1" raw -o - -; }
-R=$(guara projects -d '{"name":"versailles-relatos","deploy_region":"br-gru"}'); P=$(campo id)
+R=$(guara projects -d '{"name":"lumiere-relatos","deploy_region":"br-gru"}'); P=$(campo id)
 guara projects/$P
 ```
 
@@ -33,7 +33,7 @@ Repita a última linha até ver `"status":"active"`. Então:
 
 ```sh
 R=$(guara projects/$P/services -d @<(printf '{"name":"relatos","build_method":"dockerfile",
-  "github_repo_url":"https://github.com/graseeel/Versailles","github_branch":"main",
+  "github_repo_url":"https://github.com/rcsf89/Lumiere","github_branch":"main",
   "github_root_directory":"/relay","dockerfile_path":"Dockerfile","port":3000,
   "service_type":"web","is_public":true,"auto_deploy":false,
   "env_vars":{"ADDRESS_HEADER":"cf-connecting-ip","CHECK_ADDRESS":"1","GITHUB_TOKEN":"%s"}}' "$GH"))
@@ -76,7 +76,7 @@ De novo **Saudável**, o navegador mostra `Use POST.` no endereço. Empacote o a
 **Relatar falha…** e feche a issue criada:
 
 ```sh
-VERSAILLES_REPORT_URL="https://SEU-ENDERECO.guaracloud.com/" scripts/package-app.sh
+LUMIERE_REPORT_URL="https://SEU-ENDERECO.guaracloud.com/" scripts/package-app.sh
 ```
 
 ## Depois

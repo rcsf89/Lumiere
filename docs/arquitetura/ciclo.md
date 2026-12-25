@@ -17,7 +17,7 @@ Os números vêm de `docs/pesquisa/latencia-jev.md` e `docs/arquitetura/fastpath
 
 ## 1. Peças e onde moram
 
-Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRuntime` (`contratos.md` §2).
+Tudo o que compõe protocolos de plataforma fica no alvo portátil `LumiereRuntime` (`contratos.md` §2).
 
 | Peça | Caminho | Função |
 |---|---|---|
@@ -27,12 +27,12 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
 | Pipeline de voz | `Runtime/Voice/` | sessão de STT, fim de fala (endpointing), interrupção pela fala (barge-in), respostas faladas (TTS) |
 | Observador | `Runtime/Observation/` | snapshot de AX e quadro, pré-busca, diff depois de cada ação, invalidação de `@eN` |
 | Portão de segurança no ciclo | `Runtime/Loop/` (chamada) + `Core/Safety/` (regra) | toda ação passa pelo gate; a confirmação vai ao overlay e à voz |
-| Composição do app | `VersaillesApp/` | liga as peças concretas do Mac, atalho global, ajustes e onboarding |
+| Composição do app | `LumiereApp/` | liga as peças concretas do Mac, atalho global, ajustes e onboarding |
 | Latência ponta a ponta | `bench/LoopLatency/` | mede cada etapa com eventos de tempo no `EventBus` |
 
 ## 2. Fluxo de um turno
 
-1. **Acionamento.** Pelo atalho global, pela palavra "Versailles" com o microfone aberto (sessão aberta, `fastpath.md` §1.2) ou por texto.
+1. **Acionamento.** Pelo atalho global, pela palavra "Lumiere" com o microfone aberto (sessão aberta, `fastpath.md` §1.2) ou por texto.
    - O coordenador passa a `listening`. O overlay faz a gota sair do notch.
    - **Pré-aquecimento em paralelo:**
      - o observador tira um snapshot de AX e liga a captura em fps ativo;

@@ -1,6 +1,6 @@
 # Temas da pílula
 
-A pílula e o painel do atalho têm três temas: Liquid Glass (padrão), Escuro e Claro. A escolha fica em `UserDefaults` (`Versailles.pillTheme`, ver `PillThemeSettings`); as vistas observam a chave, então a troca é imediata.
+A pílula e o painel do atalho têm três temas: Liquid Glass (padrão), Escuro e Claro. A escolha fica em `UserDefaults` (`Lumiere.pillTheme`, ver `PillThemeSettings`); as vistas observam a chave, então a troca é imediata.
 
 - No macOS 26+ o Liquid Glass usa `glassEffect`; antes disso, material regular.
 - Evitamos `.glassEffectID` na animação de largura: no macOS 27.3, o cache de forma do contêiner deixava um rastro retangular no recolhimento.

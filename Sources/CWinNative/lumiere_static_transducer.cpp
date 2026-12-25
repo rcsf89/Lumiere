@@ -1,6 +1,6 @@
 // Optional, statically linked Windows speech backend. Default builds contain refusal stubs.
-// Catalogue adapted from Versailles Windows (Apache-2.0); see NOTICE. Nothing is downloaded.
-#include "versailles_win_native.h"
+// Catalogue adapted from the upstream Windows implementation (Apache-2.0); see NOTICE. Nothing is downloaded.
+#include "lumiere_win_native.h"
 #if defined(LUMIERE_WITH_REVIEWED_TRANSDUCER)
 #if !defined(_WIN64) || (!defined(_M_X64) && !defined(__x86_64__)) || defined(SHERPA_ONNX_BUILD_SHARED_LIBS)
 #error "This adapter is for an approved Windows x64, CPU-only, all-static engine."

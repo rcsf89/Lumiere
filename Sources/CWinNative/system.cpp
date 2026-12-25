@@ -5,7 +5,7 @@
 #define NOMINMAX
 #endif
 
-#include "versailles_win_native.h"
+#include "lumiere_win_native.h"
 #include "com_ptr.h"
 
 #include <windows.h>
@@ -73,7 +73,7 @@ bool endpointVolume(const char* deviceId, ComPtr<IAudioEndpointVolume>& volume) 
 
 extern "C" {
 
-char* versailles_win_shortcut_target(const char* path_utf8) {
+char* lumiere_win_shortcut_target(const char* path_utf8) {
     ThreadCOM com;
     ComPtr<IShellLinkW> link;
     ComPtr<IPersistFile> file;
@@ -88,14 +88,14 @@ char* versailles_win_shortcut_target(const char* path_utf8) {
     return utf8Copy(target);
 }
 
-char* versailles_win_default_browser(void) {
+char* lumiere_win_default_browser(void) {
     wchar_t path[MAX_PATH * 4] = {};
     DWORD size = ARRAYSIZE(path);
     if (FAILED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, L"https", L"open", path, &size))) return nullptr;
     return utf8Copy(path);
 }
 
-int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity) {
+int lumiere_win_audio_processes(int capturing, uint32_t* pids, int capacity) {
     ThreadCOM com;
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDeviceCollection> endpoints;
@@ -129,7 +129,7 @@ int versailles_win_audio_processes(int capturing, uint32_t* pids, int capacity) 
     return found;
 }
 
-char* versailles_win_output_to_lower(void) {
+char* lumiere_win_output_to_lower(void) {
     ThreadCOM com;
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDevice> device;
@@ -154,7 +154,7 @@ char* versailles_win_output_to_lower(void) {
     return copy;
 }
 
-float versailles_win_output_volume(const char* device_id_utf8) {
+float lumiere_win_output_volume(const char* device_id_utf8) {
     ThreadCOM com;
     ComPtr<IAudioEndpointVolume> volume;
     float level = -1;
@@ -162,7 +162,7 @@ float versailles_win_output_volume(const char* device_id_utf8) {
     return level;
 }
 
-int versailles_win_set_output_volume(const char* device_id_utf8, float level) {
+int lumiere_win_set_output_volume(const char* device_id_utf8, float level) {
     ThreadCOM com;
     ComPtr<IAudioEndpointVolume> volume;
     return level >= 0 && level <= 1 && endpointVolume(device_id_utf8, volume)

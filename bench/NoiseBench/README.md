@@ -1,6 +1,6 @@
 # NoiseBench
 
-Bancada portátil para medir o `VoiceEndpointingDetector` real com fala e ruído gerados pelo próprio programa. Não usa microfone, arquivos de áudio, SwiftUI ou dependências externas; importa somente Foundation e os alvos portáteis do Versailles.
+Bancada portátil para medir o `VoiceEndpointingDetector` real com fala e ruído gerados pelo próprio programa. Não usa microfone, arquivos de áudio, SwiftUI ou dependências externas; importa somente Foundation e os alvos portáteis do Lumiere.
 
 ## Como rodar
 
@@ -8,18 +8,18 @@ A partir da raiz do repositório:
 
 ```sh
 swift run --package-path bench/NoiseBench \
-  --scratch-path ~/.versailles-build/noise-bench noise-bench
+  --scratch-path ~/.lumiere-build/noise-bench noise-bench
 ```
 
 Para gravar também o resumo em CSV, fora do repositório:
 
 ```sh
 swift run --package-path bench/NoiseBench \
-  --scratch-path ~/.versailles-build/noise-bench \
+  --scratch-path ~/.lumiere-build/noise-bench \
   noise-bench --csv /tmp/noise.csv
 ```
 
-`--help` mostra o uso resumido. O pacote aponta para `../..` em `Package.swift`, como `bench/LoopLatency`; ao copiar só `NoiseBench` para outro lugar, é preciso manter essa relação com a raiz do Versailles.
+`--help` mostra o uso resumido. O pacote aponta para `../..` em `Package.swift`, como `bench/LoopLatency`; ao copiar só `NoiseBench` para outro lugar, é preciso manter essa relação com a raiz do Lumiere.
 
 Para medir as issues #28 e #30 com palavra curta/baixa, ruídos curtos e latência por tamanho de bloco:
 

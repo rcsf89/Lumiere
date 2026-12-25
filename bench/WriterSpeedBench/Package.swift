@@ -4,7 +4,7 @@ import PackageDescription
 // WriterSpeedBench — a fair speed comparison of the planner's text model.
 // Ten fixed requests, each with a fixed synthetic screen, sent with the real PlannerPromptBuilder (default
 // configuration) through the app's own provider code (ProviderFactory, URLSessionTransport, StreamingPlanParser).
-// Depends on the Versailles package by relative path; the main package tree is not touched.
+// Depends on the Lumiere package by relative path; the main package tree is not touched.
 let package = Package(
     name: "WriterSpeedBench",
     platforms: [.macOS(.v14)],
@@ -12,16 +12,16 @@ let package = Package(
         .executable(name: "writer-speed-bench", targets: ["WriterSpeedBench"]),
     ],
     dependencies: [
-        .package(name: "Versailles", path: "../.."),
+        .package(name: "Lumiere", path: "../.."),
     ],
     targets: [
         .executableTarget(
             name: "WriterSpeedBench",
             dependencies: [
-                .product(name: "VersaillesCore", package: "Versailles"),
-                .product(name: "VersaillesPlatform", package: "Versailles"),
-                .product(name: "VersaillesProviders", package: "Versailles"),
-                .product(name: "VersaillesRuntime", package: "Versailles"),
+                .product(name: "LumiereCore", package: "Lumiere"),
+                .product(name: "LumierePlatform", package: "Lumiere"),
+                .product(name: "LumiereProviders", package: "Lumiere"),
+                .product(name: "LumiereRuntime", package: "Lumiere"),
             ],
             path: "Sources/WriterSpeedBench"
         ),

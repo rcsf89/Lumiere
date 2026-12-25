@@ -10,7 +10,7 @@ bench/TapBench/run.sh 20
 
 **Na primeira vez o macOS pergunta se pode**: esteja na frente do Mac e clique em "Permitir". Compilar de novo com mudanças troca a assinatura, e o macOS pode perguntar outra vez. O `run.sh` monta um app pequeno porque, aberta direto no terminal, a permissão seria do terminal.
 
-Deixe uma música tocando em outro app. No meio, mude o volume e a saída de som (caixa, fone) para ver o que acontece. Nada é gravado: só números, na tela e em `~/.versailles-build/tap-bench/last-run.txt`.
+Deixe uma música tocando em outro app. No meio, mude o volume e a saída de som (caixa, fone) para ver o que acontece. Nada é gravado: só números, na tela e em `~/.lumiere-build/tap-bench/last-run.txt`.
 
 | Linha | Significado |
 |---|---|

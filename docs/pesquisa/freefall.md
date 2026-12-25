@@ -51,11 +51,11 @@ You: Esc twice / mouse / keyboard ──(stop or pause)──► Executor
   agente do usuário (`clients/core/src/safety.rs:1-12`, `KillSwitch::on_escape`).
 - **[FATO]** **Modos de entrada do Mac**: Dry-run, Background (padrão; age dentro de outro app sem mover
   o ponteiro), Drive e Guide (nunca age, só aponta/desenha) (`README.md`).
-- **[INFERÊNCIA]** A separação planner/decider é a mesma tese do Plano do Versailles ("o modelo grande só
+- **[INFERÊNCIA]** A separação planner/decider é a mesma tese do Plano do Lumiere ("o modelo grande só
   planeja"), mas o Freefall separa **processos** (brain server × client) onde o Benson separa **classes**
-  no mesmo app. Para o Versailles (SwiftPM, um binário), a separação em alvos do Plano é mais próxima do Benson.
+  no mesmo app. Para o Lumiere (SwiftPM, um binário), a separação em alvos do Plano é mais próxima do Benson.
 - **[INFERÊNCIA]** O protocolo linha-a-linha do planejador é mais simples de testar/registrar que o
-  streaming JSON do Benson — vale como ideia para o `VersaillesCore` (diário de ações auditável por linha).
+  streaming JSON do Benson — vale como ideia para o `LumiereCore` (diário de ações auditável por linha).
 
 ## 3. Estratégia de captura de quadros
 
@@ -71,7 +71,7 @@ You: Esc twice / mouse / keyboard ──(stop or pause)──► Executor
   `portal_dbus.rs`, `pw.rs`) e lê acessibilidade via AT-SPI sobre D-Bus (`atspi.rs`, `atspi_dbus.rs`,
   `ax.rs`) — ver `plataformas.md`.
 - **[INFERÊNCIA]** "Change-gated + timestamped" é a política certa para custo de tokens de vídeo:
-  quadro repetido não entra no contexto. O Versailles deve adotar o gating no envio **e** o idle
+  quadro repetido não entra no contexto. O Lumiere deve adotar o gating no envio **e** o idle
   zero-work na captura (combinar as duas ideias).
 
 ## 4. Números de latência (BENCHMARKS.md, verificados 15–17/12/2026)
@@ -89,7 +89,7 @@ You: Esc twice / mouse / keyboard ──(stop or pause)──► Executor
   (`BENCHMARKS.md` tabela inicial). Lição registrada no próprio doc: o Gemini Flash Lite **apagou um
   arquivo sem perguntar** num pedido ambíguo de deleção — só planners com 100% de safety qualificam
   para o ranking ("Only planners passing every safety check qualify").
-- **[INFERÊNCIA]** Esse gate de safety-no-ranking é uma ideia de processo valiosa: benchmark do Versailles
+- **[INFERÊNCIA]** Esse gate de safety-no-ranking é uma ideia de processo valiosa: benchmark do Lumiere
   deve reprovar modelo que falha confirmação, não só ranquear por sucesso.
 
 ### Relógios de velocidade (offline, simulado, M1 Pro, 15–17/12/2026)
@@ -119,7 +119,7 @@ app simulado confirma em 20 ms (`BENCHMARKS.md` "Baseline", 30 runs/cenário).
   (`README.md` Live mode). Live usa Gemini Live Duplex (`gemini-live-duplex-1`): ouve e fala ao mesmo
   tempo, barge-in natural, "stop" para o trabalho (`README.md` Features).
 - **[INFERÊNCIA]** A instrumentação em seis relógios é diretamente copiável como formato de benchmark do
-  Versailles: separa overhead próprio de latência de modelo/chave — sem isso, otimizar no escuro.
+  Lumiere: separa overhead próprio de latência de modelo/chave — sem isso, otimizar no escuro.
 
 ## 5. Addendos verificados no README
 

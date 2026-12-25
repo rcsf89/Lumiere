@@ -197,13 +197,13 @@ function reset(){
  provider=new Set(['Apple Speech']);shortcut='Option+Space'
 }
 const copy=[
- ['welcome','Bem-vindo ao<br>Versailles.','Fale ou digite um pedido. O Versailles vê sua tela e age por você.','Começar'],
+ ['welcome','Bem-vindo ao<br>Lumiere.','Fale ou digite um pedido. O Lumiere vê sua tela e age por você.','Começar'],
  ['permissions','Permissões','Você escolhe os acessos. Os três primeiros permitem ver a tela, agir e parar na hora.','Continuar'],
  ['voice','Sua voz.','Escolha como transformar fala em texto. Você também pode digitar.','Salvar voz','Pular por enquanto'],
  ['providers','Provedores<br>e chaves','Escolha quem decide, escreve e fala. Para decidir, use uma chave ou siga no modo local.','Continuar','Usar só modo local'],
- ['shortcut','Atalho','Pressione as teclas para experimentar como chamar e parar o Versailles.','Ir ao teste'],
+ ['shortcut','Atalho','Pressione as teclas para experimentar como chamar e parar o Lumiere.','Ir ao teste'],
  ['demo','Teste final','Veja a Dobra abrir a Calculadora e fazer uma conta. Tudo aqui é uma simulação local.','Concluir'],
- ['finish','Tudo pronto.','Chame o Versailles pelo atalho ou pela barra de menus.','Fechar']
+ ['finish','Tudo pronto.','Chame o Lumiere pelo atalho ou pela barra de menus.','Fechar']
 ]
 function valid(){go.disabled=[false,![0,1,2].every(i=>grants.has(i)),voice<0,!groups[0].some(s=>provider.has(s)),!shortcut,tested!==true,false][step]}
 function show(i,initial=false){

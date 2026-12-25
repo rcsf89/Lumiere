@@ -1,26 +1,26 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
-import VersaillesProviders
+import LumiereCore
+import LumierePlatform
+import LumiereProviders
 
 // decision-router-bench: the OpenRouter decision models against Jev, on the app's element-choice call.
 //
 //   decision-router-bench --list
 //   decision-router-bench --dry-run --run raven,nemotron-decision,pplx,jev [--cases ax01,ax21]   the plan; no key read, no call
 //   decision-router-bench --self-test                                                           the whole run over a fake transport
-//   VERSAILLES_OPENROUTER_DECISIONS=1 scripts/with-keys.sh decision-router-bench --run raven,nemotron-decision,pplx,jev [--cases …]
+//   LUMIERE_OPENROUTER_DECISIONS=1 scripts/with-keys.sh decision-router-bench --run raven,nemotron-decision,pplx,jev [--cases …]
 //   decision-router-bench --summary
 //
 // Models (OpenRouter slugs; `or:<slug>` for any other):
 //   raven               langchain/raven-1:free
 //   nemotron-decision   nvidia/nemotron-3.5-decision-8b:free
 //   pplx                perplexity/pplx-decider-flash-v1.3:free
-//   jev                 jev-1.16.0 on the TypeSafe API with its own key (VERSAILLES_TYPESAFE_API_KEY): the reference, not through
+//   jev                 jev-1.16.0 on the TypeSafe API with its own key (LUMIERE_TYPESAFE_API_KEY): the reference, not through
 //                       OpenRouter, so it does not use the OpenRouter ledger. `or:typesafe/jev-1.16` runs it through OpenRouter instead.
 //
 // One request per case per model, the same two grouped questions `JevOnlyPlanner` sends: `element` (choice over the listed
-// options plus `none`) and `exists` (noul). Real: `OpenRouterDecisionProvider` (off unless VERSAILLES_OPENROUTER_DECISIONS=1),
-// `URLSessionTransport`. Keys come from the environment by variable NAME (VERSAILLES_OPENROUTER_API_KEY) through
+// options plus `none`) and `exists` (noul). Real: `OpenRouterDecisionProvider` (off unless LUMIERE_OPENROUTER_DECISIONS=1),
+// `URLSessionTransport`. Keys come from the environment by variable NAME (LUMIERE_OPENROUTER_API_KEY) through
 // `EnvironmentSecretStore`; they are never printed, logged or written.
 //
 // Budget: every request that leaves is written to the shared daily ledger `ledger.jsonl` first (also used by
@@ -166,13 +166,13 @@ final class CountingTransport: HTTPTransport, @unchecked Sendable {
     }
 
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        guard admit() else { throw VersaillesError.providerUnavailable("bench call cap reached") }
+        guard admit() else { throw LumiereError.providerUnavailable("bench call cap reached") }
         return try await base.send(request)
     }
 
     func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
         guard admit() else {
-            return AsyncThrowingStream { $0.finish(throwing: VersaillesError.providerUnavailable("bench call cap reached")) }
+            return AsyncThrowingStream { $0.finish(throwing: LumiereError.providerUnavailable("bench call cap reached")) }
         }
         return base.stream(request)
     }
@@ -233,7 +233,7 @@ func score(_ response: DecisionResponse, for benchCase: AXCase) -> (outcome: Out
 }
 
 func failureKind(_ error: Error) -> String {
-    guard let error = error as? VersaillesError else { return "other: \(scrubbed(String(describing: error)))" }
+    guard let error = error as? LumiereError else { return "other: \(scrubbed(String(describing: error)))" }
     switch error {
     case let .http(status, preview): return "http \(status)" + (status == 429 ? "" : " " + scrubbed(preview))
     case .timeout: return "timeout"
@@ -276,7 +276,7 @@ func run(specs: [ModelSpec], cases: [AXCase], store: Store, transport: CountingT
         }
         var configuration = OpenRouterDecisionProvider.Configuration(
             id: ProviderID(rawValue: spec.label), displayName: "OpenRouter \(spec.slug)", model: spec.slug, apiKey: secret,
-            extraHeaders: ["X-Title": "Versailles"]
+            extraHeaders: ["X-Title": "Lumiere"]
         )
         configuration.timeout = .seconds(30)
         configuration.stateAsMessages = spec.label == "raven" // raven-1 answers 422 to a plain state: it wants a conversation
@@ -355,7 +355,7 @@ final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     }
 
     func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { $0.finish(throwing: VersaillesError.unsupported("no streaming")) }
+        AsyncThrowingStream { $0.finish(throwing: LumiereError.unsupported("no streaming")) }
     }
 }
 
@@ -503,7 +503,7 @@ func value(after flag: String) -> String? {
     return arguments[index + 1]
 }
 
-let realStore = Store(dir: NSString(string: "~/versailles-data/openrouter-bench").expandingTildeInPath)
+let realStore = Store(dir: NSString(string: "~/lumiere-data/openrouter-bench").expandingTildeInPath)
 
 if arguments.contains("--list") {
     for c in axCases { print("\(c.id)\t\(c.elements.count) elements\t\(c.goldIndex >= 0 ? "gold e\(c.goldIndex)" : "no target")\t\(c.goal)") }
@@ -538,11 +538,11 @@ let environment = ProcessInfo.processInfo.environment
 let secret = try? await EnvironmentSecretStore().secret(for: SecretRef(name: "provider.openrouter.apiKey"))
 let jevSecret = try? await EnvironmentSecretStore().secret(for: SecretRef(name: "provider.jev.apiKey"))
 if specs.contains(where: { $0.label != "jev" }), secret == nil {
-    print("VERSAILLES_OPENROUTER_API_KEY is empty or missing; nothing was sent")
+    print("LUMIERE_OPENROUTER_API_KEY is empty or missing; nothing was sent")
     exit(66)
 }
 if specs.contains(where: { $0.label == "jev" }), jevSecret == nil {
-    print("VERSAILLES_TYPESAFE_API_KEY is empty or missing; nothing was sent")
+    print("LUMIERE_TYPESAFE_API_KEY is empty or missing; nothing was sent")
     exit(66)
 }
 realStore.ensure()

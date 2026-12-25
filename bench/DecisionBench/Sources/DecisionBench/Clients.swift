@@ -42,9 +42,9 @@ public struct BenchResult: Sendable {
 
 public enum Keys {
     public static func load() -> (gemini: String, typesafe: String, fastino: String) {
-        let g = ProcessInfo.processInfo.environment["VERSAILLES_GEMINI_API_KEY"] ?? ""
-        let t = ProcessInfo.processInfo.environment["VERSAILLES_TYPESAFE_API_KEY"] ?? ""
-        let f = ProcessInfo.processInfo.environment["VERSAILLES_FASTINO_API_KEY"] ?? ""
+        let g = ProcessInfo.processInfo.environment["LUMIERE_GEMINI_API_KEY"] ?? ""
+        let t = ProcessInfo.processInfo.environment["LUMIERE_TYPESAFE_API_KEY"] ?? ""
+        let f = ProcessInfo.processInfo.environment["LUMIERE_FASTINO_API_KEY"] ?? ""
         return (g, t, f)
     }
 }

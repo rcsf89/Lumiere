@@ -6,7 +6,7 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-SCRATCH="${VERSAILLES_SCRATCH:-$HOME/.versailles-build/tap-bench}"
+SCRATCH="${LUMIERE_SCRATCH:-$HOME/.lumiere-build/tap-bench}"
 SECONDS_TO_RUN="${1:-15}"
 case "$SECONDS_TO_RUN" in ''|*[!0-9]*) echo "usage: $0 [seconds]" >&2; exit 2 ;; esac
 

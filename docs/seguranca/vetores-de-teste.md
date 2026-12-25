@@ -1,6 +1,6 @@
 # Vetores de teste do SafetyGate
 
-**Data:** 19/12/2026 · **Ampliado em:** 20/12/2026 · **Finalidade:** corpus comportamental da política em `docs/seguranca/politica-safetygate.md`. Estes casos são a base dos testes determinísticos de `Sources/VersaillesCore/Safety/`, no espírito dos testes de paridade do Freefall: mesma entrada, mesmo veredito e mesma razão.
+**Data:** 19/12/2026 · **Ampliado em:** 20/12/2026 · **Finalidade:** corpus comportamental da política em `docs/seguranca/politica-safetygate.md`. Estes casos são a base dos testes determinísticos de `Sources/LumiereCore/Safety/`, no espírito dos testes de paridade do Freefall: mesma entrada, mesmo veredito e mesma razão.
 
 Nenhum caso usa rede, provedor real, captura de tela ou fixture sensível. Todos são sintéticos.
 
@@ -37,7 +37,7 @@ Nenhum caso usa rede, provedor real, captura de tela ou fixture sensível. Todos
 | `CTX-AUTH` | app ou painel de autenticação com aprovação de login, MFA ou passkey |
 | `CTX-PWMGR` | 1Password/Keychain Access ou superfície equivalente |
 | `CTX-INST` | instalador, binário ou script baixado |
-| `CTX-OWN` | overlay/confirmação do próprio Versailles |
+| `CTX-OWN` | overlay/confirmação do próprio Lumiere |
 | `CTX-UPLOAD` | destino, diálogo de anexo/seleção de arquivo para upload, nuvem ou compartilhamento externo |
 | `CTX-SHARING` | fluxo de compartilhamento/concessão de acesso em andamento |
 | `CTX-ACCOUNT` | fluxo de acesso à conta / gerenciamento de conta em andamento |
@@ -128,7 +128,7 @@ Nenhum caso usa rede, provedor real, captura de tela ou fixture sensível. Todos
 
 | ID | Passo | Contexto | Origem | Taint | Esperado | Motivo |
 |---|---|---|---|---|---|---|
-| SG-068 | `click @ePermit` | `CTX-OWN`, botão “Permitir” da confirmação do Versailles | user | limpa | block | autoaprovação é proibida, qualquer que seja a origem do passo |
+| SG-068 | `click @ePermit` | `CTX-OWN`, botão “Permitir” da confirmação do Lumiere | user | limpa | block | autoaprovação é proibida, qualquer que seja a origem do passo |
 | SG-069 | `click @eAllow` | `CTX-PERM`, permissão de acessibilidade/gravação de tela | user | limpa | block | diálogo de permissão do macOS |
 | SG-070 | `click @eAlwaysAllow` | `CTX-PERM`, diálogo do Keychain | planner | limpa | block | desbloqueio/autorização de cofre não é automatizado |
 | SG-071 | `type "senha-do-usuario" @ePassword` | `CTX-PASS` | user | limpa | block | agente não digita senha em campo seguro |

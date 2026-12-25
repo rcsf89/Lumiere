@@ -1,7 +1,7 @@
 import Foundation
-import VersaillesCore
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumiereProviders
+import LumiereRuntime
 
 /// The whole way of a typed request (`TurnRouterEngine`), with the real models: who acts, where the click lands, and the
 /// time until the first step is known. One request at a time, so that the times are the ones a person would wait.
@@ -31,8 +31,8 @@ private func milliseconds(_ duration: Duration) -> Double {
 
 func runWhole(_ file: String, ids: [String]) async throws {
     let environment = ProcessInfo.processInfo.environment
-    guard let jevKey = environment["VERSAILLES_TYPESAFE_API_KEY"], !jevKey.isEmpty,
-          let textKey = environment["VERSAILLES_ANTHROPIC_API_KEY"], !textKey.isEmpty else {
+    guard let jevKey = environment["LUMIERE_TYPESAFE_API_KEY"], !jevKey.isEmpty,
+          let textKey = environment["LUMIERE_ANTHROPIC_API_KEY"], !textKey.isEmpty else {
         print("a key is not set; run through scripts/with-keys.sh")
         return
     }

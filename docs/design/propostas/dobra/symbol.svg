@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"  role="img" aria-label="Versailles · Dobra">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"  role="img" aria-label="Lumiere · Dobra">
 <defs><filter id="fog2" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2"/></filter>
 <filter id="fog5" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="5"/></filter>
 <filter id="fog11" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="11"/></filter>

@@ -7,8 +7,8 @@ Mede o `EchoCanceller` (tira do microfone a música que o próprio Mac toca) pel
 ## Simulação
 
 ```sh
-swift build -c release --package-path bench/EchoBench --scratch-path ~/.versailles-build/echo-bench
-~/.versailles-build/echo-bench/release/echo-bench --text --detail --model <pasta parakeet-ultra-coreml>
+swift build -c release --package-path bench/EchoBench --scratch-path ~/.lumiere-build/echo-bench
+~/.lumiere-build/echo-bench/release/echo-bench --text --detail --model <pasta parakeet-ultra-coreml>
 ```
 
 Sete pedidos em duas vozes do `say`, por cima de uma música gerada (acordes, baixo, bateria e uma voz em português), com uma sala inventada para cada alto-falante, um pouco de saturação e ruído de fundo de RMS 0,003.

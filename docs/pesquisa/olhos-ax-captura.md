@@ -1,4 +1,4 @@
-# Olhos do Versailles — permissões, AX e captura (19/12/2026)
+# Olhos do Lumiere — permissões, AX e captura (19/12/2026)
 
 Spike (`spikes/EyesSpike/`) executado num Mac mini M1 de 8 GB, macOS 27.2.1, Swift 6.4.2, a partir de um terminal remoto sobre SSH. É somente leitura: não clica, não digita, não mexe no TCC e não grava capturas.
 
@@ -31,7 +31,7 @@ log show --last 20m --info --debug \
 | Rodar num terminal gráfico e liberar esse app | o consentimento segue o app | todo CLI filho do terminal herda |
 | **App `.app` assinado, na sessão Aqua** | concessão estreita, identidade estável entre recompilações | exige empacotamento e assinatura |
 
-**Recomendação:** o app assinado no produto; para testes, o [`VersaillesTestHost`](../arquitetura/testhost.md). Editar `TCC.db`, usar `tccutil reset` ou mexer no SIP está proibido.
+**Recomendação:** o app assinado no produto; para testes, o [`LumiereTestHost`](../arquitetura/testhost.md). Editar `TCC.db`, usar `tccutil reset` ou mexer no SIP está proibido.
 
 ## 3. Baseline sintético em memória (não é captura de tela)
 

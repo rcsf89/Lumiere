@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
-import VersaillesCore
-import VersaillesMac
-import VersaillesPlatform
-import VersaillesRuntime
+import LumiereCore
+import LumiereMac
+import LumierePlatform
+import LumiereRuntime
 
 // ax-bench — read-only cost of the REAL accessibility read, plus what the "Jev only" option builder does
 // with it. Output is numbers only: no labels, no titles, no window names. Apps are reported by name only
@@ -20,7 +20,7 @@ func option(_ name: String) -> String? {
     return arguments[index + 1]
 }
 let samples = Int(option("--samples") ?? "") ?? 12
-let outPath = option("--out") ?? NSString(string: "~/versailles-data/jev-only-bench/ax-bench.jsonl").expandingTildeInPath
+let outPath = option("--out") ?? NSString(string: "~/lumiere-data/jev-only-bench/ax-bench.jsonl").expandingTildeInPath
 
 let allowlist: [String: String] = [
     "com.apple.Notes": "Notes", "com.apple.finder": "Finder", "com.apple.Safari": "Safari",

@@ -1,4 +1,4 @@
-import VersaillesCore
+import LumiereCore
 
 // Pairs for the second, closer look (21/12/2026). `closerPairs` chose the way; `finalPairs` were written and
 // sealed (md5) before any of those calls, and were asked once. The rule changed afterwards (an urgent fix), so the final

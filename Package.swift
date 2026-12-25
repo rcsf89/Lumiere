@@ -5,50 +5,50 @@ import Foundation
 #endif
 
 var targets: [Target] = [
-    .target(name: "VersaillesCore", path: "Sources/VersaillesCore"),
-    .target(name: "VersaillesProviders", dependencies: ["VersaillesCore"], path: "Sources/VersaillesProviders"),
-    .target(name: "VersaillesPlatform", dependencies: ["VersaillesCore"], path: "Sources/VersaillesPlatform"),
+    .target(name: "LumiereCore", path: "Sources/LumiereCore"),
+    .target(name: "LumiereProviders", dependencies: ["LumiereCore"], path: "Sources/LumiereProviders"),
+    .target(name: "LumierePlatform", dependencies: ["LumiereCore"], path: "Sources/LumierePlatform"),
     .target(
-        name: "VersaillesRuntime",
-        dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders"],
-        path: "Sources/VersaillesRuntime"
+        name: "LumiereRuntime",
+        dependencies: ["LumiereCore", "LumierePlatform", "LumiereProviders"],
+        path: "Sources/LumiereRuntime"
     ),
     .target(
-        name: "VersaillesTestSupport",
-        dependencies: ["VersaillesCore", "VersaillesProviders", "VersaillesPlatform"],
-        path: "Sources/VersaillesTestSupport"
+        name: "LumiereTestSupport",
+        dependencies: ["LumiereCore", "LumiereProviders", "LumierePlatform"],
+        path: "Sources/LumiereTestSupport"
     ),
-    .executableTarget(name: "versailles-mcp", dependencies: ["VersaillesCore", "VersaillesProviders"], path: "Sources/versailles-mcp"),
+    .executableTarget(name: "lumiere-mcp", dependencies: ["LumiereCore", "LumiereProviders"], path: "Sources/lumiere-mcp"),
     .testTarget(
-        name: "VersaillesCoreTests",
-        dependencies: ["VersaillesCore", "VersaillesTestSupport"],
-        path: "Tests/VersaillesCoreTests"
-    ),
-    .testTarget(
-        name: "VersaillesProvidersTests",
-        dependencies: ["VersaillesProviders", "VersaillesTestSupport"],
-        path: "Tests/VersaillesProvidersTests"
+        name: "LumiereCoreTests",
+        dependencies: ["LumiereCore", "LumiereTestSupport"],
+        path: "Tests/LumiereCoreTests"
     ),
     .testTarget(
-        name: "VersaillesPlatformTests",
-        dependencies: ["VersaillesPlatform", "VersaillesTestSupport"],
-        path: "Tests/VersaillesPlatformTests"
+        name: "LumiereProvidersTests",
+        dependencies: ["LumiereProviders", "LumiereTestSupport"],
+        path: "Tests/LumiereProvidersTests"
     ),
     .testTarget(
-        name: "VersaillesRuntimeTests",
-        dependencies: ["VersaillesRuntime", "VersaillesTestSupport"],
-        path: "Tests/VersaillesRuntimeTests"
+        name: "LumierePlatformTests",
+        dependencies: ["LumierePlatform", "LumiereTestSupport"],
+        path: "Tests/LumierePlatformTests"
+    ),
+    .testTarget(
+        name: "LumiereRuntimeTests",
+        dependencies: ["LumiereRuntime", "LumiereTestSupport"],
+        path: "Tests/LumiereRuntimeTests"
     ),
 ]
 
 #if os(Windows)
 // The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
 let shared = [
-    "VersaillesMac/AppShell/SessionGateEnrichment.swift",
-    "VersaillesMac/AppShell/WebPageContext.swift",
-    "VersaillesMac/Audio/ListeningVolume.swift",
-    "VersaillesMac/Speech/PersonalWords.swift",
-    "VersaillesMac/System/BrowserHistorySites.swift",
+    "LumiereMac/AppShell/SessionGateEnrichment.swift",
+    "LumiereMac/AppShell/WebPageContext.swift",
+    "LumiereMac/Audio/ListeningVolume.swift",
+    "LumiereMac/Speech/PersonalWords.swift",
+    "LumiereMac/System/BrowserHistorySites.swift",
 ]
 // Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.
 func inside(_ folder: String) -> [String] {
@@ -56,8 +56,8 @@ func inside(_ folder: String) -> [String] {
         .map { folder.isEmpty ? $0 : folder + "/" + $0 }
 }
 let sharedFolders = Set(shared.map { $0.split(separator: "/").dropLast().joined(separator: "/") })
-let notShared = (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap(inside)).filter {
-    $0 != "VersaillesWindows" && $0 != "VersaillesMac" && !sharedFolders.contains($0) && !shared.contains($0)
+let notShared = (inside("") + inside("LumiereMac") + sharedFolders.sorted().flatMap(inside)).filter {
+    $0 != "LumiereWindows" && $0 != "LumiereMac" && !sharedFolders.contains($0) && !shared.contains($0)
 }
 targets += [
     .target(
@@ -88,45 +88,45 @@ targets += [
             .linkedLibrary("windowsapp"),
         ]
     ),
-    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
-    .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
-    .executableTarget(name: "VersaillesWinApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/VersaillesWinApp"),
+    .target(name: "LumiereWindows", dependencies: ["LumiereCore", "LumierePlatform", "LumiereProviders", "LumiereRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["LumiereWindows"] + shared),
+    .executableTarget(name: "lumiere-win", dependencies: ["LumiereCore", "LumierePlatform", "LumiereProviders", "LumiereRuntime", "LumiereWindows"], path: "Sources/lumiere-win"),
+    .executableTarget(name: "LumiereWinApp", dependencies: ["LumiereCore", "LumierePlatform", "LumiereProviders", "LumiereRuntime", "LumiereWindows"], path: "Sources/LumiereWinApp"),
     .testTarget(
-        name: "VersaillesWindowsTests",
+        name: "LumiereWindowsTests",
         dependencies: [
-            "VersaillesWindows",
-            "VersaillesCore",
-            "VersaillesPlatform",
-            "VersaillesProviders",
-            "VersaillesRuntime",
-            "VersaillesTestSupport",
+            "LumiereWindows",
+            "LumiereCore",
+            "LumierePlatform",
+            "LumiereProviders",
+            "LumiereRuntime",
+            "LumiereTestSupport",
         ],
-        path: "Tests/VersaillesWindowsTests"
+        path: "Tests/LumiereWindowsTests"
     ),
 ]
 #endif
 
 #if os(macOS)
 targets += [
-    .target(name: "VersaillesMac", dependencies: ["VersaillesPlatform", "VersaillesCore", "VersaillesProviders", "VersaillesRuntime"], path: "Sources/VersaillesMac", exclude: ["AppShell/Shaders/Mare.metal"]),
-    .executableTarget(name: "VersaillesApp", dependencies: ["VersaillesMac", "VersaillesProviders", "VersaillesCore", "VersaillesRuntime", "VersaillesPlatform"], path: "Sources/VersaillesApp"),
+    .target(name: "LumiereMac", dependencies: ["LumierePlatform", "LumiereCore", "LumiereProviders", "LumiereRuntime"], path: "Sources/LumiereMac", exclude: ["AppShell/Shaders/Mare.metal"]),
+    .executableTarget(name: "LumiereApp", dependencies: ["LumiereMac", "LumiereProviders", "LumiereCore", "LumiereRuntime", "LumierePlatform"], path: "Sources/LumiereApp"),
     .testTarget(
-        name: "VersaillesMacTests",
-        dependencies: ["VersaillesMac", "VersaillesTestSupport", "VersaillesRuntime"],
-        path: "Tests/VersaillesMacTests"
+        name: "LumiereMacTests",
+        dependencies: ["LumiereMac", "LumiereTestSupport", "LumiereRuntime"],
+        path: "Tests/LumiereMacTests"
     ),
 ]
 #endif
 
 let package = Package(
-    name: "Versailles",
+    name: "Lumiere",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "versailles-mcp", targets: ["versailles-mcp"]),
-        .library(name: "VersaillesCore", targets: ["VersaillesCore"]),
-        .library(name: "VersaillesProviders", targets: ["VersaillesProviders"]),
-        .library(name: "VersaillesPlatform", targets: ["VersaillesPlatform"]),
-        .library(name: "VersaillesRuntime", targets: ["VersaillesRuntime"]),
+        .executable(name: "lumiere-mcp", targets: ["lumiere-mcp"]),
+        .library(name: "LumiereCore", targets: ["LumiereCore"]),
+        .library(name: "LumiereProviders", targets: ["LumiereProviders"]),
+        .library(name: "LumierePlatform", targets: ["LumierePlatform"]),
+        .library(name: "LumiereRuntime", targets: ["LumiereRuntime"]),
     ],
     targets: targets,
     cxxLanguageStandard: .cxx20
@@ -134,14 +134,14 @@ let package = Package(
 
 #if os(macOS)
 package.products += [
-    .library(name: "VersaillesMac", targets: ["VersaillesMac"]),
-    .executable(name: "VersaillesApp", targets: ["VersaillesApp"]),
+    .library(name: "LumiereMac", targets: ["LumiereMac"]),
+    .executable(name: "LumiereApp", targets: ["LumiereApp"]),
 ]
 #endif
 
 #if os(Windows)
 package.products += [
-    .executable(name: "versailles-win", targets: ["versailles-win"]),
-    .executable(name: "VersaillesWinApp", targets: ["VersaillesWinApp"]),
+    .executable(name: "lumiere-win", targets: ["lumiere-win"]),
+    .executable(name: "LumiereWinApp", targets: ["LumiereWinApp"]),
 ]
 #endif

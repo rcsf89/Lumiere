@@ -4,7 +4,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
 
-const REPOSITORY = "graseeel/Versailles";
+const REPOSITORY = "rcsf89/Lumiere";
 const MAX_BODY_BYTES = 256 * 1024;
 // GitHub refuses issue bodies over 65,536 characters; the rest is room for the fences.
 const MAX_REPORT_CHARACTERS = 55_000;
@@ -52,7 +52,7 @@ const isReport = shape({
 }, {
   comment: text(8_000),
   logAttachment: shape({
-    filename: is("versailles-errors.log"),
+    filename: is("lumiere-errors.log"),
     mediaType: is("application/x-ndjson"),
     text: (value) => typeof value === "string" && parseLog(value).every(isEntry),
   }),
@@ -113,7 +113,7 @@ async function openIssue(issue, { token, fetch, timeout }) {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
-      "User-Agent": "versailles-relay",
+      "User-Agent": "lumiere-relay",
       "X-GitHub-Api-Version": "2026-03-10",
     },
     body: JSON.stringify(issue),

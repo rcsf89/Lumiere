@@ -1,17 +1,17 @@
 import Foundation
-import VersaillesCore
-import VersaillesPlatform
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumierePlatform
+import LumiereProviders
+import LumiereRuntime
 
 func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15 }
 
 // MARK: - Cost model
 
-/// What each part of the world costs. `controlled` parts are Versailles'; the rest depends on the app in front.
+/// What each part of the world costs. `controlled` parts are Lumiere'; the rest depends on the app in front.
 struct Profile: Sendable {
     var name: String
-    /// Accessibility read of the window (Versailles; `ax-bench` measured 4–14 ms for small windows, 58–69 ms
+    /// Accessibility read of the window (Lumiere; `ax-bench` measured 4–14 ms for small windows, 58–69 ms
     /// for ~80 elements, and the reader caps one read at 150 ms).
     var axRead: Duration
     /// Ceiling of the observer's settle wait (`ScreenObserver.Configuration.settleTimeout`, 450 ms) and the

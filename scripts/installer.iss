@@ -29,8 +29,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} (QA)
 AppPublisher=Lumière (projeto experimental)
-; Runtime still uses the upstream process mutex; keep these names in lock-step.
-AppMutex=Local\VersaillesWinAppSingleInstance
+; Runtime uses the Lumiere process mutex; keep these names in lock-step.
+AppMutex=Local\LumiereWinAppSingleInstance
 SetupMutex=Local\Lumiere-QA-Setup
 ; QA is a clean-install channel, not an update or migration channel.
 DefaultDirName={localappdata}\Programs\Lumiere-QA

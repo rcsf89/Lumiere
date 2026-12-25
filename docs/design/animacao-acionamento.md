@@ -1,4 +1,4 @@
-# Animação de acionamento do Versailles: referência (19/12/2026)
+# Animação de acionamento do Lumiere: referência (19/12/2026)
 
 Inspiração: a animação de acionamento da Siri no iPadOS 27. Os quadros da Apple não entram no repositório.
 

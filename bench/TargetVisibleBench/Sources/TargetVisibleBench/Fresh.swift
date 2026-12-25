@@ -1,4 +1,4 @@
-import VersaillesCore
+import LumiereCore
 
 // 24 pairs written on 21/12/2026 after the click rule was closed, to check it once. Other screens, apps and requests than
 // the 49 in Scenes.swift. Nothing in the rule may be changed because of them.

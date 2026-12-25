@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 enum NoiseKind: String, CaseIterable, Sendable {
     case white

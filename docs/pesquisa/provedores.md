@@ -35,7 +35,7 @@ Benson (`Sources/Jarvis/Brain/JevClient.swift`).
   Interactions API), mesmas chaves de perguntas. Áudio inline aceito (caso do Benson: WAV 16 kHz real).
 - **[FATO] OpenAI**: campo **`input`** (string ou array de mensagens/tool calls/outputs + `input_json`), mas
   perguntas como **array ordenado** com `name` — a resposta vem **na mesma ordem**, não por chave.
-- **[INFERÊNCIA]** Para o `DecisionProvider` do Versailles: normalizar para `state`-map (chaves nomeadas)
+- **[INFERÊNCIA]** Para o `DecisionProvider` do Lumiere: normalizar para `state`-map (chaves nomeadas)
   internamente e traduzir por provedor; `input` é o nome do Google/OpenAI, `state` o do TypeSafe/OpenRouter.
 
 ### 3.2 Tipos e caixa
@@ -65,7 +65,7 @@ Benson (`Sources/Jarvis/Brain/JevClient.swift`).
   IAM Vertex, OpenAI `Bearer`, OpenRouter `Bearer` único para todos os modelos.
 - **[FATO]** No Benson as chaves vivem no Keychain (`jev_api_key`, `gemini_decision_api_key`, …) e a ausência
   de chave desliga o acelerador silenciosamente (`benson.md §3`).
-- **[INFERÊNCIA]** O Versailles (BYOK, regra da casa) deve tratar cada chave como opcional e independente:
+- **[INFERÊNCIA]** O Lumiere (BYOK, regra da casa) deve tratar cada chave como opcional e independente:
   chave ausente → aceleração desligada, nunca erro visível ao usuário. Uma chave OpenRouter pode cobrir
   vários provedores — vantagem prática para o onboarding.
 
@@ -77,7 +77,7 @@ Benson (`Sources/Jarvis/Brain/JevClient.swift`).
   output genérico ou heurística offline) + medição de **736 ms (5 julgamentos, OpenAI Decisions) vs 2.619 ms
   (primeiro texto, Responses API)** no README.
 - **[INFERÊNCIA]** Os dois produtos independentes convergem: decisão tipada rápida como camada separada do
-  planejador gerador — que é exatamente a tese "o modelo grande só planeja" do Plano do Versailles.
+  planejador gerador — que é exatamente a tese "o modelo grande só planeja" do Plano do Lumiere.
 
 ## 5. Recomendação de desenho para o `DecisionProvider` **[INFERÊNCIA]**
 

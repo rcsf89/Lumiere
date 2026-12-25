@@ -1,4 +1,4 @@
-# Plataformas — equivalentes Windows/Linux ao `VersaillesPlatform` (19/12/2026)
+# Plataformas — equivalentes Windows/Linux ao `LumierePlatform` (19/12/2026)
 
 Contratos do Plano (`docs/PLANO.md:26`): `ScreenSource`, `AccessibilityReader`, `InputDriver`,
 `AudioInput`/`AudioOutput`, `SecretStore`, `Overlay`, `HardwareProfile`.
@@ -67,7 +67,7 @@ Escala de nota: **A** = viável direto · **B** = viável com ressalvas · **C**
 | Item | macOS **[FATO]** | Windows **[INFERÊNCIA — API padrão conhecida]** | Linux **[FATO]** |
 |---|---|---|---|
 | Mecanismo | Keychain (`com.kenveroworks.benson.byok`) | **Credential Manager** (WinCred/`CredWrite`); alternativa DPAPI por usuário | **Secret Service** (D-Bus, `org.freedesktop.secrets`) via libsecret; **Secret Portal** nova no xdg-desktop-portal 1.21 (init assíncrona) |
-| Evidência | `benson.md §5` | Plano do Versailles lista "Credential Manager" (`PLANO.md:32`) | Blurt: "the key goes in the Secret Service instead of Credential Manager" |
+| Evidência | `benson.md §5` | Plano do Lumiere lista "Credential Manager" (`PLANO.md:32`) | Blurt: "the key goes in the Secret Service instead of Credential Manager" |
 
 - **Nota Win: A; Linux: B [INFERÊNCIA]** — os dois são APIs estáveis e maduras; no Linux depende de um
   daemon de segredos presente (GNOME Keyring/KWallet), senão degrada para arquivo 0600 com aviso.
@@ -106,7 +106,7 @@ Escala de nota: **A** = viável direto · **B** = viável com ressalvas · **C**
 - **Custo real medido** (Tapelark for Windows, nov/2026): 30/30 módulos do núcleo Swift 6.4.1
   compilaram em 2 dias atrás de `#if os(Windows)`, 1.102 testes verdes; **mas** a UI precisou de um
   shell C# WinUI 3 Native-AOT de ~27k linhas porque o main-actor Swift no Windows "wakes on dispatch
-  work and timers, never on window messages". Para o Versailles: núcleo Swift portável é viável;
+  work and timers, never on window messages". Para o Lumiere: núcleo Swift portável é viável;
   UI Windows provavelmente **não** será SwiftUI.
 - **WinSDK**: `Windows.Graphics.Capture` graduou de experimental para estável no SDK 2026
   (`IGraphicsCaptureSession7`, exclusão de janelas); bindings gerados para todo o SDK tendem a estourar
@@ -115,7 +115,7 @@ Escala de nota: **A** = viável direto · **B** = viável com ressalvas · **C**
 ### Linux **[FATOS]**
 
 - Swift no Linux é "mature" (Tailscreen) e compila o núcleo desde o primeiro dia no CI (requisito do Plano).
-- Não há framework de UI Swift portátil maduro: o alvo natural para `VersaillesLinux` é **core Swift +
+- Não há framework de UI Swift portátil maduro: o alvo natural para `LumiereLinux` é **core Swift +
   backends finos via C interop** (PipeWire, AT-SPI D-Bus, libei) — exatamente o formato do client Rust
   do Freefall, mas em Swift. Risco = disponibilidade de bindings/protocólos por compositor, não o compilador.
 
@@ -131,7 +131,7 @@ Escala de nota: **A** = viável direto · **B** = viável com ressalvas · **C**
    espaço do dispositivo libei (`mapping_id` do portal).
 5. **[FATO]** Overlay "sempre no topo" e invisível à própria captura não existem como primitivas no
    Wayland puro hoje (Blurt mediu e contornou com XWayland).
-6. **[INFERÊNCIA]** Consequência para o Versailles: `VersaillesLinux` é Fase 2+ mesmo; o contrato
+6. **[INFERÊNCIA]** Consequência para o Lumiere: `LumiereLinux` é Fase 2+ mesmo; o contrato
    `InputDriver` deve prever **capacidade ausente** (modo observação/pedir ao usuário) como estado normal,
    não como erro.
 

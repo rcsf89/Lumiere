@@ -1,6 +1,6 @@
 # Plano de construção — Lumière
 
-**Objetivo:** construir um assistente pessoal nativo para Windows que supere o Versailles, com português europeu de raiz, suporte local e controlo explícito de acesso ao ecrã, microfone e ações.
+**Objetivo:** construir um assistente pessoal nativo para Windows que supere a base original, com português europeu de raiz, suporte local e controlo explícito de acesso ao ecrã, microfone e ações.
 
 ## Origem e âmbito
 
@@ -12,7 +12,7 @@
 
 ## Fase A — segurança e base estática (alterações integradas; sem execução)
 
-1. Desativar histórico por defeito, permitir opt-in explícito, limpar índice ao revogar, separar credenciais e configurações de Versailles.
+1. Desativar histórico por defeito, permitir opt-in explícito, limpar índice ao revogar, separar credenciais e configurações do projeto de origem.
 2. Reforçar confirmação de instalações/eliminação de ficheiros e proteção contra instruções contidas em páginas ou notas; incorporar correções do Mac seletivamente.
 3. Recusar âmbito de captura inválido/ambíguo em vez de trocar de monitor/janela; proteger credenciais e metadados; delimitar claramente o que ainda não é uma sandbox de ações.
 4. Empacotamento sem eliminação recursiva de pasta indicada, sem downloads automáticos, com inventário e hashes de artefactos; não executar o instalador nesta fase.

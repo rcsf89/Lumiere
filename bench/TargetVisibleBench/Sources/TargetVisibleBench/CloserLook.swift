@@ -1,9 +1,9 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import VersaillesCore
-import VersaillesProviders
-import VersaillesRuntime
+import LumiereCore
+import LumiereProviders
+import LumiereRuntime
 
 struct Look: Codable {
     var size: Double
@@ -53,7 +53,7 @@ func closerRequest(_ pair: Pair, _ part: ImagePayload) -> DecisionRequest {
 
 func lookCloser(_ file: String) async throws {
     guard !FileManager.default.fileExists(atPath: file) else { print("\(file) exists; not overwriting paid answers"); return }
-    guard let key = ProcessInfo.processInfo.environment["VERSAILLES_TYPESAFE_API_KEY"], !key.isEmpty else { print("no key"); return }
+    guard let key = ProcessInfo.processInfo.environment["LUMIERE_TYPESAFE_API_KEY"], !key.isEmpty else { print("no key"); return }
     let provider = JevDecisionProvider(configuration: .init(apiKey: Secret(key)))
     await provider.warmUp()
     var saved: [String: Row] = [:]

@@ -1,1 +1,1 @@
-../../../../../Sources/VersaillesMac/Speech/Parakeet/ParakeetTokenizer.swift
+../../../../../Sources/LumiereMac/Speech/Parakeet/ParakeetTokenizer.swift

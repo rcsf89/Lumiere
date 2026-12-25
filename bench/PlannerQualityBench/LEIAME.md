@@ -13,8 +13,8 @@ Três grupos, mostrados à parte no resultado:
 Nos grupos `cut`, `long`, `image` e `later`, uma ação que ninguém pediu conta como erro, mesmo depois da certa. `also` lista as que o pedido também quer (escrever o lembrete e confirmar). Esperar, perguntar e encerrar não contam, nem levar o ponteiro ao ponto exato que o passo seguinte clica.
 
 ```sh
-swift build -c release --package-path bench/PlannerQualityBench --scratch-path $HOME/.versailles-build/planner-quality
-B=$HOME/.versailles-build/planner-quality/out/Products/Release/planner-quality
+swift build -c release --package-path bench/PlannerQualityBench --scratch-path $HOME/.lumiere-build/planner-quality
+B=$HOME/.lumiere-build/planner-quality/out/Products/Release/planner-quality
 $B --dry-run                                     # confere telas e gabarito, sem chamar o modelo
 $B --show cut-checkout [--image /tmp/x.jpg]      # o pedido de um caso, como o modelo recebe
 $B --time                                        # quanto custa montar o pedido

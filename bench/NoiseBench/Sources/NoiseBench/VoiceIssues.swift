@@ -1,6 +1,6 @@
 import Foundation
-import VersaillesCore
-import VersaillesRuntime
+import LumiereCore
+import LumiereRuntime
 
 enum VoiceIssues {
     private static let rate = SyntheticAudio.sampleRate

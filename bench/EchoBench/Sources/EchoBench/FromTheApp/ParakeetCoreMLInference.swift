@@ -1,1 +1,1 @@
-../../../../../Sources/VersaillesMac/Speech/Parakeet/ParakeetCoreMLInference.swift
+../../../../../Sources/LumiereMac/Speech/Parakeet/ParakeetCoreMLInference.swift

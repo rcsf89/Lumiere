@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// One fixed request with its fixed synthetic screen and the "makes sense" rule written before any call
 /// (the same table is in the data folder's medicao.md). Nothing here comes from a real window.

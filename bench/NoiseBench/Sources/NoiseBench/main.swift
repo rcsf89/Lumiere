@@ -1,11 +1,11 @@
 import Foundation
-import VersaillesRuntime
+import LumiereRuntime
 
 // NoiseBench — generated-audio measurements for the real endpointing detector.
 //
 // Usage:
-//   swift run --package-path bench/NoiseBench --scratch-path ~/.versailles-build/noise-bench noise-bench
-//   swift run --package-path bench/NoiseBench --scratch-path ~/.versailles-build/noise-bench noise-bench --csv /tmp/noise.csv
+//   swift run --package-path bench/NoiseBench --scratch-path ~/.lumiere-build/noise-bench noise-bench
+//   swift run --package-path bench/NoiseBench --scratch-path ~/.lumiere-build/noise-bench noise-bench --csv /tmp/noise.csv
 //
 // Options:
 //   --csv PATH       also write the aggregated table as CSV (outside the repository)

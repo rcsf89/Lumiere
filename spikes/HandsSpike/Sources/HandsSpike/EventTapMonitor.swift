@@ -150,7 +150,7 @@ final class EventTapMonitor: @unchecked Sendable {
             }
             exitSem.signal()
         }
-        thread.name = "com.versailles.hands-spike.event-tap"
+        thread.name = "com.lumiere.hands-spike.event-tap"
         thread.qualityOfService = .userInteractive
         thread.start()
 

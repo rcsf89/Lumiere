@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// Something drawn in the image that the accessibility read does not bring: the only way to it is `X,Y`.
 struct Spot: Sendable {

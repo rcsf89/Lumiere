@@ -6,7 +6,7 @@ O desenho do FastPath está em [`../fastpath.md`](../fastpath.md).
 
 O corpus `../fastpath-corpus.jsonl` tinha então 254 falas (161 locais, 36 para o planejador, 33 ignoradas, 24 para decisão). Todas passaram, em cerca de 19 ms no total (~0,08 ms por fala). O teste falha acima de 5 ms por fala.
 
-## Provedores de decisão (`Sources/VersaillesProviders/Decision/`)
+## Provedores de decisão (`Sources/LumiereProviders/Decision/`)
 
 | Provedor | Chamada | Imagens | Chave |
 |---|---|---|---|

@@ -2,7 +2,7 @@
 // pixel buffer is swizzled into the exact format WIC will consume so the
 // encoder never has to guess about alpha or stride.
 
-#include "versailles_win_native.h"
+#include "lumiere_win_native.h"
 #include "com_ptr.h"
 
 #include <windows.h>
@@ -143,7 +143,7 @@ int encodePngOrJpeg(const uint8_t* rgba, int width, int height, int format, floa
 
 extern "C" {
 
-int versailles_win_encode_image(
+int lumiere_win_encode_image(
     const uint8_t* rgba,
     int width,
     int height,
@@ -165,7 +165,7 @@ int versailles_win_encode_image(
     }
 }
 
-void versailles_win_free(void* ptr) {
+void lumiere_win_free(void* ptr) {
     std::free(ptr);
 }
 

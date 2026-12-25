@@ -1,6 +1,6 @@
 # Reconhecimento local no Windows: Parakeet e Fluid Speech Pro
 
-Porta seletiva de Versailles Windows (`64dc63b`, alterações `f43ea35` e `c9a419d`). Não substitui o Whisper existente, o reconhecimento Azure explicitamente configurado nem a síntese de voz. O catálogo identifica dois modelos multilingues com português; não comprova precisão em português europeu. A sessão do Lumière aceita apenas `pt-PT`, PCM16 mono a 16 kHz, até 30 segundos.
+Porta seletiva de Lumiere Windows (`64dc63b`, alterações `f43ea35` e `c9a419d`). Não substitui o Whisper existente, o reconhecimento Azure explicitamente configurado nem a síntese de voz. O catálogo identifica dois modelos multilingues com português; não comprova precisão em português europeu. A sessão do Lumière aceita apenas `pt-PT`, PCM16 mono a 16 kHz, até 30 segundos.
 
 ## O que já está ligado
 

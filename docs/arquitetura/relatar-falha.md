@@ -6,10 +6,10 @@
 
 ## O que já está pronto no app
 
-A parte portátil fica em `Sources/VersaillesRuntime/FailureReporting/`:
+A parte portátil fica em `Sources/LumiereRuntime/FailureReporting/`:
 
 - o registro local começa **desligado** e só grava depois de aceite explícito;
-- no Mac, a pasta será injetada como `~/Library/Logs/Versailles/`;
+- no Mac, a pasta será injetada como `~/Library/Logs/Lumiere/`;
 - há no máximo três arquivos de 512 KB, com rotação; desligar a opção apaga esses arquivos;
 - cada registro tem data, versão, área, código e mensagem curta, já sem dados pessoais;
 - o pacote junta versão do app e do sistema, idioma, modelo do Mac (nunca número de série), últimos erros, comentário opcional limpo e anexo de log limitado;
@@ -34,7 +34,7 @@ Formato mínimo do pedido: o JSON de `FailureReportPackage`, esquema versão 1. 
 - **Sem dados de conta:** não pedir login do GitHub nem e-mail à pessoa. Não guardar IP, user agent ou identificadores em logs de aplicação. O provedor de hospedagem naturalmente vê dados de rede; isso precisa entrar na decisão de privacidade.
 - **Limite por aparelho sem criar identificador pessoal:** no app, gerar um ID aleatório por instalação, guardado localmente, só para o relay limitar envios. Esse ID é pseudônimo e deve ser descrito na tela de revisão. Alternativa mais privada: limite por IP no relay, com a ressalva de que várias pessoas podem compartilhar o mesmo IP. A escolha fica pendente.
 - **Limites sugeridos:** 3 envios por instalação a cada 24 horas e no máximo 10 por semana; 256 KB por pedido; tempo de retenção técnico mínimo, sem guardar o conteúdo depois de criar a issue.
-- **Permissão mínima:** uma GitHub App instalada somente no repositório do Versailles, com permissão **Issues: read and write** (ou apenas a capacidade de criar issue oferecida pela hospedagem). Sem acesso a código, conteúdos, ações, segredos ou administração.
+- **Permissão mínima:** uma GitHub App instalada somente no repositório do Lumiere, com permissão **Issues: read and write** (ou apenas a capacidade de criar issue oferecida pela hospedagem). Sem acesso a código, conteúdos, ações, segredos ou administração.
 - **Antiabuso:** limite de taxa, rejeição de corpo grande e validação de esquema. Sem CAPTCHA inicialmente; se houver abuso, rever a política antes de coletar mais dados.
 - **Segredo:** chave privada da GitHub App em segredo do provedor, nunca no repositório público nem no binário. Rotação e registro de acesso administrativos, sem registrar o conteúdo dos relatos.
 

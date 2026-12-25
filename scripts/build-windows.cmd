@@ -1,5 +1,5 @@
 @echo off
-rem Build Versailles on Windows (MSVC target).
+rem Build Lumiere on Windows (MSVC target).
 rem vcvars64 sets INCLUDE/LIB for MSVC + Windows SDK; SDKROOT points Swift at
 rem its bundled Windows SDK overlay. Both are session-local to this script.
 setlocal

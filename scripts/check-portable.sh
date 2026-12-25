@@ -6,12 +6,12 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TARGETS="
-Sources/VersaillesCore
-Sources/VersaillesProviders
-Sources/VersaillesPlatform
-Sources/VersaillesRuntime
-Sources/VersaillesTestSupport
-Sources/versailles-mcp
+Sources/LumiereCore
+Sources/LumiereProviders
+Sources/LumierePlatform
+Sources/LumiereRuntime
+Sources/LumiereTestSupport
+Sources/lumiere-mcp
 "
 FORBIDDEN='AppKit|CoreGraphics|ScreenCaptureKit|AVFoundation|Speech|Security|ApplicationServices|Cocoa|Combine|OSLog|Darwin|Glibc|Musl|WinSDK|os'
 # Normalize each file into awk strings so imports split across lines or placed after
@@ -163,10 +163,10 @@ done
 # The tests of the portable targets also run on Linux. Only their imports are checked, and one under
 # `#if canImport(...)` or `#if os(...)` is allowed.
 TEST_TARGETS="
-Tests/VersaillesCoreTests
-Tests/VersaillesProvidersTests
-Tests/VersaillesPlatformTests
-Tests/VersaillesRuntimeTests
+Tests/LumiereCoreTests
+Tests/LumiereProvidersTests
+Tests/LumierePlatformTests
+Tests/LumiereRuntimeTests
 "
 TEST_PATTERN="^[ \t]*(@[_A-Za-z]+[ \t]+)*import[ \t]+((struct|class|enum|protocol|typealias|func|var)[ \t]+)?(${FORBIDDEN})([.; \t]|\$)"
 

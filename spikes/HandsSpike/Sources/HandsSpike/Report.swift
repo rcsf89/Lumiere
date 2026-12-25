@@ -10,7 +10,7 @@ enum HandsSpikeConfig {
     static let maxInjectionDurationSeconds: Double = 60.0
 
     /// Target string required by the spike briefing to verify accented and punctuation fidelity.
-    static let unicodeSample = "Olá, Versailles — ação 123"
+    static let unicodeSample = "Olá, Lumiere — ação 123"
 
     /// Escape double-tap window for the kill switch (1.0 second).
     static let killSwitchWindowNanos: UInt64 = 1_000_000_000

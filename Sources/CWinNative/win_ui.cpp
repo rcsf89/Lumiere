@@ -1,5 +1,5 @@
 // win_ui.cpp - Native Win32 overlay pill, highlight, pointer guide, system
-// tray, global hotkey, invocation bar and settings window for Versailles.
+// tray, global hotkey, invocation bar and settings window for Lumiere.
 //
 // Visual layer follows the "coss ui" dark design tokens: owner-drawn GDI+
 // controls (buttons, inputs, select, switch), DWM dark/rounded chrome and
@@ -11,7 +11,7 @@
 // layered, topmost, tool-window, no-activate and excluded from capture
 // (WDA_EXCLUDEFROMCAPTURE) so they never appear in screenshots.
 
-#include "versailles_win_native.h"
+#include "lumiere_win_native.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -143,14 +143,14 @@ struct UiEngine {
     // Threading
     std::atomic<unsigned> owners{1}; // caller; one more is handed to the native thread on launch
     std::atomic<DWORD> threadId{0};
-    versailles_win_ui_release_context releaseContext = nullptr;
+    lumiere_win_ui_release_context releaseContext = nullptr;
     UINT_PTR dispatchCookie = 0;
     HANDLE readyEvent = nullptr;
     std::atomic<bool> stopRequested{false};
     bool enableShell = false;
 
     // Callback into Swift
-    versailles_win_ui_action_callback callback = nullptr;
+    lumiere_win_ui_action_callback callback = nullptr;
     void* callbackContext = nullptr;
 
     // Host window (hidden, never activated) + command queue
@@ -1789,7 +1789,7 @@ void openSelectPopup(UiEngine* e) {
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = selectPopupProc;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"VersaillesSelectPopup";
+        wc.lpszClassName = L"LumiereSelectPopup";
         wc.hbrBackground = CreateSolidBrush(coss::kPopoverBg);
         RegisterClassExW(&wc);
         registered = true;
@@ -1811,7 +1811,7 @@ void openSelectPopup(UiEngine* e) {
 
     e->selectPopup = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        L"VersaillesSelectPopup", L"",
+        L"LumiereSelectPopup", L"",
         WS_POPUP,
         x, y, w, h,
         nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -3004,7 +3004,7 @@ void createInvocationBar(UiEngine* e) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VersaillesInvocationBar";
+    wc.lpszClassName = L"LumiereInvocationBar";
     wc.hCursor = LoadCursorW(nullptr,reinterpret_cast<LPCWSTR>(IDC_ARROW));
     wc.hbrBackground = nullptr;
     RegisterClassExW(&wc);
@@ -3012,7 +3012,7 @@ void createInvocationBar(UiEngine* e) {
     InvocationLayout L = computeInvocationLayout(nullptr);
     e->invocationHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        L"VersaillesInvocationBar", L"Lumi\u00e8re",
+        L"LumiereInvocationBar", L"Lumi\u00e8re",
         WS_POPUP | WS_CLIPCHILDREN,
         0, 0, L.w, L.h,
         nullptr, nullptr, wc.hInstance, nullptr
@@ -4290,7 +4290,7 @@ void createSettingsWindow(UiEngine* e) {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = settingsProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VersaillesSettings";
+    wc.lpszClassName = L"LumiereSettings";
     wc.hbrBackground = CreateSolidBrush(coss::kBg);
     wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     // The private HICON belongs to the engine, not the registered window class.
@@ -4300,7 +4300,7 @@ void createSettingsWindow(UiEngine* e) {
     // Initial size; relayoutSettings resizes to the exact client height.
     e->settingsHwnd = CreateWindowExW(
         WS_EX_APPWINDOW,
-        L"VersaillesSettings", L"Lumi\u00e8re | Defini\u00e7\u00f5es",
+        L"LumiereSettings", L"Lumi\u00e8re | Defini\u00e7\u00f5es",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, S(nullptr, 640), S(nullptr, 780),
         nullptr, nullptr, wc.hInstance, nullptr
@@ -5487,16 +5487,16 @@ void registerOverlayClasses() {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = answerProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VersaillesAnswer";
+    wc.lpszClassName = L"LumiereAnswer";
     RegisterClassExW(&wc);
 
     wc.lpfnWndProc = pillProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VersaillesPill";
+    wc.lpszClassName = L"LumierePill";
     RegisterClassExW(&wc);
 
     wc.lpfnWndProc = overlayProc;
-    wc.lpszClassName = L"VersaillesOverlayFx";
+    wc.lpszClassName = L"LumiereOverlayFx";
     RegisterClassExW(&wc);
 }
 
@@ -5524,12 +5524,12 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     hostClass.cbSize = sizeof(hostClass);
     hostClass.lpfnWndProc = hostProc;
     hostClass.hInstance = GetModuleHandleW(nullptr);
-    hostClass.lpszClassName = L"VersaillesUIHost";
+    hostClass.lpszClassName = L"LumiereUIHost";
     hostClass.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
     RegisterClassExW(&hostClass);
     e->hostHwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        L"VersaillesUIHost", L"VersaillesUIHost",
+        L"LumiereUIHost", L"LumiereUIHost",
         WS_POPUP,
         0, 0, 10, 10,
         nullptr, nullptr, hostClass.hInstance, nullptr
@@ -5538,13 +5538,13 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     registerOverlayClasses();
 
     // Pill (created hidden; shown via UpdateLayeredWindow).
-    e->pillHwnd = createOverlayWindow(L"VersaillesPill", pillProc, 8, 8);
+    e->pillHwnd = createOverlayWindow(L"LumierePill", pillProc, 8, 8);
     if (e->pillHwnd) {
         excludeFromCapture(e->pillHwnd);
         ShowWindow(e->pillHwnd, SW_HIDE);
     }
 
-    e->answerHwnd = createOverlayWindow(L"VersaillesAnswer", answerProc, 8, 8);
+    e->answerHwnd = createOverlayWindow(L"LumiereAnswer", answerProc, 8, 8);
     if (e->answerHwnd) {
         excludeFromCapture(e->answerHwnd);
         ShowWindow(e->answerHwnd, SW_HIDE);
@@ -5554,7 +5554,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     {
         HWND hwnd = CreateWindowExW(
             kOverlayExStyle | WS_EX_TRANSPARENT,
-            L"VersaillesOverlayFx", L"",
+            L"LumiereOverlayFx", L"",
             WS_POPUP, 0, 0, 8, 8,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
         );
@@ -5569,7 +5569,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     {
         HWND hwnd = CreateWindowExW(
             kOverlayExStyle | WS_EX_TRANSPARENT,
-            L"VersaillesOverlayFx", L"",
+            L"LumiereOverlayFx", L"",
             WS_POPUP, 0, 0, 44, 44,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
         );
@@ -5679,8 +5679,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
 extern "C" {
 
-void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback,
-                             void* context, versailles_win_ui_release_context release_context) {
+void* lumiere_win_ui_start(int enable_shell, lumiere_win_ui_action_callback callback,
+                             void* context, lumiere_win_ui_release_context release_context) {
     UiEngine* e = new (std::nothrow) UiEngine();
     if (!e) {
         if (release_context) release_context(context);
@@ -5709,14 +5709,14 @@ void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callbac
     return e;
 }
 
-void versailles_win_ui_stop(void* handle) {
+void lumiere_win_ui_stop(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     requestStop(e);
     releaseEngine(e); // destruction is possible only when the UI thread has also returned from callbacks
 }
 
-void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
+void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
@@ -5754,7 +5754,7 @@ void versailles_win_ui_overlay_show(void* handle, int state_code, const char* ti
     });
 }
 
-void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8) {
+void lumiere_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, hint = std::string(hint_utf8 ? hint_utf8 : "")] {
@@ -5764,7 +5764,7 @@ void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8)
     });
 }
 
-void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8) {
+void lumiere_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, invitation = std::string(invitation_utf8 ? invitation_utf8 : "")] {
@@ -5774,7 +5774,7 @@ void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invi
     });
 }
 
-void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete) {
+void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, text = std::string(text_utf8 ? text_utf8 : ""), is_complete] {
@@ -5798,13 +5798,13 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
     });
 }
 
-void versailles_win_ui_overlay_set_audio_level(void* handle, float level) {
+void lumiere_win_ui_overlay_set_audio_level(void* handle, float level) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     e->audioLevel.store(level < 0 ? 0 : (level > 1 ? 1 : level));
 }
 
-void versailles_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style) {
+void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, x, y, width, height, style] {
@@ -5821,7 +5821,7 @@ void versailles_win_ui_overlay_highlight(void* handle, double x, double y, doubl
     });
 }
 
-void versailles_win_ui_overlay_pointer_intent(void* handle, double x, double y) {
+void lumiere_win_ui_overlay_pointer_intent(void* handle, double x, double y) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, x, y] {
@@ -5830,7 +5830,7 @@ void versailles_win_ui_overlay_pointer_intent(void* handle, double x, double y) 
     });
 }
 
-void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode) {
+void lumiere_win_ui_pointer_update(void* handle, double x, double y, int mode) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, x, y, mode] {
@@ -5846,7 +5846,7 @@ void versailles_win_ui_pointer_update(void* handle, double x, double y, int mode
     });
 }
 
-void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds) {
+void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     e->queuedConfirmations.fetch_add(1);
@@ -5884,7 +5884,7 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
     });
 }
 
-void versailles_win_ui_overlay_dismiss_confirmation(void* handle, const char* request_id_utf8) {
+void lumiere_win_ui_overlay_dismiss_confirmation(void* handle, const char* request_id_utf8) {
     auto* e = static_cast<UiEngine*>(handle);
     if (!e || !request_id_utf8 || !*request_id_utf8) return;
     postCommand(e, [e, id = std::string(request_id_utf8)] {
@@ -5892,7 +5892,7 @@ void versailles_win_ui_overlay_dismiss_confirmation(void* handle, const char* re
     });
 }
 
-void versailles_win_ui_overlay_hide(void* handle) {
+void lumiere_win_ui_overlay_hide(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] {
@@ -5902,7 +5902,7 @@ void versailles_win_ui_overlay_hide(void* handle) {
     });
 }
 
-int versailles_win_ui_let_input_through(int pointer, int expect_host) {
+int lumiere_win_ui_let_input_through(int pointer, int expect_host) {
     InputHostAddress address;
     {
         std::lock_guard<std::mutex> lock(g_inputHostLock);
@@ -5925,7 +5925,7 @@ int versailles_win_ui_let_input_through(int pointer, int expect_host) {
     return 3;
 }
 
-int versailles_win_ui_is_own_point(void* handle, double x, double y) {
+int lumiere_win_ui_is_own_point(void* handle, double x, double y) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return 0;
     if (e->reviewShown.load()) {
@@ -5944,7 +5944,7 @@ int versailles_win_ui_is_own_point(void* handle, double x, double y) {
             y >= e->pillScreenRect.top && y < e->pillScreenRect.bottom) ? 1 : 0;
 }
 
-void versailles_win_ui_show_training(void* handle, const char* request_id_utf8, const char* text_utf8, int is_preview) {
+void lumiere_win_ui_show_training(void* handle, const char* request_id_utf8, const char* text_utf8, int is_preview) {
     auto* e = static_cast<UiEngine*>(handle);
     if (!e || !request_id_utf8 || !*request_id_utf8 || !text_utf8 || (is_preview!=0 && is_preview!=1)) return;
     const std::string id(request_id_utf8), text(text_utf8);
@@ -5952,19 +5952,19 @@ void versailles_win_ui_show_training(void* handle, const char* request_id_utf8, 
     postCommand(e,[e,id,text,is_preview] { showTrainingPreview(e,id,text,is_preview!=0); });
 }
 
-void versailles_win_ui_show_invocation(void* handle, int focus_voice) {
+void lumiere_win_ui_show_invocation(void* handle, int focus_voice) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, focus_voice] { showInvocationBar(e, focus_voice); });
 }
 
-void versailles_win_ui_hide_invocation(void* handle) {
+void lumiere_win_ui_hide_invocation(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] { hideInvocationBar(e); });
 }
 
-void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8) {
+void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, status = std::string(status_utf8 ? status_utf8 : "")] {
@@ -5973,7 +5973,7 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
     });
 }
 
-void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode) {
+void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, json = std::string(initial_state_json_utf8 ? initial_state_json_utf8 : ""), onboarding_mode] {
@@ -6006,7 +6006,7 @@ void versailles_win_ui_show_settings(void* handle, const char* initial_state_jso
     });
 }
 
-void versailles_win_ui_settings_set_go_models(void* handle,const char* request_id_utf8,
+void lumiere_win_ui_settings_set_go_models(void* handle,const char* request_id_utf8,
                                              const char* ids_json_utf8,const char* message_utf8) {
     UiEngine* e=static_cast<UiEngine*>(handle);
     if (!e || !request_id_utf8 || !*request_id_utf8) return;
@@ -6025,7 +6025,7 @@ void versailles_win_ui_settings_set_go_models(void* handle,const char* request_i
     });
 }
 
-void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok) {
+void lumiere_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, message = std::string(message_utf8 ? message_utf8 : ""), ok] {
@@ -6035,7 +6035,7 @@ void versailles_win_ui_settings_set_test_result(void* handle, const char* messag
     });
 }
 
-int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk) {
+int lumiere_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e || !e->hostHwnd) return 0;
     auto apply = [e, modifiers, vk]() -> int {

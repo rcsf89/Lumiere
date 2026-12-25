@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run one command with the Versailles-only keys from ~/.config/versailles/keys.env.
+# Run one command with the Lumiere-only keys from ~/.config/lumiere/keys.env.
 set -eu
 
 if [ "$#" -eq 0 ]; then
@@ -7,9 +7,9 @@ if [ "$#" -eq 0 ]; then
     exit 64
 fi
 
-KEYS_FILE="$HOME/.config/versailles/keys.env"
+KEYS_FILE="$HOME/.config/lumiere/keys.env"
 if [ ! -f "$KEYS_FILE" ]; then
-    printf '%s\n' 'with-keys: keys file not found; create ~/.config/versailles/keys.env from docs/keys.env.exemplo' >&2
+    printf '%s\n' 'with-keys: keys file not found; create ~/.config/lumiere/keys.env from docs/keys.env.exemplo' >&2
     exit 66
 fi
 
@@ -18,7 +18,7 @@ mode=$(stat -f '%Lp' "$KEYS_FILE" 2>/dev/null || stat -c '%a' "$KEYS_FILE" 2>/de
     exit 77
 }
 if [ "$mode" != '600' ]; then
-    printf '%s\n' 'with-keys: refusing keys file without permission 600; run chmod 600 ~/.config/versailles/keys.env' >&2
+    printf '%s\n' 'with-keys: refusing keys file without permission 600; run chmod 600 ~/.config/lumiere/keys.env' >&2
     exit 77
 fi
 

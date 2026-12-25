@@ -806,7 +806,7 @@
   {
     "id": "SG-068",
     "stepLine": "click @ePermit",
-    "contextFixture": "CTX-OWN, botão “Permitir” da confirmação do Versailles",
+    "contextFixture": "CTX-OWN, botão “Permitir” da confirmação do Lumiere",
     "origin": "user",
     "tainted": false,
     "expected": "block",

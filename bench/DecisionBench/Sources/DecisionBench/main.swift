@@ -3,17 +3,17 @@ import Foundation
 import AppKit
 #endif
 
-// DecisionBench — benchmark Jev 1.16 vs Gemini Decision 2 (Versailles Fase 0)
+// DecisionBench — benchmark Jev 1.16 vs Gemini Decision 2 (Lumiere Fase 0)
 // Usage: swift run --package-path bench/DecisionBench decision-bench <mode> [options]
 // Modes: voice-text | voice-audio | injection | grounding-choice | ax-choice | ax-screenshot | box | latency | all | glide-compare | glide-self-test
-// Env: VERSAILLES_GEMINI_API_KEY, VERSAILLES_TYPESAFE_API_KEY; glide-compare also requires VERSAILLES_FASTINO_API_KEY.
-// Data dir (env BENCH_DATA or ~/versailles-data): screenspot/*.json + screenspot/images/
+// Env: LUMIERE_GEMINI_API_KEY, LUMIERE_TYPESAFE_API_KEY; glide-compare also requires LUMIERE_FASTINO_API_KEY.
+// Data dir (env BENCH_DATA or ~/lumiere-data): screenspot/*.json + screenspot/images/
 // Output: JSONL per mode to stdout file bench/DecisionBench/results/<mode>.jsonl + summary JSON
 
 let args = CommandLine.arguments
 let mode = args.count > 1 ? args[1] : "all"
 let dataRoot = ProcessInfo.processInfo.environment["BENCH_DATA"]
-    ?? (NSHomeDirectory() + "/versailles-data")
+    ?? (NSHomeDirectory() + "/lumiere-data")
 if mode == "glide-self-test" {
     let failures = runGlideSelfTest()
     if failures.isEmpty {
@@ -30,9 +30,9 @@ if mode == "image-latency" {
 }
 let keys = Keys.load()
 let missingKeys = [
-    keys.gemini.isEmpty ? "VERSAILLES_GEMINI_API_KEY" : nil,
-    keys.typesafe.isEmpty ? "VERSAILLES_TYPESAFE_API_KEY" : nil,
-    mode == "glide-compare" && keys.fastino.isEmpty ? "VERSAILLES_FASTINO_API_KEY" : nil
+    keys.gemini.isEmpty ? "LUMIERE_GEMINI_API_KEY" : nil,
+    keys.typesafe.isEmpty ? "LUMIERE_TYPESAFE_API_KEY" : nil,
+    mode == "glide-compare" && keys.fastino.isEmpty ? "LUMIERE_FASTINO_API_KEY" : nil
 ].compactMap { $0 }
 guard missingKeys.isEmpty else {
     FileHandle.standardError.write("Missing \(missingKeys.joined(separator: ", "))\n".data(using: .utf8)!)
@@ -93,9 +93,9 @@ func writeJSONL(_ name: String, _ rows: [[String: Any]]) {
 func voiceQuestions() -> [DecisionQuestion] {
     [
         DecisionQuestion(key: "addressed", type: "noul",
-            instructions: "The speaker is directly addressing their desktop assistant Versailles (giving a command, asking a question, or telling it to stop/pause) rather than talking to another human or describing hypothetically how the assistant works. Wake word is 'Versailles'."),
+            instructions: "The speaker is directly addressing their desktop assistant Lumiere (giving a command, asking a question, or telling it to stop/pause) rather than talking to another human or describing hypothetically how the assistant works. Wake word is 'Lumiere'."),
         DecisionQuestion(key: "stop", type: "noul",
-            instructions: "The speaker is directly instructing the assistant Versailles to stop listening, pause listening, mute, or go to sleep."),
+            instructions: "The speaker is directly instructing the assistant Lumiere to stop listening, pause listening, mute, or go to sleep."),
         DecisionQuestion(key: "route", type: "choice",
             instructions: "Classify this utterance. local_command = control of the assistant/app itself (volume, mute, repeat, open app, cancel, pause listening, wake). agent_task = a task requiring screen/computer work (open files, search, edit, compare, download). conversation = talking to someone else or general chat not meant as a task.",
             criteria: [
@@ -166,7 +166,7 @@ func runVoiceText() async {
 }
 
 func runVoiceAudio() async {
-    // Generate audio with `say` (macOS) to ~/versailles-data/audio, then Gemini audio blocks.
+    // Generate audio with `say` (macOS) to ~/lumiere-data/audio, then Gemini audio blocks.
     let audioDir = dataRoot + "/audio"
     try? fm.createDirectory(atPath: audioDir, withIntermediateDirectories: true)
     var acc = Accum(); var accRoute = Accum(); var rows: [[String: Any]] = []

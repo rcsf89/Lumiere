@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds a notarized Versailles-<version>.dmg that opens without a security
+# Builds a notarized Lumiere-<version>.dmg that opens without a security
 # warning on Apple Silicon Macs. It publishes nothing.
 #
 # Usage:
@@ -8,21 +8,21 @@
 #   scripts/release.sh --check                    report what is missing; changes nothing
 #
 # Signing uses the same configuration as scripts/package-app.sh:
-# VERSAILLES_SIGN_IDENTITY, from the environment or ~/.config/versailles/signing.env.
+# LUMIERE_SIGN_IDENTITY, from the environment or ~/.config/lumiere/signing.env.
 # It must be a "Developer ID Application" identity. Notarization uses a
-# notarytool keychain profile named by VERSAILLES_NOTARY_PROFILE (default
-# versailles-notary). This script takes no password and no Team ID, and its
+# notarytool keychain profile named by LUMIERE_NOTARY_PROFILE (default
+# lumiere-notary). This script takes no password and no Team ID, and its
 # whole output is filtered so certificate names and Team IDs do not reach a log.
 #
-# Output goes to VERSAILLES_RELEASE_DIR (default ~/.versailles-build/release).
+# Output goes to LUMIERE_RELEASE_DIR (default ~/.lumiere-build/release).
 set +x
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-APP_NAME="Versailles.app"
-RELEASE_DIR="${VERSAILLES_RELEASE_DIR:-${HOME}/.versailles-build/release}"
-NOTARY_PROFILE="${VERSAILLES_NOTARY_PROFILE:-versailles-notary}"
-SIGNING_ENV="${HOME}/.config/versailles/signing.env"
+APP_NAME="Lumiere.app"
+RELEASE_DIR="${LUMIERE_RELEASE_DIR:-${HOME}/.lumiere-build/release}"
+NOTARY_PROFILE="${LUMIERE_NOTARY_PROFILE:-lumiere-notary}"
+SIGNING_ENV="${HOME}/.config/lumiere/signing.env"
 MINIMUM_MACOS=14
 
 usage() {
@@ -62,7 +62,7 @@ fi
 
 # Same source as package-app.sh. Its output is discarded: a broken line in the
 # file would otherwise be echoed by the shell, values included.
-if [ -z "${VERSAILLES_SIGN_IDENTITY:-}" ] && [ -f "$SIGNING_ENV" ]; then
+if [ -z "${LUMIERE_SIGN_IDENTITY:-}" ] && [ -f "$SIGNING_ENV" ]; then
     if ! (. "$SIGNING_ENV") >/dev/null 2>&1; then
         echo "release: the signing configuration file could not be loaded" >&2
         exit 1
@@ -72,7 +72,7 @@ if [ -z "${VERSAILLES_SIGN_IDENTITY:-}" ] && [ -f "$SIGNING_ENV" ]; then
     . "$SIGNING_ENV" >/dev/null 2>&1
     set +a
 fi
-SIGN_IDENTITY="${VERSAILLES_SIGN_IDENTITY:-}"
+SIGN_IDENTITY="${LUMIERE_SIGN_IDENTITY:-}"
 
 # codesign also takes the certificate's SHA-1 fingerprint. The keychain lists it in capitals.
 is_fingerprint() {
@@ -115,7 +115,7 @@ REDACT=$(
 )
 
 redact() {
-    VERSAILLES_REDACT="$REDACT" LC_ALL=C awk '
+    LUMIERE_REDACT="$REDACT" LC_ALL=C awk '
         function literal(line, value, replacement,    out, at) {
             out = ""
             while ((at = index(line, value)) > 0) {
@@ -125,7 +125,7 @@ redact() {
             return out line
         }
         BEGIN {
-            count = split(ENVIRON["VERSAILLES_REDACT"], secrets, "\n")
+            count = split(ENVIRON["LUMIERE_REDACT"], secrets, "\n")
             home = ENVIRON["HOME"]
             c = "[A-Z0-9]"
             team = c c c c c c c c c c
@@ -203,12 +203,12 @@ check_prerequisites() {
         esac
     fi
     report "$found" "Developer ID Application signing identity" \
-        "Set VERSAILLES_SIGN_IDENTITY to one that is installed in the keychain (see docs/publicar-versao.md)."
+        "Set LUMIERE_SIGN_IDENTITY to one that is installed in the keychain (see docs/publicar-versao.md)."
 
-    if [ -n "${VERSAILLES_PROVISION_PROFILE:-}" ]; then
-        if profile_names_no_device "$VERSAILLES_PROVISION_PROFILE"; then found=0; else found=1; fi
+    if [ -n "${LUMIERE_PROVISION_PROFILE:-}" ]; then
+        if profile_names_no_device "$LUMIERE_PROVISION_PROFILE"; then found=0; else found=1; fi
         report "$found" "provisioning profile for distribution" \
-            "VERSAILLES_PROVISION_PROFILE cannot be read or lists devices, and it would travel inside the app. Use a Developer ID profile or unset it."
+            "LUMIERE_PROVISION_PROFILE cannot be read or lists devices, and it would travel inside the app. Use a Developer ID profile or unset it."
     fi
 
     # Asks Apple for the history of submissions: it proves the profile works and uploads nothing.
@@ -254,7 +254,7 @@ assess() {
 
 verify_bundle() {
     app=$1
-    bin="$app/Contents/MacOS/Versailles"
+    bin="$app/Contents/MacOS/Lumiere"
     plist="$app/Contents/Info.plist"
 
     for document in LICENSE NOTICE; do
@@ -330,7 +330,7 @@ main() {
     else
         out="$RELEASE_DIR/dist"
     fi
-    name="Versailles-$VERSION"
+    name="Lumiere-$VERSION"
     WORK="$RELEASE_DIR/work"
     rm -rf "$WORK"
     mkdir -p "$WORK" "$out"
@@ -338,8 +338,8 @@ main() {
     rm -f "$out/$name.dmg" "$out/$name.dmg.sha256"
 
     step "Building and signing the app..."
-    VERSAILLES_VERSION="$VERSION" VERSAILLES_SIGN_IDENTITY="$SIGN_IDENTITY" \
-        VERSAILLES_SCRATCH_PATH="$RELEASE_DIR/build" sh "$ROOT/scripts/package-app.sh" ||
+    LUMIERE_VERSION="$VERSION" LUMIERE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+        LUMIERE_SCRATCH_PATH="$RELEASE_DIR/build" sh "$ROOT/scripts/package-app.sh" ||
         fail "package-app.sh failed"
     app="$RELEASE_DIR/build/$APP_NAME"
     [ -d "$app" ] || fail "package-app.sh produced no app"
@@ -384,7 +384,7 @@ main() {
     else
         step "Nothing was published. To create the GitHub release as a draft:"
     fi
-    printf '  gh release create v%s "%s" "%s" --title "Versailles %s" --generate-notes --draft\n' \
+    printf '  gh release create v%s "%s" "%s" --title "Lumiere %s" --generate-notes --draft\n' \
         "$VERSION" "$RELEASE_DIR/dist/$name.dmg" "$RELEASE_DIR/dist/$name.dmg.sha256" "$VERSION"
 }
 

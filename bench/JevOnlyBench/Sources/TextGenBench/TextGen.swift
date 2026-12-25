@@ -52,52 +52,52 @@ func routeNoReasoning(_ provider: String) -> String {
 let candidates: [Candidate] = [
     // Google Gemini API, direct (the app already supports it).
     Candidate(label: "gemini-3.5-flash-lite", family: .gemini, baseURL: geminiBase, model: "gemini-3.5-flash-lite",
-              keyEnv: "VERSAILLES_GEMINI_API_KEY", priceIn: 0.30, priceOut: 2.50, priceNote: "list (AI Studio standard)"),
+              keyEnv: "LUMIERE_GEMINI_API_KEY", priceIn: 0.30, priceOut: 2.50, priceNote: "list (AI Studio standard)"),
     Candidate(label: "gemini-3.1-flash-lite", family: .gemini, baseURL: geminiBase, model: "gemini-3.1-flash-lite",
-              keyEnv: "VERSAILLES_GEMINI_API_KEY", priceIn: 0.25, priceOut: 1.50, priceNote: "list (AI Studio standard)"),
+              keyEnv: "LUMIERE_GEMINI_API_KEY", priceIn: 0.25, priceOut: 1.50, priceNote: "list (AI Studio standard)"),
     Candidate(label: "gemini-2.5-flash-lite", family: .gemini, baseURL: geminiBase, model: "gemini-2.5-flash-lite",
-              keyEnv: "VERSAILLES_GEMINI_API_KEY",
+              keyEnv: "LUMIERE_GEMINI_API_KEY",
               extraBodyJSON: "{\"generationConfig\":{\"thinkingConfig\":{\"thinkingBudget\":0}}}",
               priceIn: 0.10, priceOut: 0.40, priceNote: "list (AI Studio standard)"),
     Candidate(label: "gemini-4-hydrogen", family: .gemini, baseURL: geminiBase, model: "gemini-4-hydrogen",
-              keyEnv: "VERSAILLES_GEMINI_API_KEY", priceIn: 0.30, priceOut: 2.50, priceNote: "unknown price (guard: the highest Gemini lite price)"),
+              keyEnv: "LUMIERE_GEMINI_API_KEY", priceIn: 0.30, priceOut: 2.50, priceNote: "unknown price (guard: the highest Gemini lite price)"),
     Candidate(label: "gemini-4-helium", family: .gemini, baseURL: geminiBase, model: "gemini-4-helium",
-              keyEnv: "VERSAILLES_GEMINI_API_KEY", priceIn: 0.30, priceOut: 2.50, priceNote: "unknown price (guard: the highest Gemini lite price)"),
+              keyEnv: "LUMIERE_GEMINI_API_KEY", priceIn: 0.30, priceOut: 2.50, priceNote: "unknown price (guard: the highest Gemini lite price)"),
     Candidate(label: "gemma-4-26b-a4b (Gemini API)", family: .gemini, baseURL: geminiBase, model: "gemma-4-26b-a4b-it",
-              keyEnv: "VERSAILLES_GEMINI_API_KEY", priceIn: 0.15, priceOut: 0.60, priceNote: "proxy (Vertex price on OpenRouter)"),
+              keyEnv: "LUMIERE_GEMINI_API_KEY", priceIn: 0.15, priceOut: 0.60, priceNote: "proxy (Vertex price on OpenRouter)"),
     // QuebraGalho (OpenAI-compatible; the app already supports it). Prices are proxies from OpenRouter.
     Candidate(label: "qg muse-ember-1.1 (reasoning low)", family: .openAI, baseURL: quebraGalho, model: "muse-ember-1.1",
-              keyEnv: "VERSAILLES_QUEBRAGALHO_API_KEY", extraBodyJSON: "{\"reasoning_effort\":\"low\"}",
+              keyEnv: "LUMIERE_QUEBRAGALHO_API_KEY", extraBodyJSON: "{\"reasoning_effort\":\"low\"}",
               priceIn: 0.07, priceOut: 0.35, priceNote: "proxy (OpenRouter, Meta)", maxTokens: 400),
     Candidate(label: "qg mistral-5-nano", family: .openAI, baseURL: quebraGalho, model: "mistral-5-nano",
-              keyEnv: "VERSAILLES_QUEBRAGALHO_API_KEY", priceIn: 0.052, priceOut: 0.15, priceNote: "proxy (OpenRouter, Mistral)"),
+              keyEnv: "LUMIERE_QUEBRAGALHO_API_KEY", priceIn: 0.052, priceOut: 0.15, priceNote: "proxy (OpenRouter, Mistral)"),
     Candidate(label: "qg gpt-6-luna", family: .openAI, baseURL: quebraGalho, model: "gpt-6-luna",
-              keyEnv: "VERSAILLES_QUEBRAGALHO_API_KEY", priceIn: 0.10, priceOut: 0.50, priceNote: "proxy (OpenRouter, OpenAI)", maxTokens: 400),
+              keyEnv: "LUMIERE_QUEBRAGALHO_API_KEY", priceIn: 0.10, priceOut: 0.50, priceNote: "proxy (OpenRouter, OpenAI)", maxTokens: 400),
     Candidate(label: "qg qwen4-35b-a3b", family: .openAI, baseURL: quebraGalho, model: "qwen4-35b-a3b",
-              keyEnv: "VERSAILLES_QUEBRAGALHO_API_KEY", priceIn: 0.06, priceOut: 0.36, priceNote: "proxy (OpenRouter)", maxTokens: 400),
+              keyEnv: "LUMIERE_QUEBRAGALHO_API_KEY", priceIn: 0.06, priceOut: 0.36, priceNote: "proxy (OpenRouter)", maxTokens: 400),
     Candidate(label: "qg claude-haiku-5.5", family: .openAI, baseURL: quebraGalho, model: "claude-haiku-5.5",
-              keyEnv: "VERSAILLES_QUEBRAGALHO_API_KEY", priceIn: 0.10, priceOut: 0.50, priceNote: "proxy (OpenRouter, Anthropic)"),
+              keyEnv: "LUMIERE_QUEBRAGALHO_API_KEY", priceIn: 0.10, priceOut: 0.50, priceNote: "proxy (OpenRouter, Anthropic)"),
     // OpenRouter, forced onto low-latency providers (no fallback, so a number is that provider's).
     Candidate(label: "or groq gpt-oss-20b (low)", family: .openAI, baseURL: openRouter, model: "openai/gpt-oss-20b",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: route("Groq"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: route("Groq"),
               priceIn: 0.17, priceOut: 0.36, priceNote: "list (OpenRouter, Groq)", maxTokens: 400, reportsCost: true),
     Candidate(label: "or cerebras gpt-oss-120b (low)", family: .openAI, baseURL: openRouter, model: "openai/gpt-oss-120b",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: route("Cerebras"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: route("Cerebras"),
               priceIn: 0.35, priceOut: 0.75, priceNote: "list (OpenRouter, Cerebras)", maxTokens: 400, reportsCost: true),
     Candidate(label: "or sambanova gpt-oss-120b (low)", family: .openAI, baseURL: openRouter, model: "openai/gpt-oss-120b",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: route("SambaNova"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: route("SambaNova"),
               priceIn: 0.14, priceOut: 0.95, priceNote: "list (OpenRouter, SambaNova)", maxTokens: 400, reportsCost: true),
     Candidate(label: "or groq llama-3.1-8b", family: .openAI, baseURL: openRouter, model: "meta-llama/llama-3.1-8b-instruct",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Groq"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Groq"),
               priceIn: 0.05, priceOut: 0.08, priceNote: "list (OpenRouter, Groq)", reportsCost: true),
     Candidate(label: "or fireworks nemotron-3.5-lightning", family: .openAI, baseURL: openRouter, model: "nvidia/nemotron-3.5-lightning",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Fireworks"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Fireworks"),
               priceIn: 0.05, priceOut: 0.20, priceNote: "list (OpenRouter, Fireworks)", maxTokens: 400, reportsCost: true),
     Candidate(label: "or cloudflare gemma-4-26b-a4b", family: .openAI, baseURL: openRouter, model: "google/gemma-4-26b-a4b-it",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Cloudflare"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Cloudflare"),
               priceIn: 0.10, priceOut: 0.30, priceNote: "list (OpenRouter, Cloudflare)", reportsCost: true),
     Candidate(label: "or mistral ministral-3b", family: .openAI, baseURL: openRouter, model: "mistralai/ministral-3b-2512",
-              keyEnv: "VERSAILLES_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Mistral"),
+              keyEnv: "LUMIERE_OPENROUTER_API_KEY", extraBodyJSON: routeNoReasoning("Mistral"),
               priceIn: 0.10, priceOut: 0.10, priceNote: "list (OpenRouter, Mistral)", reportsCost: true),
 ]
 
@@ -106,7 +106,7 @@ let userText = "Escreva uma lista de compras de supermercado com 10 itens, um it
 
 let capCalls = 150
 let capUSD = 0.15
-let dataDir = NSString(string: "~/versailles-data/jev-only-bench").expandingTildeInPath
+let dataDir = NSString(string: "~/lumiere-data/jev-only-bench").expandingTildeInPath
 let logPath = dataDir + "/textgen-calls.jsonl"
 let samplesPath = dataDir + "/textgen-samples.txt"
 
@@ -444,7 +444,7 @@ func printSummary() {
     markdown += markdownRows.sorted { $0.0 < $1.0 }.map(\.1)
     try? (markdown.joined(separator: "\n") + "\n").write(toFile: dataDir + "/textgen-summary.md", atomically: true, encoding: .utf8)
     let total = spent()
-    print(String(format: "\nlog: %d calls, US$ %.5f spent (caps: %d calls, US$ %.2f). Table written to ~/versailles-data/jev-only-bench/textgen-summary.md", total.calls, total.usd, capCalls, capUSD))
+    print(String(format: "\nlog: %d calls, US$ %.5f spent (caps: %d calls, US$ %.2f). Table written to ~/lumiere-data/jev-only-bench/textgen-summary.md", total.calls, total.usd, capCalls, capUSD))
 }
 
 func runCalls(_ c: Candidate, count: Int, gapMs: Int, stopOnFirstError: Bool) async {

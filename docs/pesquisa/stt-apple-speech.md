@@ -2,7 +2,7 @@
 
 **Data:** 19/12/2026 · **Código:** `spikes/SpeechSpike/` (pacote separado, executável `speech-spike`) · **Máquina:** Mac de desenvolvimento, Apple M1 (arm64), macOS 27.3 (build 26C62), Swift 6.4, SDK macOS 27.0
 
-Contexto: a meta do Versailles é reagir em ~300 ms do fim da fala até a ação. O orçamento de latência (`latencia-jev.md`, "Orçamento") supõe **STT final em ≤80 ms** depois do fim da fala, com STT local. Este spike mede se o padrão sem chave — Apple Speech (`SpeechAnalyzer` + `SpeechTranscriber`, macOS 26+) — cabe nesse orçamento, sem microfone (arquivos gerados com `say`).
+Contexto: a meta do Lumiere é reagir em ~300 ms do fim da fala até a ação. O orçamento de latência (`latencia-jev.md`, "Orçamento") supõe **STT final em ≤80 ms** depois do fim da fala, com STT local. Este spike mede se o padrão sem chave — Apple Speech (`SpeechAnalyzer` + `SpeechTranscriber`, macOS 26+) — cabe nesse orçamento, sem microfone (arquivos gerados com `say`).
 
 ## Resumo executivo
 
@@ -128,7 +128,7 @@ Vozes disponíveis nesta máquina: 9 pt-BR e 28 en-US, **todas `q=1`** — não 
 
 - `SFSpeechRecognizer.authorizationStatus()` a partir de um terminal: **`notDetermined`** — o binário CLI nunca disparou o prompt do sistema, e mesmo assim o `SpeechAnalyzer` transcreveu arquivos normalmente. Ou seja: **transcrição por arquivo via `SpeechAnalyzer` não exige a permissão de Reconhecimento de Fala** (o daemon do sistema decide sem prompt para este caminho).
 - Para captura por microfone na Fase 1b, a permissão pertinente é a de **Microfone** (e, conforme o desenho, talvez a de Reconhecimento de Fala para o app empacotado).
-- **O que a pessoa precisa liberar (se o app empacotado pedir):** Ajustes do Sistema → Privacidade e Segurança → **Reconhecimento de Fala** → habilitar o **Versailles** (e Microfone, se aplicável); o binário deste spike (`speech-spike`) não precisa de nada para o caminho `SpeechAnalyzer` por arquivo. Nenhum bloqueio encontrado; nada foi contornado.
+- **O que a pessoa precisa liberar (se o app empacotado pedir):** Ajustes do Sistema → Privacidade e Segurança → **Reconhecimento de Fala** → habilitar o **Lumiere** (e Microfone, se aplicável); o binário deste spike (`speech-spike`) não precisa de nada para o caminho `SpeechAnalyzer` por arquivo. Nenhum bloqueio encontrado; nada foi contornado.
 
 ## 8. Veredito sobre os 80 ms
 
@@ -158,7 +158,7 @@ Sem mudança no número total: o medido confirma a suposição de 80 ms para pt-
 
 ## 10. Detecção de fim de turno (curto, sem medição)
 
-O tempo de silêncio do VAD historicamente domina o fim→ação: um silêncio de 300–500 ms engoliria todo o orçamento acima. Conforme `voz.md` §4, a abordagem do Versailles deve ser em estágios, herdando o desenho do Benson:
+O tempo de silêncio do VAD historicamente domina o fim→ação: um silêncio de 300–500 ms engoliria todo o orçamento acima. Conforme `voz.md` §4, a abordagem do Lumiere deve ser em estágios, herdando o desenho do Benson:
 
 1. **Wake word rápida** (Earlybird, hop de ~80 ms) abre a sessão e mantém o `SpeechAnalyzer` preparado — o `prepare` nunca entra no caminho.
 2. **Silero VAD** (CoreML) decide atividade frame a frame; o fim de turno começa como **timer de silêncio adaptativo** (ex.: 250 ms de silêncio sustentado, encurtando para comandos curtos conhecidos).

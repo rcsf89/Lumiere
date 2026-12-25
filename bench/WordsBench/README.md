@@ -5,9 +5,9 @@ Mede se o Parakeet escreve certo as palavras que a pessoa usa (nomes de apps, de
 `Sources/WordsBench/FromTheApp` tem links para os arquivos do app, então `check` e `cut` medem o código de verdade. Compila só com as ferramentas de linha de comando.
 
 ```sh
-swift build -c release --package-path bench/WordsBench --scratch-path ~/.versailles-build/words-bench
-~/.versailles-build/words-bench/release/words-bench voices --data <pasta>
-~/.versailles-build/words-bench/release/words-bench check --detail --data <pasta> --model <pasta parakeet-ultra-coreml>
+swift build -c release --package-path bench/WordsBench --scratch-path ~/.lumiere-build/words-bench
+~/.lumiere-build/words-bench/release/words-bench voices --data <pasta>
+~/.lumiere-build/words-bench/release/words-bench check --detail --data <pasta> --model <pasta parakeet-ultra-coreml>
 ```
 
 | Comando | O que faz |

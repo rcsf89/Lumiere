@@ -25,7 +25,7 @@ Convenções: **[FATO]** = fonte citada (código Benson, docs oficiais ou mediç
 
 - **[FATO]** WhisperKit expõe **`recommendedModels()` → `ModelSupport`** ("Get locally recommended models
   for current device", DeepWiki) e baixa o modelo recomendado automaticamente quando nenhum é passado
-  (README do WhisperKit). É o precedente direto do onboarding ideal do Versailles: detectar hardware
+  (README do WhisperKit). É o precedente direto do onboarding ideal do Lumiere: detectar hardware
   e baixar o modelo certo **sem o usuário escolher tamanho**.
 - **[FATO]** Parakeet via FluidAudio/Argmax: v2 476 MB "9x faster than Whisper Large v3 Turbo… slightly
   higher accuracy" para inglês; v3 494 MB mesmas velocidades com 25 idiomas (Argmax docs). Sobre
@@ -39,7 +39,7 @@ Convenções: **[FATO]** = fonte citada (código Benson, docs oficiais ou mediç
 - **[FATO]** Benson: **Darian Voice** (binários standalone, pico/nano/clear, 24 kHz) **não versionados
   no git** — a UI exige colocado manualmente em `Resources/Darian/` (MIT; `DarianTTSPlayer.swift:1-33`).
   Como fallback de sistema existe **AVSpeechSynthesizer** (nativo, $0, offline no macOS).
-- **[INFERÊNCIA]** Para o Versailles: AVSpeechSynthesizer como base imediata ($0, zero download) e
+- **[INFERÊNCIA]** Para o Lumiere: AVSpeechSynthesizer como base imediata ($0, zero download) e
   modelo neural local (ex. Kokoro/Piper/KittenTTS via sherpa-onnx/FluidAudio) como upgrade opt-in —
   nenhum dos dois precisa de rede. **[FATO]** Nenhuma fonte primária de TTS 100% local em Swift além do
   AVSpeechSynthesizer apareceu na pesquisa; tratar como lacuna a prospectar, não como fato.
@@ -97,7 +97,7 @@ Dois modos de interação de fato em 2026 **[FATOS]** (Google Live docs, tabelas
   usa o loopback do áudio do sistema (Core Audio Process Tap, macOS 14.2+) como referência; 0% de CPU
   quando desligado ou sem fone conectado. Em telefonia, a ausência de AEC faz o LLM ouvir a si mesmo e
   travar em loop (Forasoft, "pitfall #1") — no desktop, o microfone pode captar o TTS e virar falso turno.
-- **[FATO]** **Barge-in por desenho do Versailles**: em vez de esperar o ecossistema STS, o mic **fica
+- **[FATO]** **Barge-in por desenho do Lumiere**: em vez de esperar o ecossistema STS, o mic **fica
   mudo** enquanto o TTS fala (meio-duplex por construção) e o stop por voz/mouse/teclado é tratado como
   evento físico (`Option+Esc`, `Esc×2`, movimento de mouse — Benson hardware monitor) — a versão "desktop"
   do barge-in, sem depender de detecção de voz sobre a própria voz.
@@ -121,7 +121,7 @@ Evidência de três produtos independentes, mesmo padrão:
    mostra o que cabe, e há estimativa de orçamento de memória no pico.
 4. **[FATO]** WhisperKit já faz a metade disso: `recommendedModels()` + auto-download do recomendado.
 
-### Desenho recomendado para o Versailles **[INFERÊNCIA]**
+### Desenho recomendado para o Lumiere **[INFERÊNCIA]**
 
 1. Detectar chip/RAM/ANE/sistema na primeira tela (`HardwareProfile`).
 2. Recomendar **um** modelo a baixar (p.ex. Parakeet Ultra ~595 MB se ANE+RAM folgam; Whisper

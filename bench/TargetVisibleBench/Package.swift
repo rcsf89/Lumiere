@@ -7,15 +7,15 @@ let package = Package(
     name: "TargetVisibleBench",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "target-visible-bench", targets: ["TargetVisibleBench"])],
-    dependencies: [.package(name: "Versailles", path: "../..")],
+    dependencies: [.package(name: "Lumiere", path: "../..")],
     targets: [
         .executableTarget(
             name: "TargetVisibleBench",
             dependencies: [
-                .product(name: "VersaillesCore", package: "Versailles"),
-                .product(name: "VersaillesPlatform", package: "Versailles"),
-                .product(name: "VersaillesProviders", package: "Versailles"),
-                .product(name: "VersaillesRuntime", package: "Versailles"),
+                .product(name: "LumiereCore", package: "Lumiere"),
+                .product(name: "LumierePlatform", package: "Lumiere"),
+                .product(name: "LumiereProviders", package: "Lumiere"),
+                .product(name: "LumiereRuntime", package: "Lumiere"),
             ],
             path: "Sources/TargetVisibleBench"
         ),

@@ -1,1 +1,1 @@
-../../../../../Sources/VersaillesMac/Speech/Parakeet/ParakeetWindowing.swift
+../../../../../Sources/LumiereMac/Speech/Parakeet/ParakeetWindowing.swift

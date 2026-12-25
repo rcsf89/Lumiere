@@ -1,6 +1,6 @@
 # Execução de ações, entrada sintética e diário
 
-## Executor (`Sources/VersaillesRuntime/Execution/`, portátil)
+## Executor (`Sources/LumiereRuntime/Execution/`, portátil)
 
 - Clique primário simples prefere a ação de acessibilidade (`AXPress` por padrão) quando o elemento a declara; se o elemento não a oferece ou a recusa, clica no centro do frame. Botão direito, do meio ou clique múltiplo vão direto para coordenadas.
 - `drag` sempre tenta soltar o botão, mesmo com falha ou cancelamento depois do `mouseDown`. O `mouseUp` roda fora do cancelamento cooperativo, para o botão não ficar preso.
@@ -11,7 +11,7 @@
 
 ## O que interrompe uma ação
 
-Mouse e teclado reais só interrompem enquanto o Versailles está agindo. Ouvindo, pensando ou aguardando confirmação, mexer no mouse não cancela nada. Esc duas vezes e a voz continuam interrompendo; num laço contínuo, o primeiro Esc já para.
+Mouse e teclado reais só interrompem enquanto o Lumiere está agindo. Ouvindo, pensando ou aguardando confirmação, mexer no mouse não cancela nada. Esc duas vezes e a voz continuam interrompendo; num laço contínuo, o primeiro Esc já para.
 
 ## Entrada sintética (`CGEventInputDriver`)
 
@@ -21,7 +21,7 @@ Mouse e teclado reais só interrompem enquanto o Versailles está agindo. Ouvind
 - O mapa de teclas usa os códigos virtuais ANSI. Em teclados não ANSI (ABNT2, por exemplo) a pontuação pode diferir; a digitação por Unicode contorna isso.
 - Sem permissão de Acessibilidade, a execução falha com `permissionDenied`.
 
-## Diário e desfazer (`Sources/VersaillesCore/Journal/`)
+## Diário e desfazer (`Sources/LumiereCore/Journal/`)
 
 - O diário não guarda o passo cru nem texto digitado: só identificador, origem, risco e uma linha sanitizada (por exemplo, `type (23 chars) @e7`).
 - O valor anterior de um `setValue` fica apenas em memória, embrulhado em `Secret`, com teto de 4096 bytes por entrada. Acima disso não há desfazer.

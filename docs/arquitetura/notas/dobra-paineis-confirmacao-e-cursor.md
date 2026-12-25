@@ -26,4 +26,4 @@ Falta testar fisicamente entre vários monitores e com Reduzir Movimento ligado.
 
 ## Demonstração
 
-`VersaillesApp --demo` roda um ciclo simulado (fala, alvo e envio de e-mail) e encerra. Não abre o microfone, não move o mouse real e não envia nada.
+`LumiereApp --demo` roda um ciclo simulado (fala, alvo e envio de e-mail) e encerra. Não abre o microfone, não move o mouse real e não envia nada.

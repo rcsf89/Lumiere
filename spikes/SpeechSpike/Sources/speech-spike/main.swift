@@ -440,7 +440,7 @@ func runTTSMode() async {
         for (quality, vs) in byQuality.sorted(by: { $0.key < $1.key }) {
             guard let voice = vs.first else { continue }
             let synth = AVSpeechSynthesizer()
-            let text = locId == "pt-BR" ? "Olá, o Versailles está pronto para ajudar." : "Hello, Versailles is ready to help."
+            let text = locId == "pt-BR" ? "Olá, o Lumiere está pronto para ajudar." : "Hello, Lumiere is ready to help."
             let utt = AVSpeechUtterance(string: text)
             utt.voice = voice
             // Measure time to first buffer callback using write(_:toBufferCallback:).
@@ -506,7 +506,7 @@ func runAuthMode() async {
 let args = CommandLine.arguments
 let mode = args.count > 1 ? args[1] : "probe"
 let refPath = envPath("REF", default: FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("versailles-data/speech-spike/reference.json").path)
+    .appendingPathComponent("lumiere-data/speech-spike/reference.json").path)
 let outDir = envPath("OUT", default: "results")
 try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 

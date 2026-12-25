@@ -1,5 +1,5 @@
 import Foundation
-import VersaillesCore
+import LumiereCore
 
 /// Static screen fixture shared by the latency turns (Mail compose window).
 enum BenchFixtures {

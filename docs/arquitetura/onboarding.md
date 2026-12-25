@@ -1,6 +1,6 @@
 # Lógica do onboarding (portátil)
 
-**Alvo:** `VersaillesRuntime/Onboarding/` · **Data:** 19/12/2026
+**Alvo:** `LumiereRuntime/Onboarding/` · **Data:** 19/12/2026
 
 Este documento descreve a máquina de estados portátil (`OnboardingFlow`), a recomendação de voz no estilo Soto (`SpeechRecommendation`), o catálogo de textos (`OnboardingStrings`, em `pt-BR` e `en`) e a persistência do progresso (`OnboardingStateStore`). A tela apenas lê os descritores e dispara as ações.
 
@@ -59,8 +59,8 @@ Recomendação, na ordem:
 
 ## 5. Persistência e retomada (`OnboardingStateStore`)
 
-- Arquivo padrão: `~/Library/Application Support/Versailles/onboarding.json` no macOS; no Linux, `$XDG_CONFIG_HOME/versailles/onboarding.json` ou `~/.config/versailles/onboarding.json` (injetável em testes; resolução em `PortableStorageDirectory`, compartilhada com a configuração).
-- Versionado (`"version": 1`; versão desconhecida lança `VersaillesError.unsupported`).
+- Arquivo padrão: `~/Library/Application Support/Lumiere/onboarding.json` no macOS; no Linux, `$XDG_CONFIG_HOME/lumiere/onboarding.json` ou `~/.config/lumiere/onboarding.json` (injetável em testes; resolução em `PortableStorageDirectory`, compartilhada com a configuração).
+- Versionado (`"version": 1`; versão desconhecida lança `LumiereError.unsupported`).
 - Gravação atômica com permissão `0600` (diretório pai criado com `0700`).
 - Nenhum segredo é gravado no estado — apenas passo atual, passos concluídos/pulados, idioma, status das permissões, motor de voz escolhido, `fastPathOnlyMode`, `configuredDecisionKeyPresent`, atalho global e último resultado do teste de conexão.
 - Para retomar no lançamento do app, basta chamar `try await flow.restoreIfPresent()`.
