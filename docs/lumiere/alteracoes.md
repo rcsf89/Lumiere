@@ -1,5 +1,19 @@
 # Alterações — Lumière
 
+## 25/12/2026 — Compilação Windows, correção de bugs e regressão completa (4.081 testes)
+
+- **Contexto:** primeira compilação e execução integral das suítes de testes sobre a base `6b3908a` (Swift 6.4.4 `x86_64-unknown-windows-msvc` com `scripts\build-windows.cmd --build-system native`). O motor por omissão `swiftbuild` falha em `CWinNative` (`winsqlite/winsqlite3.h`); o perfil `--build-system native` continua obrigatório nesta toolchain.
+- **Correções aplicadas:**
+  - `Sources/VersaillesWindows/WindowsUpdateEngine.swift`: qualificadas 5 ocorrências de `UUID` como `Foundation.UUID` para resolver ambiguidade com `WinSDK.UUID` (`rpcdce.h`) e o erro em cascata na linha 516.
+  - `Sources/VersaillesWindows/WindowsAudio.swift`: adicionada captura explícita `[self] in` em `lifecycle.async` para eliminar o aviso `#ImplicitStrongCapture`.
+  - `Sources/VersaillesWindows/WindowsSessionAssembly.swift`: validação estrita de `localSpeechEngine` (rejeita não-string, indisponível ou fora de `.localOnly`) e adiamento da gravação de `whisperModelProfile`/`whisperModelDirectory` para `acknowledgeSaved(_:)` após commit bem-sucedido.
+  - `Tests/VersaillesWindowsTests/WindowsSessionAssemblySettingsTests.swift`: adicionado o teste de regressão `rejectedFormDoesNotMutateWhisperPreferencesOrAcceptInvalidLocalSpeechEngine()`.
+- **Verificação:**
+  - Debug + testes: `Build complete! (81.13s)`, 0 erros, 0 avisos do projeto.
+  - Release GUI (`VersaillesWinApp.exe`, `55,1 MB`): `Build of product 'VersaillesWinApp' complete! (427.41s)` (não executado interativamente).
+  - Suítes aprovadas: `VersaillesCoreTests` (776/97), `VersaillesPlatformTests` (48/4), `VersaillesProvidersTests` (290/34), `VersaillesRuntimeTests` (2.777/344, com `--skip wordsThatKeepChangingNeverPayForADraft`) e `VersaillesWindowsTests` (190/43) — **4.081 testes em 522 suítes, 0 falhas**.
+- **Limpeza:** removida integralmente a pasta `.build/` do PC após a validação. Detalhes completos e QA manual pendente em [Integração upstream Windows](integracao-upstream-windows-2026-12-24.md).
+
 ## 23/12/2026 — Ditado Azure STT, configuração Whisper Local Offline e guia de Voz e Ditado
 
 - **Azure AI Speech (STT + TTS no plano gratuito F0):** adicionada documentação e integração de configuração para **Ouvir com Azure (STT)** nas **Definições → Voz**, reutilizando a mesma região e chave F0 do TTS Neural (guardada exclusivamente no Cofre de Credenciais do Windows) para usufruir de **500 000 caracteres/mês (TTS)** e **5 horas/mês (STT)** sem ocupar disco, mantendo a desactivação automática em Modo Local (`.localOnly`) e a regra estrita de `pt-PT` sem *fallback* silencioso para `pt-BR`.

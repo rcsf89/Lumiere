@@ -5,6 +5,8 @@
 - [Plano de construção](plano-construcao.md)
 - [Comparação Mac/Windows](relatorio-comparacao.md)
 - [Histórico das alterações](alteracoes.md)
+- [Integração upstream Windows (24–25/12/2026)](integracao-upstream-windows-2026-12-24.md)
+- [Revisão 24/12/2026](revisao-2026-12-24.md)
 - [Testes que faltam fazer](testes-que-faltam-fazer.md)
 
 ## Funcionalidades e segurança

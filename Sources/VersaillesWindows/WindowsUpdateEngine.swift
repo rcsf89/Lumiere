@@ -390,7 +390,7 @@ public enum WindowsUpdateEngineError: Error, Equatable, Sendable {
 /// verification, and isolated recovery checkpoint generation for Windows updates.
 public actor WindowsUpdateEngine {
     public enum PayloadSource: Sendable {
-        case remote(approval: UUID)
+        case remote(approval: Foundation.UUID)
         case localFile(URL)
     }
 
@@ -411,7 +411,7 @@ public actor WindowsUpdateEngine {
     public private(set) var state: State = .idle
 
     private var displayedManifest: WindowsUpdateManifest?
-    private var approval: (id: UUID, manifest: WindowsUpdateManifest, expires: ContinuousClock.Instant)?
+    private var approval: (id: Foundation.UUID, manifest: WindowsUpdateManifest, expires: ContinuousClock.Instant)?
 
     private let pathInspector: any WindowsPathInspecting
     private let authenticodeVerifier: any WindowsAuthenticodeVerifying
@@ -475,7 +475,7 @@ public actor WindowsUpdateEngine {
 
     /// Call only after a user confirms the displayed candidate; never from an automatic check.
     /// No network, disk write, startup registration or installation is performed here.
-    public func confirmDownload(of manifest: WindowsUpdateManifest) throws -> UUID {
+    public func confirmDownload(of manifest: WindowsUpdateManifest) throws -> Foundation.UUID {
         approval = nil
         guard displayedManifest == manifest else {
             throw WindowsUpdateEngineError.remoteConsentRequired
@@ -483,7 +483,7 @@ public actor WindowsUpdateEngine {
         guard authenticodeVerifier.canVerifyDownloadedUpdates else {
             throw WindowsUpdateEngineError.authenticodeVerificationUnavailable
         }
-        let id = UUID()
+        let id = Foundation.UUID()
         approval = (id, manifest, ContinuousClock.now.advanced(by: .seconds(300)))
         return id
     }
@@ -635,7 +635,7 @@ public actor WindowsUpdateEngine {
         formatter.formatOptions = [.withInternetDateTime]
         let checkpoint = WindowsUpdateCheckpoint(
             schemaVersion: WindowsUpdateCheckpoint.currentSchemaVersion,
-            checkpointID: UUID().uuidString.lowercased(),
+            checkpointID: Foundation.UUID().uuidString.lowercased(),
             createdAtISO8601: formatter.string(from: now),
             currentVersion: currentVersion,
             targetVersion: manifest.version,

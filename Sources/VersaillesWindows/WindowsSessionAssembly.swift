@@ -1109,6 +1109,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: Self.imageConsentKey)
         let historyChoice = object["useBrowserHistory"].map { ($0 as? Bool) == true }
+        let requestedWhisperProfile = (object["whisperModelProfile"] as? String).map {
+            WindowsWhisperModelProfile.from(rawOrDefault: $0)
+        }
+        let requestedWhisperDirectory = object["whisperModelDirectory"] as? String
         // Revocations apply even when a later validation fails. A new opt-in waits
         // for the provider configuration to commit; an invalid form must not index history.
         if historyChoice == false {
@@ -1120,6 +1124,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if historyChoice == true {
                 PrivacySettings(useBrowserHistory: true).save()
                 BrowserHistorySites.shared.setupFinished()
+            }
+            if let requestedWhisperProfile {
+                WindowsWhisperLocalPreference.setModelProfile(requestedWhisperProfile)
+            }
+            if let requestedWhisperDirectory {
+                WindowsWhisperLocalPreference.setModelDirectory(requestedWhisperDirectory)
             }
             // swift-corelibs Foundation may defer writing defaults on Windows.
             // Provider JSON and credentials use their own existing writers.
@@ -1174,10 +1184,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         // The field is absent unless the person explicitly changes the local STT selector.
-        let requestedEngine = object["localSpeechEngine"] as? String
-        if let requestedEngine, policy != .localOnly || !WindowsLocalSpeechEngine.canSelect(requestedEngine) {
-            uiHost?.settingsSetTestResult(message: "Este motor local não está disponível nesta versão. Nada foi alterado nos fornecedores.", ok: false)
-            return
+        var requestedEngine: String?
+        if object["localSpeechEngine"] != nil {
+            guard let raw = object["localSpeechEngine"] as? String,
+                  policy == .localOnly,
+                  WindowsLocalSpeechEngine.canSelect(raw) else {
+                uiHost?.settingsSetTestResult(message: "Este motor local não está disponível nesta versão. Nada foi alterado nos fornecedores.", ok: false)
+                return
+            }
+            requestedEngine = raw
         }
         // A draft may read its existing key, but it never writes to the vault or changes consent.
         let priorAzure = Self.azureBinding(for: configuration)
@@ -1211,14 +1226,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             }
         }
         configuration.windowsAzureSpeech = azure
-        if let rawProfile = object["whisperModelProfile"] as? String {
-            WindowsWhisperLocalPreference.setModelProfile(
-                WindowsWhisperModelProfile.from(rawOrDefault: rawProfile)
-            )
-        }
-        if let rawDirectory = object["whisperModelDirectory"] as? String {
-            WindowsWhisperLocalPreference.setModelDirectory(rawDirectory)
-        }
         configuration.sessionProviderPolicy = policy
         if label == "none" || Self.isLocalPreset(label) {
             var selected: ConfiguredProvider?

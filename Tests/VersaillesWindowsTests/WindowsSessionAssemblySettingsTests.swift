@@ -151,4 +151,82 @@ struct WindowsSpeechAndWhisperSettingsTests {
         #expect(state2["whisperModelDirectory"] as? String == whisperDir.path)
         #expect(state2["whisperModelDetected"] == nil)
     }
+
+    @Test func rejectedFormDoesNotMutateWhisperPreferencesOrAcceptInvalidLocalSpeechEngine() async throws {
+        let (assembly, store, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let defaults = UserDefaults.standard
+        let previousProfile = WindowsWhisperLocalPreference.modelProfile()
+        let previousDir = WindowsWhisperLocalPreference.modelDirectory()
+        let previousEngine = defaults.object(forKey: WindowsLocalSpeechEngine.key)
+        defer {
+            WindowsWhisperLocalPreference.setModelProfile(previousProfile)
+            WindowsWhisperLocalPreference.setModelDirectory(previousDir)
+            if let previousEngine {
+                defaults.set(previousEngine, forKey: WindowsLocalSpeechEngine.key)
+            } else {
+                defaults.removeObject(forKey: WindowsLocalSpeechEngine.key)
+            }
+        }
+
+        WindowsWhisperLocalPreference.setModelProfile(.base)
+        WindowsWhisperLocalPreference.setModelDirectory("orig-whisper-dir")
+        defaults.set("whisper", forKey: WindowsLocalSpeechEngine.key)
+
+        let baselineConfig = ProvidersConfiguration(sessionProviderPolicy: .localOnly)
+        try store.save(baselineConfig)
+
+        // 1. Invalid provider form must not mutate Whisper preferences.
+        let invalidProviderPayload: [String: Any] = [
+            "providerType": "invalid-provider",
+            "sessionProviderPolicy": "configured",
+            "whisperModelProfile": WindowsWhisperModelProfile.largeV3TurboQ5.rawValue,
+            "whisperModelDirectory": "should-not-persist",
+        ]
+        let invalidProviderData = try JSONSerialization.data(withJSONObject: invalidProviderPayload)
+        await assembly.applySettings(json: String(decoding: invalidProviderData, as: UTF8.self))
+        #expect(WindowsWhisperLocalPreference.modelProfile() == .base)
+        #expect(WindowsWhisperLocalPreference.modelDirectory() == "orig-whisper-dir")
+        #expect(try store.load() == baselineConfig)
+
+        // 2. Non-string localSpeechEngine must be rejected without mutating saved state.
+        let nonStringEnginePayload: [String: Any] = [
+            "providerType": "none",
+            "sessionProviderPolicy": "localOnly",
+            "localSpeechEngine": 123,
+            "whisperModelProfile": WindowsWhisperModelProfile.smallQ5.rawValue,
+            "whisperModelDirectory": "should-not-persist-engine",
+        ]
+        let nonStringEngineData = try JSONSerialization.data(withJSONObject: nonStringEnginePayload)
+        await assembly.applySettings(json: String(decoding: nonStringEngineData, as: UTF8.self))
+        #expect(WindowsLocalSpeechEngine.savedRaw == "whisper")
+        #expect(WindowsWhisperLocalPreference.modelProfile() == .base)
+        #expect(WindowsWhisperLocalPreference.modelDirectory() == "orig-whisper-dir")
+        #expect(try store.load() == baselineConfig)
+
+        // 3. Unavailable engine in localOnly (when static runtime is absent) must be rejected.
+        if !WindowsLocalSpeechEngine.runtimeAvailable {
+            let unavailablePayload: [String: Any] = [
+                "providerType": "none",
+                "sessionProviderPolicy": "localOnly",
+                "localSpeechEngine": "parakeet-v3",
+            ]
+            let unavailableData = try JSONSerialization.data(withJSONObject: unavailablePayload)
+            await assembly.applySettings(json: String(decoding: unavailableData, as: UTF8.self))
+            #expect(WindowsLocalSpeechEngine.savedRaw == "whisper")
+            #expect(try store.load() == baselineConfig)
+        }
+
+        // 4. localSpeechEngine under configured policy must be rejected.
+        let configuredEnginePayload: [String: Any] = [
+            "providerType": "none",
+            "sessionProviderPolicy": "configured",
+            "localSpeechEngine": "whisper",
+        ]
+        let configuredEngineData = try JSONSerialization.data(withJSONObject: configuredEnginePayload)
+        await assembly.applySettings(json: String(decoding: configuredEngineData, as: UTF8.self))
+        #expect(WindowsLocalSpeechEngine.savedRaw == "whisper")
+        #expect(try store.load() == baselineConfig)
+    }
 }

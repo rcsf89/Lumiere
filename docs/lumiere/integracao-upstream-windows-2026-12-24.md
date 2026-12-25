@@ -17,3 +17,33 @@ As correções passaram a verificação de aplicabilidade e de formatação Git.
 - Para o outro modelo: compilar primeiro a configuracao normal do Windows, executar as suites e regressões novas, incluindo `WindowsEchoReferenceRateTests`, `WindowsApplicationControllerTests`, `WindowsLocalSpeechEngineTests` e `WindowsSessionAssemblySettingsTests`. Testar interface e voz em PT-PT na configuracao real, sem executar no computador pessoal sem autorizacao. Depois seguir [o guia do motor estatico](../windows/local-transducer-build-pt-PT.md) se as dependencias e pesos tiverem sido devidamente aprovados.
 - A validacao foi exclusivamente estatica (`git apply --check`, `git diff --check` e analise sintatica do novo script). Nao houve compilacao, execucao ou testes nesta ronda. A palavra de ativacao sempre ativa e a instalacao de atualizacoes assinadas permanecem desativadas enquanto nao existirem as dependencias, consentimentos e verificacoes de identidade/assinatura exigidos; nao as ativar por omissao. Os modelos nao foram descarregados.
 - A entrega foi autorizada pelo Rui para a branch main do repositorio privado. O checkout pessoal, a maquina virtual e o estado de GitHub Actions nao sao alterados. Nao e uma release nem uma prova de funcionamento.
+
+## Compilação, correções e validação automática — 25/12/2026
+
+Base verificada: `6b3908acd849de89d8d76c7bb7062a66dfa6c119` (incluindo `0927871` e `9dc4d10`), compilada em Windows com **Swift 6.4.4** (`x86_64-unknown-windows-msvc`) através de `scripts\build-windows.cmd` com `--build-system native`.
+
+> Nota de toolchain: o motor por omissão `swiftbuild` no Swift 6.4.4 falha em `CWinNative` (`'winsqlite/winsqlite3.h' file not found`) por não propagar `%INCLUDE%` do MSVC/WinSDK para o `clang.exe`. Como definido em `.github/workflows/ci.yml` e `scripts/package-windows.ps1`, deve usar-se `--build-system native`.
+
+### Bugs e avisos encontrados e corrigidos
+- `Sources/VersaillesWindows/WindowsUpdateEngine.swift`: qualificadas as 5 ocorrências de `UUID` como `Foundation.UUID` (linhas 393, 414, 478, 486 e 638) para eliminar a ambiguidade com `WinSDK.UUID` (`rpcdce.h`) e o erro em cascata em `if case .remote(let id) = payloadSource` (linha 516).
+- `Sources/VersaillesWindows/WindowsAudio.swift`: adicionada captura explícita `[self] in` em `lifecycle.async` (linha 107) para eliminar o aviso `#ImplicitStrongCapture` no Swift 6.4.
+- `Sources/VersaillesWindows/WindowsSessionAssembly.swift`:
+  - `localSpeechEngine`: passou a rejeitar explicitamente qualquer valor não-string ou inválido quando a chave está presente, exigindo `policy == .localOnly` e `WindowsLocalSpeechEngine.canSelect(raw)`.
+  - `whisperModelProfile` e `whisperModelDirectory`: a gravação em `UserDefaults` foi adiada para `acknowledgeSaved(_:)` após commit bem-sucedido, evitando mutação prematura das preferências em formulários rejeitados (mantendo a gravação tanto no caminho `none`/local como no `configured`).
+- `Tests/VersaillesWindowsTests/WindowsSessionAssemblySettingsTests.swift`: adicionado o teste de regressão `rejectedFormDoesNotMutateWhisperPreferencesOrAcceptInvalidLocalSpeechEngine()`, cobrindo formulário inválido com alterações de Whisper, `localSpeechEngine` não-string (`123`), motor indisponível (`parakeet-v3` sem runtime estático) e `localSpeechEngine` sob `sessionProviderPolicy: "configured"`.
+
+### Resultados de compilação e testes
+- **Debug + Testes** (`swift build --build-system native --build-tests`): `Build complete! (81.13s)` — **0 erros** e **0 avisos** do código do projeto (apenas avisos do SDK `WinSDK.swiftmodule`, symlink `.build\debug` e deprecação de `--build-system native`).
+- **Release GUI** (`VersaillesWinApp` com `-Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup`): `Build of product 'VersaillesWinApp' complete! (427.41s)` — `VersaillesWinApp.exe` (`55,1 MB`). Não foi executado interativamente no anfitrião.
+- **Total de testes executados:** **4.081 testes em 522 suítes**, **0 falhas**:
+  - `VersaillesCoreTests`: **776 testes / 97 suítes** (34,409 s)
+  - `VersaillesPlatformTests`: **48 testes / 4 suítes** (0,046 s)
+  - `VersaillesProvidersTests`: **290 testes / 34 suítes** (1,034 s)
+  - `VersaillesRuntimeTests` (`--skip wordsThatKeepChangingNeverPayForADraft`): **2.777 testes / 344 suítes** (37,936 s)
+  - `VersaillesWindowsTests`: **190 testes / 43 suítes** (7,328 s), incluindo `WindowsEchoReferenceRateTests`, `WindowsOfficeAliasTests`, `WindowsApplicationController installed applications`, `WindowsLocalSpeechEngineTests`, `WindowsMicrophoneApartmentTests`, `WindowsSessionAssemblySettingsTests`, `WindowsSpeechAndWhisperSettingsTests`, `WindowsAutoUpdateTests`, `WindowsPreListenRingBuffer`/wake e `WindowsSpeechPause/Resume`.
+
+### Limpeza
+Todos os artefactos de compilação (`.build/`, incluindo `VersaillesWinApp.exe` e binários intermédios/testes) foram apagados do PC após a conclusão e verificação dos testes.
+
+### QA manual ainda pendente
+Continuam por validar em ambiente/VM real: hardware de áudio e perda de microfone, concorrência UIA, aliases de aplicações vs. documentos no sistema real, DPI/acessibilidade, colagem multilinha e foco, transparência/contraste nos 3 temas de barra (`dark`/`system`/`light`), persistência real das preferências em uso diário e compilação/ensaios do backend estático Sherpa-ONNX com modelos aprovados e ditado PT-PT.

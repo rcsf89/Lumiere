@@ -104,7 +104,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
             throw VersaillesError.invalidInput("O formato do microfone não é compatível.")
         }
         let stream: AsyncThrowingStream<AudioChunk, Error> = try await withCheckedThrowingContinuation { pending in
-            lifecycle.async {
+            lifecycle.async { [self] in
                 self.stopActive()
                 let aec = self.hookLock.withLock { self.echoCanceller }
                 aec?.resetForDeviceOrSessionChange()
