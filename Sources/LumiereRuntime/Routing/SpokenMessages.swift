@@ -17,7 +17,8 @@ public enum SpokenMessages: Sendable {
 
     /// The approved element changed, or something else came over it, before the click: nothing was done.
     public static func targetChanged(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages)
+        if isEuropeanPortuguese(preferredLanguages) { return "A janela mudou quando ia clicar. Tenta novamente." }
+        return isPortuguese(preferredLanguages)
             ? "A janela mudou enquanto eu ia clicar. Tente de novo."
             : "The window changed while I was about to click. Try again."
     }
@@ -25,17 +26,20 @@ public enum SpokenMessages: Sendable {
     /// The first Esc while a request runs: stopping takes a second Esc within the window (Esc is not taken from
     /// other apps on one press), and the pill says so while that window is open (test 5.1, 21/12/2026).
     public static func pressEscapeAgainToStop(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "Aperte Esc de novo para parar" : "Press Esc again to stop"
+        if isEuropeanPortuguese(preferredLanguages) { return "Carrega novamente em Esc para parar" }
+        return isPortuguese(preferredLanguages) ? "Aperte Esc de novo para parar" : "Press Esc again to stop"
     }
 
     /// A drag was interrupted halfway and given up (Esc, pointer back to where it began, then released).
     public static func dragStopped(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."
+        if isEuropeanPortuguese(preferredLanguages) { return "Interrompi o arrastamento a meio." }
+        return isPortuguese(preferredLanguages) ? "Parei o arraste no meio." : "I stopped the drag halfway."
     }
 
     /// The result pressed for something asked by name. The title comes from the page: it is only shown.
     public static func playing(title: String, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
         let shown = shortened(title, maxCharacters: 60)
+        if isEuropeanPortuguese(preferredLanguages) { return "A reproduzir: \(shown)" }
         return isPortuguese(preferredLanguages) ? "Tocando: \(shown)" : "Playing: \(shown)"
     }
 
@@ -55,6 +59,7 @@ public enum SpokenMessages: Sendable {
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
         let shown = shortened(name, maxCharacters: 60)
+        if isEuropeanPortuguese(preferredLanguages) { return "Não encontrei a aplicação “\(shown)”." }
         return isPortuguese(preferredLanguages)
             ? "Não achei o app “\(shown)”."
             : "I could not find the app “\(shown)”."
@@ -66,6 +71,7 @@ public enum SpokenMessages: Sendable {
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
         let shown = shortened(name, maxCharacters: 60)
+        if isEuropeanPortuguese(preferredLanguages) { return "A aplicação “\(shown)” não está aberta." }
         return isPortuguese(preferredLanguages)
             ? "O app “\(shown)” não está aberto."
             : "The app “\(shown)” is not open."
@@ -77,6 +83,7 @@ public enum SpokenMessages: Sendable {
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
         _ = scheme
+        if isEuropeanPortuguese(preferredLanguages) { return "Só abro endereços web (http e https)." }
         return isPortuguese(preferredLanguages)
             ? "Só abro endereços de site (http e https)."
             : "I only open web addresses (http and https)."
@@ -238,7 +245,11 @@ public enum SpokenMessages: Sendable {
     ) -> String {
         let portuguese = isPortuguese(preferredLanguages)
         guard let shortcut, let words else {
+            if isEuropeanPortuguese(preferredLanguages) { return "Para confirmar, clica no botão" }
             return portuguese ? "Para confirmar, clique no botão" : "To confirm, click the button"
+        }
+        if isEuropeanPortuguese(preferredLanguages) {
+            return "Clica no botão ou mantém \(shortcut) premido e diz “\(words)”"
         }
         return portuguese ? "Clique no botão ou segure \(shortcut) e diga “\(words)”"
             : "Click the button, or hold \(shortcut) and say “\(words)”"
@@ -246,7 +257,8 @@ public enum SpokenMessages: Sendable {
 
     /// A yes that would count after the name.
     public static func howToConfirm(calling name: String, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "Clique no botão ou diga “\(name), confirmar”" : "Click the button, or say “\(name), confirm”"
+        if isEuropeanPortuguese(preferredLanguages) { return "Clica no botão ou diz “\(name), confirmar”" }
+        return isPortuguese(preferredLanguages) ? "Clique no botão ou diga “\(name), confirmar”" : "Click the button, or say “\(name), confirm”"
     }
 
     /// Under a question that a voice can answer: the two buttons, in the words they show, after the name when it takes one.
@@ -260,7 +272,8 @@ public enum SpokenMessages: Sendable {
     public static func answerWithTheShortcut(
         _ shortcut: String, saying words: String, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
-        isPortuguese(preferredLanguages) ? "Segure \(shortcut) e diga “\(words)”" : "Hold \(shortcut) and say “\(words)”"
+        if isEuropeanPortuguese(preferredLanguages) { return "Mantém \(shortcut) premido e diz “\(words)”" }
+        return isPortuguese(preferredLanguages) ? "Segure \(shortcut) e diga “\(words)”" : "Hold \(shortcut) and say “\(words)”"
     }
 
     /// The answer came after the question's time was over.
@@ -295,6 +308,7 @@ public enum SpokenMessages: Sendable {
     public static func requestNotUnderstood(heard: String, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
         let shown = shortened(heard.trimmingCharacters(in: .whitespacesAndNewlines), maxCharacters: 60)
         guard !shown.isEmpty else { return notARequest(.nothingHeard, preferredLanguages: preferredLanguages) }
+        if isEuropeanPortuguese(preferredLanguages) { return "Não percebi o pedido “\(shown)”. Não fiz nada." }
         return isPortuguese(preferredLanguages)
             ? "Não entendi o pedido “\(shown)”. Não fiz nada."
             : "I didn't understand the request “\(shown)”. I did nothing."
@@ -447,6 +461,13 @@ public enum SpokenMessages: Sendable {
         _ reason: NotARequestReason,
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
+        if isEuropeanPortuguese(preferredLanguages) {
+            return switch reason {
+            case .nothingHeard: "Não ouvi nenhum pedido. Mantém o atalho premido e diz o que queres fazer, por exemplo: “abre o Notas”."
+            case .incomplete: "O pedido ficou a meio. Repete-o por inteiro, por exemplo: “abre o Notas”."
+            case .notACommand: "Não percebi isso como um pedido. Começa por dizer o que queres fazer, por exemplo: “abre o Notas e escreve…”."
+            }
+        }
         let pt = isPortuguese(preferredLanguages)
         switch reason {
         case .nothingHeard:
@@ -470,7 +491,10 @@ public enum SpokenMessages: Sendable {
         _ name: String,
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String {
-        isPortuguese(preferredLanguages)
+        if isEuropeanPortuguese(preferredLanguages) {
+            return "A aplicação \(name) não ficou em primeiro plano a tempo, por isso não usei o atalho. Tenta novamente."
+        }
+        return isPortuguese(preferredLanguages)
             ? "O app \(name) não ficou na frente a tempo, então não usei o atalho. Tente de novo."
             : "\(name) did not come to the front in time, so I did not use the shortcut. Try again."
     }
@@ -505,7 +529,8 @@ public enum SpokenMessages: Sendable {
     }
 
     public static func searchedInBrowser(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
+        if isEuropeanPortuguese(preferredLanguages) { return "Fiz a pesquisa no navegador" }
+        return isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
     }
 
     /// The app in front could not be read (it may be Lumiere itself), so there is nothing to plan from.
@@ -558,7 +583,8 @@ public enum SpokenMessages: Sendable {
     /// The plan wrote into an item that was already open when the request asked for a new one (M8), and the
     /// one new round did not make the item first: nothing was written.
     public static func newItemNotCreated(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages)
+        if isEuropeanPortuguese(preferredLanguages) { return "Não consegui criar o novo item, por isso não escrevi no que já estava aberto." }
+        return isPortuguese(preferredLanguages)
             ? "Não consegui criar o item novo, então não escrevi no que já estava aberto."
             : "I couldn't create the new item, so I didn't write into the one already open."
     }
@@ -639,6 +665,11 @@ public enum SpokenMessages: Sendable {
 
     /// The model asked for a step more times than the request: it ran as many as were asked, and the person can ask for more.
     public static func repeatedOnce(times: Int = 1, preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
+        if isEuropeanPortuguese(preferredLanguages) {
+            return times == 1
+                ? "Fiz isso apenas uma vez. Se querias repetir, volta a pedir."
+                : "Fiz isso \(times) vezes, como pediste. Se querias repetir mais vezes, volta a pedir."
+        }
         guard times == 1 else {
             return isPortuguese(preferredLanguages)
                 ? "Fiz isso \(times) vezes, como você pediu. Se era para repetir mais, peça de novo."
@@ -652,7 +683,8 @@ public enum SpokenMessages: Sendable {
     /// The text was written into a field, and right after it the field did not hold it (N3): it lost the focus or
     /// cleared itself. Starts with "Não consegui", so the end of the turn says it as it is (M13).
     public static func textNotKept(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
-        isPortuguese(preferredLanguages)
+        if isEuropeanPortuguese(preferredLanguages) { return "Não consegui manter o texto no campo: ficou vazio ou não mudou." }
+        return isPortuguese(preferredLanguages)
             ? "Não consegui deixar o texto no campo: ele ficou vazio ou não mudou."
             : "I couldn't keep the text in the field: it ended up empty or unchanged."
     }

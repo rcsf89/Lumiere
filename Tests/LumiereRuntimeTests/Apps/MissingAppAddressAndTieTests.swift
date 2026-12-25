@@ -70,8 +70,7 @@ struct MissingAppAddressAndTieTests {
             Issue.record("expected the not-found answer, got \(route)")
             return
         }
-        #expect(message == "Não achei o app “Photoshop Mágico”."
-            || message == "I could not find the app “Photoshop Mágico”.")
+        #expect(message == SpokenMessages.applicationNotFound(name: "Photoshop Mágico"))
     }
 
     @Test func theMessageNamesTheAppInQuotesInBothLanguages() {
