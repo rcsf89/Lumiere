@@ -386,10 +386,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let recentRequest: RecentRequest
         let locale: String
         let vision: Bool
+        let listeningMonitor = WindowsSessionMonitorLifetime()
     }
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
-    private var listeningTask: Task<Void, Never>?
     /// Protects the current claim and revocation. Never held across an await.
     private let sessionLock = NSLock()
     private let stateLock = NSLock()
@@ -633,7 +633,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             sessionResources = nil
             return retired
         }
-        listeningTask?.cancel()
+        retired.resources?.listeningMonitor.retire()
         listeningVolume.giveBackBeforeQuitting()
         // Purge this coordinator's context, not a shared object the replacement could be using.
         retired.resources?.recentRequest.forget()
@@ -701,14 +701,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         listeningVolume.recover()
         let events = await eventBus.subscribe()
         guard boundary.isActive, isSessionAvailable else { return }
-        listeningTask?.cancel()
-        listeningTask = Task { [listeningVolume] in
+        let monitor = built.resources.listeningMonitor.start { [listeningVolume] in
             for await event in events {
                 guard boundary.isActive, !Task.isCancelled else { break }
                 guard case let .stateChanged(state) = event else { continue }
                 if state == .listening { listeningVolume.listeningBegan() } else { listeningVolume.listeningEnded() }
             }
         }
+        guard monitor != nil, boundary.isActive, isSessionAvailable else { return }
         await coordinator.start(monitorVoice: true)
     }
 
