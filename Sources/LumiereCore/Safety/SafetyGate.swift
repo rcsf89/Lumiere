@@ -162,8 +162,9 @@ public struct SafetyGate: Sendable {
         }
         // A follow request never silently starts a paid subscription, even if the category was muted.
         let paidFollow = reasons.contains(.payment) && SubscriptionChargeGuard.activatesPaidControl(step.action, target: context.target)
-        if verdict == .allow, paidFollow { verdict = .confirm }
-        let forcePhysicalNoVoice = paidFollow || SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
+        let keyboardCommit = RiskClassifier.keyboardActivationNeedsConfirmation(step, context: context, policy: policy)
+        if verdict == .allow, paidFollow || keyboardCommit { verdict = .confirm }
+        let forcePhysicalNoVoice = paidFollow || keyboardCommit || SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil
                 && context.target.element != nil
                 && SafetyTextAnalysis.requiresResolvedTarget(step.action))
@@ -180,7 +181,7 @@ public struct SafetyGate: Sendable {
             applicationNameFromUserRequest: applicationNameFromUserRequest
         )
         // A question the person chose in Ajustes is asked every time, never remembered for the session.
-        let sessionRememberAllowed = !paidFollow && !applicationAlwaysConfirms && !preferenceChanged && allowsSessionRemember(
+        let sessionRememberAllowed = !paidFollow && !keyboardCommit && !applicationAlwaysConfirms && !preferenceChanged && allowsSessionRemember(
             step: step,
             context: context,
             risk: risk,

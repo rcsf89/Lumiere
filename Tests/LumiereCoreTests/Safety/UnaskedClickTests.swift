@@ -22,6 +22,50 @@ private enum Screen {
     }
 }
 
+@Suite("Keyboard activation cannot evade button risk")
+struct KeyboardActivationRiskTests {
+    @Test(arguments: ["Comprar", "Pagar", "Send message", "Delete permanently", "Install"])
+    func keysKeepAtLeastTheRiskOfTheClick(_ title: String) throws {
+        let app = AppRef(bundleID: "example.test", name: "Teste", pid: 7)
+        let element = ScreenElement(id: ElementID(rawValue: "e1"), role: .button,
+            rawRole: "AXButton", label: title, isEnabled: true, isFocused: true, app: app)
+        let context = SafetyContext(target: TargetContext(app: app, element: element), now: Date())
+        let click = RiskClassifier.classify(step: ActionStep(id: UUID(),
+            action: .click(target: .focused, button: .left, count: 1), origin: .fastPath), context: context)
+        for key in ["space", "return"] {
+            let step = ActionStep(id: UUID(), action: .press(try KeyCombo(key: key)), origin: .fastPath)
+            let pressed = RiskClassifier.classify(step: step, context: context)
+            #expect(pressed.risk >= click.risk)
+            #expect(Set(click.reasons).isSubset(of: Set(pressed.reasons)))
+            let result = SafetyGate().evaluate(step: step, context: context, taint: .clean,
+                asksBefore: [], requestText: "Carrega em \(key)")
+            #expect(result.verdict != .allow)
+            #expect(!result.sessionRememberAllowed && !result.voiceConfirmationAllowed)
+        }
+    }
+
+    @Test func coordinateTypingCannotClickAButton() {
+        let app = AppRef(bundleID: "example.test", name: "Teste", pid: 7)
+        let element = ScreenElement(id: ElementID(rawValue: "e1"), role: .button, rawRole: "AXButton", label: "Pagar", app: app)
+        let context = SafetyContext(target: TargetContext(app: app, element: element), now: Date())
+        let step = ActionStep(id: UUID(), action: .typeText(text: "texto", into: .point(Point(x: 10, y: 10))), origin: .fastPath)
+        #expect(RiskClassifier.classify(step: step, context: context).risk == .blocked)
+    }
+
+    @Test func ordinaryEditingAndSafeControlsKeepTheirRules() throws {
+        let app = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 7)
+        for (role, title) in [(ElementRole.textField, "Comprar"), (.button, "Next page")] {
+            let element = ScreenElement(id: ElementID(rawValue: "e1"), role: role, rawRole: "AX",
+                label: title, isEnabled: true, isFocused: true, app: app)
+            let context = SafetyContext(target: TargetContext(app: app, element: element, sensitiveFlows: [.plainReturn]), now: Date())
+            for key in ["space", "return"] {
+                let step = ActionStep(id: UUID(), action: .press(try KeyCombo(key: key)), origin: .fastPath)
+                #expect(RiskClassifier.classify(step: step, context: context).risk == .low)
+            }
+        }
+    }
+}
+
 @Suite("The application decides in an installer, not the word on the button")
 struct InstallerButtonTests {
     static let installers = [

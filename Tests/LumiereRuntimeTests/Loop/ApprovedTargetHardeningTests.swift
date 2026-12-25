@@ -314,6 +314,33 @@ struct ApprovedPlaceTests {
         #expect(input.recordedPrimitives().isEmpty)
     }
 
+    @Test func typingAtAButtonNeverActivatesIt() async {
+        let reader = liveReader()
+        let approved = reader.capture().named("Arquivar")
+        let input = FakeInputDriver()
+        let result = await makeExecutor(reader, input: input).executeStep(
+            LoopTestFixtures.step(.typeText(text: "texto", into: .point(archiveFrame.center))),
+            approvedTarget: approved
+        )
+        #expect(result.outcome != .success)
+        #expect(!result.effectApplied)
+        #expect(input.recordedPrimitives().isEmpty)
+    }
+
+    @Test func failedFocusOnAButtonNeverFallsBackToClick() async throws {
+        let reader = liveReader()
+        let approved = try #require(reader.capture().named("Arquivar"))
+        reader.withState { $0.focusError = .invalidInput("not settable") }
+        let input = FakeInputDriver()
+        let result = await makeExecutor(reader, input: input).executeStep(
+            LoopTestFixtures.step(.typeText(text: "texto", into: .element(approved.id))),
+            approvedTarget: approved
+        )
+        #expect(result.outcome != .success)
+        #expect(!result.effectApplied)
+        #expect(input.recordedPrimitives().isEmpty)
+    }
+
     /// V3: the click lands on the approved field, and the text goes there only once it has the focus.
     @Test(arguments: [true, false])
     func typingAtAPointChecksTheFocusAfterTheClick(_ clickMovesFocus: Bool) async {

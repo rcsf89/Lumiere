@@ -1091,9 +1091,11 @@ public struct ActionExecutor: Sendable {
         at point: Point,
         on element: ScreenElement?,
         pulse: Bool,
+        textFocusOnly: Bool = false,
         context: StepContext
     ) async throws -> ScreenElement? {
-        try await mouse({ _ in primitive }, at: point, orElse: .nowhere, on: element, pulse: pulse, context: context)
+        try await mouse({ _ in primitive }, at: point, orElse: .nowhere, on: element, pulse: pulse,
+                        textFocusOnly: textFocusOnly, context: context)
     }
 
     /// Where else the mouse may act when another window is over the point.
@@ -1113,6 +1115,7 @@ public struct ActionExecutor: Sendable {
         orElse elsewhere: Elsewhere,
         on element: ScreenElement?,
         pulse: Bool,
+        textFocusOnly: Bool = false,
         context: StepContext
     ) async throws -> ScreenElement? {
         var point = wanted
@@ -1155,6 +1158,17 @@ public struct ActionExecutor: Sendable {
                 live = try await confirmPoint(point, reaches: element)
             } catch ApprovedElementError.covered {
                 throw ApprovedElementError.covered(id)
+            }
+        }
+        // Typing may focus a field by clicking it, never activate another control as a side effect.
+        // Check the pinned live target after the normal coverage checks and before dispatch.
+        if textFocusOnly {
+            guard let element, let live,
+                  [ElementRole.textField, .textArea, .comboBox].contains(element.role),
+                  [ElementRole.textField, .textArea, .comboBox].contains(live.role),
+                  !ObservationValuePolicy.isSecureSingleElement(element),
+                  !ObservationValuePolicy.isSecureSingleElement(live) else {
+                throw TargetResolutionError.noFocusedElement
             }
         }
         try Task.checkCancellation()
@@ -1611,7 +1625,8 @@ public struct ActionExecutor: Sendable {
         case let .point(point):
             guard let approved = context.approvedTarget else { throw TargetResolutionError.noFocusedElement }
             let live = try await mouse(
-                .click(button: .left, at: point, count: 1), at: point, on: approved, pulse: true, context: context
+                .click(button: .left, at: point, count: 1), at: point, on: approved, pulse: true,
+                textFocusOnly: true, context: context
             )
             await context.tracker.markEffectApplied()
             return live ?? approved
@@ -1641,6 +1656,7 @@ public struct ActionExecutor: Sendable {
                     at: frame.center,
                     on: element,
                     pulse: true,
+                    textFocusOnly: true,
                     context: context
                 )
                 await context.tracker.markEffectApplied()

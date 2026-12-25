@@ -21,6 +21,12 @@ public enum RiskClassifier {
             return (.blocked, SafetyEvaluation.uniqued(blockedReasons))
         }
 
+        if case let .typeText(_, destination) = step.action, case .point? = destination,
+           let element = context.target.element, !SafetyTextAnalysis.isNonSecureInputField(element) {
+            // Focusing a text field is not permission to click a button, link or unknown control.
+            return (.blocked, [.unresolvedEffectiveInput])
+        }
+
         var (risk, reasons) = classifyUnblocked(
             step: step,
             context: context,
@@ -33,6 +39,15 @@ public enum RiskClassifier {
         if SubscriptionChargeGuard.activatesPaidControl(step.action, target: context.target) {
             risk = max(risk, .high)
             reasons.append(.payment)
+        }
+
+        // Return and Space can invoke a focussed actionable control, just as a click does.
+        if let activation = keyboardActivation(step, target: context.target) {
+            let clickBlocks = AbsoluteBlockDetector.evaluate(step: activation, context: context)
+            if !clickBlocks.isEmpty { return (.blocked, SafetyEvaluation.uniqued(reasons + clickBlocks)) }
+            let click = classifyClick(step: activation, context: context)
+            risk = max(risk, click.0)
+            reasons += click.1
         }
 
         // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
@@ -421,6 +436,26 @@ public enum RiskClassifier {
             return (.high, [.shellWrite])
         }
         return (.high, [.shellWrite])
+    }
+
+    private static func keyboardActivation(_ step: ActionStep, target: TargetContext) -> ActionStep? {
+        guard !target.isShellSurface, let element = target.element, element.isEnabled,
+              case let .press(key) = step.action, key.modifiers.isEmpty,
+              ["return", "enter", "space"].contains(key.key) else { return nil }
+        guard [.button, .link, .menuItem, .checkbox, .radio, .popUpButton].contains(element.role)
+            || ["axbutton", "axlink", "axmenuitem", "axcheckbox", "axradiobutton", "axpopupbutton"].contains(element.rawRole.lowercased())
+            else { return nil }
+        var click = step
+        click.action = .click(target: .focused, button: .left, count: 1)
+        return click
+    }
+
+    /// A keyboard command that newly acquires a consequential effect cannot inherit a muted click category.
+    static func keyboardActivationNeedsConfirmation(_ step: ActionStep, context: SafetyContext, policy: SafetyPolicy) -> Bool {
+        guard let activation = keyboardActivation(step, target: context.target), case let .press(key) = step.action else { return false }
+        let plain = classifyPress(key, step: step, context: context, policy: policy)
+        let click = classifyClick(step: activation, context: context)
+        return click.0 >= .medium && (click.0 > plain.0 || !Set(click.1).isSubset(of: Set(plain.1)))
     }
 
     private static func classifyPress(
