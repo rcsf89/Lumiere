@@ -203,7 +203,10 @@ extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size
         params.print_timestamps = false;
         params.temperature = 0.0f;
         params.temperature_inc = 0.0f;
-        params.initial_prompt = u8"Português de Portugal: ecrã, ficheiro, separador, rato, telemóvel.";
+        // The C API accepts UTF-8 bytes through const char*, while a C++20
+        // u8 literal has char8_t elements. A char view of this static literal
+        // preserves its exact UTF-8 spelling and lifetime across inference.
+        params.initial_prompt = reinterpret_cast<const char*>(u8"Português de Portugal: ecrã, ficheiro, separador, rato, telemóvel.");
         params.vad = false; // no additional unprovisioned model
         params.abort_callback = shouldAbort;
         params.abort_callback_user_data = &abort;
