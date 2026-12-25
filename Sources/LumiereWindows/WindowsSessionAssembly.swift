@@ -306,6 +306,10 @@ private final class WindowsAssemblySessionGate: @unchecked Sendable {
         lock.withLock { (available, epoch) }
     }
 
+    func acceptsActivation(epoch expected: UInt64) -> Bool {
+        lock.withLock { available && epoch == expected }
+    }
+
     func setAvailable(_ value: Bool) {
         lock.withLock {
             guard available != value else { return }
@@ -508,8 +512,21 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// are cleared first (only while available). Reload/settings/unlock
     /// never call this.
     public func start() async {
-        guard await resumeAfterExplicitActivation() else { return }
-        await ensureSession()
+        guard let epoch = activationEpoch(admission: nil),
+              await resumeAfterExplicitActivation(epoch: epoch) else { return }
+        await ensureSession(expectedActivationEpoch: epoch)
+    }
+
+    /// The order matters: take an assembly snapshot before validating the
+    /// shell ticket. If a fence straddles either check, the old shell ticket
+    /// fails or the captured assembly epoch is stale. Never acquire the
+    /// mirror lock while holding sessionLock. A direct CLI invocation has no
+    /// shell ticket but still keeps the epoch sampled at its own entry.
+    private func activationEpoch(admission: WindowsExplicitActivationTicket?) -> UInt64? {
+        let snapshot = sessionGate.snapshot
+        guard snapshot.available, (admission?.isCurrent ?? true),
+              sessionGate.acceptsActivation(epoch: snapshot.epoch) else { return nil }
+        return snapshot.epoch
     }
 
     /// Clears the microphone suspension latches for one explicit user
@@ -523,20 +540,17 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// unlocked session. Clearing a latch opens nothing by itself. Wake
     /// listening has no controller wired into this assembly, so there is
     /// no `allowExplicitArm` to call here.
-    private func resumeAfterExplicitActivation() async -> Bool {
-        let snapshot = sessionGate.snapshot
-        guard snapshot.available, isSessionAvailable else { return false }
+    private func resumeAfterExplicitActivation(epoch: UInt64) async -> Bool {
+        guard sessionGate.acceptsActivation(epoch: epoch), isSessionAvailable else { return false }
         // A suspension still on its way must land before the resume, or it
         // would latch the microphone shut after this activation cleared it.
         if let suspension = sessionLock.withLock({ microphoneSuspension }) {
             await suspension.value
         }
-        guard sessionGate.snapshot.available, sessionGate.snapshot.epoch == snapshot.epoch,
-              isSessionAvailable else { return false }
+        guard sessionGate.acceptsActivation(epoch: epoch), isSessionAvailable else { return false }
         microphone.allowExplicitStart()
         await listening.resumeAfterExplicitActivation()
-        guard sessionGate.snapshot.available, sessionGate.snapshot.epoch == snapshot.epoch,
-              isSessionAvailable else {
+        guard sessionGate.acceptsActivation(epoch: epoch), isSessionAvailable else {
             microphone.suspendAndStop()
             await listening.suspend()
             return false
@@ -664,8 +678,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if retired.hadSession { await ensureSession(expectedGeneration: retired.generation) }
     }
 
-    private func ensureSession(expectedGeneration: UInt64? = nil) async {
+    private func ensureSession(expectedGeneration: UInt64? = nil, expectedActivationEpoch: UInt64? = nil) async {
         let candidate = sessionLock.withLock { () -> (Foundation.UUID, WindowsSessionBoundary)? in
+            if let expectedActivationEpoch, !sessionGate.acceptsActivation(epoch: expectedActivationEpoch) { return nil }
             guard sessionAvailable, session == nil, retiringSessions == 0, !settingsChanging,
                   expectedGeneration == nil || expectedGeneration == sessionGeneration else { return nil }
             let id = Foundation.UUID(), boundary = WindowsSessionBoundary(generation: sessionGeneration)
@@ -677,6 +692,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let claimed = sessionLock.withLock { () -> Bool in
             let stillBuilding = building.removeValue(forKey: id) != nil
             guard stillBuilding, sessionAvailable, session == nil, retiringSessions == 0, !settingsChanging,
+                  (expectedActivationEpoch.map { sessionGate.acceptsActivation(epoch: $0) } ?? true),
                   boundary.generation == sessionGeneration,
                   boundary.activate(vision: built.resources.vision) else {
                 boundary.revoke()
@@ -1057,19 +1073,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Runs one finalized text turn to completion (typed into the invocation
     /// bar path uses `FastPathEngine.typedProviderID` so it is always
     /// addressed to the assistant).
-    public func submitText(_ text: String) async {
-        guard isSessionAvailable else { return }
+    public func submitText(_ text: String, admission: WindowsExplicitActivationTicket? = nil) async {
+        guard let epoch = activationEpoch(admission: admission) else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         // Explicit activation: building the coordinator starts voice
         // monitoring, which may open the microphone, so clear the
         // suspension latches before `ensureSession` (available only).
-        guard await resumeAfterExplicitActivation() else { return }
-        await ensureSession()
-        // Re-check after the await: a fence during the build retired the
-        // coordinator, and this turn must not reach it or any successor.
+        guard await resumeAfterExplicitActivation(epoch: epoch) else { return }
+        await ensureSession(expectedActivationEpoch: epoch)
+        // Re-check the exact admitted epoch under the claim lock: a later
+        // active coordinator is not proof this invocation survived a fence.
         guard let (session, resources) = sessionLock.withLock({ () -> (SessionCoordinator, SessionResources)? in
-            guard sessionAvailable, let session, let sessionResources,
+            guard sessionAvailable, sessionGate.acceptsActivation(epoch: epoch), let session, let sessionResources,
                   sessionResources.boundary.isActive else { return nil }
             return (session, sessionResources)
         }) else { return }
@@ -1089,15 +1105,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Starts a voice listening turn. Gated on Windows-session availability
     /// before and after building, so a lock fence during the build cannot
     /// open the microphone on the retired coordinator.
-    public func startListening() async {
-        guard isSessionAvailable else { return }
-        // Explicit activation (also the toggle-to-start path; toggle-to-stop
-        // goes through `stopListening` and never resumes): clear the
-        // suspension latches before building/beginning, available only.
-        guard await resumeAfterExplicitActivation() else { return }
-        await ensureSession()
+    public func startListening(admission: WindowsExplicitActivationTicket? = nil) async {
+        guard let epoch = activationEpoch(admission: admission) else { return }
+        await startListening(epoch: epoch)
+    }
+
+    private func startListening(epoch: UInt64) async {
+        // Explicit activation (also the toggle-to-start path): clear the
+        // suspension latches before building/beginning, in the same epoch.
+        guard await resumeAfterExplicitActivation(epoch: epoch) else { return }
+        await ensureSession(expectedActivationEpoch: epoch)
         let session = sessionLock.withLock { () -> SessionCoordinator? in
-            guard sessionAvailable, let session,
+            guard sessionAvailable, sessionGate.acceptsActivation(epoch: epoch), let session,
                   sessionResources?.boundary.isActive == true else { return nil }
             return session
         }
@@ -1110,11 +1129,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     /// Listening when idle/thinking, stopped when listening.
-    public func toggleListening() async {
-        if await currentSession()?.isStartingOrListening == true {
-            await stopListening()
+    public func toggleListening(admission: WindowsExplicitActivationTicket? = nil) async {
+        guard let epoch = activationEpoch(admission: admission) else { return }
+        let current = sessionLock.withLock { () -> SessionCoordinator? in
+            guard sessionAvailable, sessionGate.acceptsActivation(epoch: epoch) else { return nil }
+            return session
+        }
+        if let current, await current.isStartingOrListening {
+            guard sessionGate.acceptsActivation(epoch: epoch) else { return }
+            // Stop the same coordinator, never a successor looked up after
+            // the await. Explicit Stop itself remains exempt from admission.
+            await current.interrupt(source: .ui)
         } else {
-            await startListening()
+            await startListening(epoch: epoch)
         }
     }
 

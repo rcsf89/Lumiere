@@ -58,6 +58,10 @@ private final class ExistingAssembly: @unchecked Sendable {
 
     var currentEpoch: UInt64 { lock.withLock { epoch } }
 
+    func acceptsActivation(epoch expected: UInt64) -> Bool {
+        lock.withLock { available && epoch == expected }
+    }
+
     func routeSessionAvailability(_ value: Bool) {
         lock.withLock {
             guard value != available else { return }
@@ -100,30 +104,36 @@ private final class DesktopShell: Sendable {
 
     /// Reserve synchronously on the native UI callback, not after launching the Task.
     private func runReal(_ operation: WindowsTrainingAdmission.RealOperation, create: Bool,
-                         work: @escaping @Sendable (WindowsSessionAssembly?) async -> Bool) {
+                         work: @escaping @Sendable (WindowsSessionAssembly?, WindowsExplicitActivationTicket) async -> Bool) {
         let epoch = existingAssembly.currentEpoch
         guard let ticket = admission.beginReal(operation) else { return }
-        Task { [slot = realSession, gate = admission, mirror = existingAssembly] in
+        // Capture at native admission, not when the asynchronous work starts.
+        // The assembly verifies this outside its locks, then keeps its own
+        // availability epoch across every await of the explicit activation.
+        let activation = WindowsExplicitActivationTicket(epoch: epoch) { [mirror = existingAssembly, gate = admission] expected in
+            gate.acceptsRealWork(ticket) && mirror.acceptsActivation(epoch: expected)
+        }
+        Task { [slot = realSession, gate = admission] in
             // Admitted before a lock fence but not yet run: do not create
             // the assembly or start work while the session is unavailable,
             // nor after a later unlock (epoch moved): that invocation was
             // made before the lock and needs a fresh explicit one. Stop
             // always proceeds, and never creates.
-            guard operation == .stop || (gate.isSessionAvailable && mirror.currentEpoch == epoch) else {
+            guard operation == .stop || activation.isCurrent else {
                 gate.finishReal(ticket)
                 return
             }
             let session: DesktopSession?
             if create {
-                session = await slot.obtainForRealWork()
+                session = await slot.obtainForRealWork(admission: activation)
             } else {
                 session = await slot.existing()
             }
-            guard operation == .stop || (gate.isSessionAvailable && mirror.currentEpoch == epoch) else {
+            guard operation == .stop || activation.isCurrent else {
                 gate.finishReal(ticket)
                 return
             }
-            let voiceStopped = await work(session?.assembly)
+            let voiceStopped = await work(session?.assembly, activation)
             gate.finishReal(ticket, voiceStopped: voiceStopped)
         }
     }
@@ -198,48 +208,54 @@ private final class DesktopShell: Sendable {
         case .hotkeyPressed:
             host.showInvocation(focusVoice: false)
         case .invocationTextSubmitted(let text):
-            runReal(.task, create: true) { assembly in
-                await assembly?.submitText(text)
+            runReal(.task, create: true) { assembly, activation in
+                await assembly?.submitText(text, admission: activation)
                 return false
             }
         case .invocationVoiceToggle:
-            runReal(.voice, create: true) { assembly in
-                await assembly?.toggleListening()
+            runReal(.voice, create: true) { assembly, activation in
+                await assembly?.toggleListening(admission: activation)
                 return false
             }
         case .stopRequested:
             // Never start a session as a consequence of a stop or a training request.
-            runReal(.stop, create: false) { assembly in
+            runReal(.stop, create: false) { assembly, _ in
                 await assembly?.interrupt()
                 if let assembly { return !(await assembly.hasOpenVoiceRequest()) }
                 return true
             }
         case .openSettings, .openOnboarding:
             let onboarding = action == .openOnboarding
-            runReal(.settings, create: true) { [host = self.host] assembly in
+            runReal(.settings, create: true) { [host = self.host] assembly, activation in
+                guard activation.isCurrent else { return false }
                 if let assembly {
                     let stateJSON = await assembly.settingsStateJSON()
+                    guard activation.isCurrent else { return false }
                     host.showSettings(initialStateJSON: stateJSON, onboarding: onboarding)
                 }
                 return false
             }
         case .settingsSaved(let json):
-            runReal(.settings, create: true) { assembly in
+            runReal(.settings, create: true) { assembly, activation in
+                guard activation.isCurrent else { return false }
                 await assembly?.applySettings(json: json)
                 return false
             }
         case .settingsListGoModels(let json):
-            runReal(.settings, create: true) { assembly in
+            runReal(.settings, create: true) { assembly, activation in
+                guard activation.isCurrent else { return false }
                 await assembly?.listGoModels(json: json)
                 return false
             }
         case .settingsTestConnection(let json):
-            runReal(.settings, create: true) { assembly in
+            runReal(.settings, create: true) { assembly, activation in
+                guard activation.isCurrent else { return false }
                 await assembly?.testConnection(json: json)
                 return false
             }
         case .confirmationResolved:
-            runReal(.confirmation, create: false) { assembly in
+            runReal(.confirmation, create: false) { assembly, activation in
+                guard activation.isCurrent else { return false }
                 assembly?.uiOverlay?.handleAction(action)
                 return false
             }

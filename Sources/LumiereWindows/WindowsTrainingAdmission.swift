@@ -59,6 +59,14 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
         }
     }
 
+    /// Entry validation for an already admitted real operation. The caller
+    /// also validates its immutable desktop epoch; availability alone cannot
+    /// identify a ticket from before an unlock. Closing invalidates pending
+    /// work; explicit Stop is still handled independently by the shell.
+    public func acceptsRealWork(_ ticket: RealTicket) -> Bool {
+        lock.withLock { !closed && sessionAvailable && active.contains(ticket.id) }
+    }
+
     /// A voice invocation may continue asynchronously after its initiating Task
     /// returns. Admit training again only after an explicit stop has completed
     /// (and the caller independently confirms it is not opening/listening).
@@ -153,8 +161,11 @@ public actor WindowsLazySessionSlot<Resource: Sendable> {
 
     public func existing() -> Resource? { resource }
 
-    public func obtainForRealWork() -> Resource? {
-        guard !closed else { return nil }
+    public func obtainForRealWork(admission: WindowsExplicitActivationTicket? = nil) -> Resource? {
+        // Check again inside the actor: the caller may have been suspended
+        // waiting to enter it. This is not permission to run a slow factory
+        // under the shell/mirror lock; its caller checks again on return.
+        guard !closed, (admission?.isCurrent ?? true) else { return nil }
         if let resource { return resource }
         let created = factory()
         resource = created
