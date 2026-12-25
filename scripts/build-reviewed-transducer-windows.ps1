@@ -179,7 +179,10 @@ function Read-Imports([string]$Binary) {
                 if (!$ended -or $name.Length -lt 1) { throw "Missing or unterminated import name in directory $dir at descriptor $n." }
                 $null = Resolve-ImportSpan $nameRva ($name.Length + 1)
                 $leaf = $name.ToString()
-                if ($leaf -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*$' -or
+                # Static speech libraries do not make Swift Foundation static.
+                # This exact Swift runtime filename may appear in the still-
+                # reviewed application PE import list; no other exception.
+                if ($leaf -cnotmatch '^(?:[A-Za-z0-9][A-Za-z0-9_.+-]*\.[A-Za-z][A-Za-z0-9]*|(?i:_FoundationICU\.dll))$' -or
                     $leaf -match '^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.') { throw "Invalid import basename in directory $dir at descriptor $n." }
                 [void]$names.Add($leaf)
             }
@@ -210,7 +213,9 @@ try {
     }
     $expectedImports=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in @($m.allowedDirectImports)) {
-        if ($name -isnot [string] -or $name -notmatch '^[a-z0-9][a-z0-9_.+-]{0,126}\.dll$' -or
+        # Admission of the spelling is not approval: this must still be in
+        # the independently hashed, explicitly reviewed direct-import list.
+        if ($name -isnot [string] -or $name -notmatch '^(?:[a-z0-9][a-z0-9_.+-]{0,126}\.dll|_FoundationICU\.dll)$' -or
             $name -match 'sherpa|onnx|cuda|cudnn|nvinfer|directml|openvino' -or -not $expectedImports.Add($name)) {
             throw 'Invalid reviewed direct import name; do not approve external speech engine DLLs.'
         }
