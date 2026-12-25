@@ -103,6 +103,22 @@ float rmsLevel(const std::vector<int16_t>& samples) {
 
 // ---------------------------------------------------------------- input ----
 
+// A flagged gap between packets is not valid contiguous speech. The very
+// first packet has no predecessor. SILENT is the sole permission to ignore
+// a missing/undefined data pointer. TIMESTAMP_ERROR alone is harmless here:
+// the capture bridge does not use either device timestamp.
+constexpr bool capturePacketInvalid(bool previousPacket, bool hasData, DWORD flags) {
+    return (previousPacket && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ||
+        (!hasData && !(flags & AUDCLNT_BUFFERFLAGS_SILENT));
+}
+static_assert(!capturePacketInvalid(false, true, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY));
+static_assert(capturePacketInvalid(true, true, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY));
+static_assert(capturePacketInvalid(true, false, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY | AUDCLNT_BUFFERFLAGS_SILENT));
+static_assert(!capturePacketInvalid(true, false, AUDCLNT_BUFFERFLAGS_SILENT));
+static_assert(!capturePacketInvalid(true, true, 0));
+static_assert(capturePacketInvalid(false, false, 0));
+static_assert(!capturePacketInvalid(true, true, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR));
+
 struct AudioInputState {
     std::atomic<bool> stop{false};
     std::atomic<unsigned> owners{1}; // caller and, after launch, worker
@@ -143,6 +159,7 @@ void captureOnOwner(AudioInputState& state) {
     SetEvent(state.startup);
 
     std::vector<int16_t> pcm;
+    bool previousPacket = false;
     while (!state.stop.load(std::memory_order_acquire)) {
         BYTE* data = nullptr;
         UINT32 frames = 0;
@@ -155,6 +172,13 @@ void captureOnOwner(AudioInputState& state) {
             Sleep(5);
             continue;
         }
+        if (capturePacketInvalid(previousPacket, data != nullptr, flags)) {
+            // We consumed none of this packet. Release it and end this
+            // capture instead of splicing a mis-timed fragment into speech.
+            if (FAILED(capture->ReleaseBuffer(0))) state.fail(9, "audio input: ReleaseBuffer failed");
+            else state.fail(11, "audio input: packet continuity or contents invalid");
+            break;
+        }
         // Never allow an invalid size to escape the worker or reach Swift.
         const size_t channels = static_cast<size_t>(state.targetChannels);
         if (frames > static_cast<UINT32>(state.targetRate) || frames > pcm.max_size() / channels) {
@@ -162,10 +186,11 @@ void captureOnOwner(AudioInputState& state) {
             state.fail(10, "audio input: invalid packet size"); break;
         }
         pcm.resize(static_cast<size_t>(frames) * channels);
-        if (data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data(), data, pcm.size() * sizeof(int16_t));
+        if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data(), data, pcm.size() * sizeof(int16_t));
         else std::fill(pcm.begin(), pcm.end(), 0);
         // Release the WASAPI packet before AEC, stream delivery, or client callbacks.
         if (FAILED(capture->ReleaseBuffer(frames))) { state.fail(9, "audio input: ReleaseBuffer failed"); break; }
+        previousPacket = true;
         const float rms = rmsLevel(pcm);
         std::lock_guard<std::mutex> gate(state.callbackGate);
         if (!state.stop.load(std::memory_order_acquire))

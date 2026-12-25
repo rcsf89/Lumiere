@@ -218,7 +218,13 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     private static let errorCallback: lumiere_win_audio_error_callback = { code, _, context in
         guard let context else { return }
         let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
-        box.chunks.finish(throwing: LumiereError.system(operation: "audio.input", code: code))
+        if code == 11 {
+            box.chunks.finish(throwing: LumiereError.providerUnavailable(
+                "A captura de som foi interrompida. Repete o pedido ou escreve-o."
+            ))
+        } else {
+            box.chunks.finish(throwing: LumiereError.system(operation: "audio.input", code: code))
+        }
     }
 }
 
