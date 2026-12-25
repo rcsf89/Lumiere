@@ -328,7 +328,49 @@ import LumiereTestSupport
         defer { server.stop() }
         let entry = ConfiguredProvider.lmStudio(baseURL: server.baseURL)
         let models = loaded(try await tester(for: entry, key: nil, transport: URLSessionTransport()).listModels(for: entry))
-        #expect(models.map(\.id) == ["qwen3-8b-instruct", "text-embedding-nomic-embed-text-v1.5"])
+        #expect(models.map(\.id) == ["qwen3-8b-instruct"])
+    }
+
+    @Test func localCatalogCanBeListedWithoutModelAndRejectsExplicitHostedAndEmbeddingEntries() async throws {
+        let endpoint = try #require(URL(string: "http://127.0.0.1:11434/v1/models"))
+        let transport = MockHTTPTransport()
+        transport.addResponse(json("""
+          {"data":[{"id":"local-chat"},{"id":"cloudy-instruct"},{"id":"remote-cloud:latest"},
+                   {"id":"text-embedding-test"},{"id":"typed-embedding","type":"embedding"},
+                   {"id":"ordinary-name","remote_host":"https://synthetic.invalid"},
+                   {"id":"another-name","cloud":true}]}
+          """), for: endpoint)
+        var entry = ConfiguredProvider.ollama(model: "")
+        let probe = try await tester(for: entry, key: nil, transport: transport)
+        let models = loaded(await probe.listModels(for: entry))
+        #expect(models.map(\.id) == ["cloudy-instruct", "local-chat"])
+
+        // A plausible name with explicit remote metadata is not confirmed as usable text.
+        entry.model = "ordinary-name"
+        let report = await probe.test(entry)
+        #expect(!report.isSuccess)
+        #expect(report.failure == .invalidConfiguration)
+        // Unconfigured text choice does not prevent listing, but never permits another origin.
+        entry.baseURL = URL(string: "https://synthetic.invalid/v1")
+        #expect(unavailable(await probe.listModels(for: entry))?.failure == .invalidConfiguration)
+        let requests = transport.recordedRequests()
+        #expect(requests.count == 2)
+        #expect(requests.allSatisfy { $0.url == endpoint && $0.method == "GET" && $0.body == nil })
+        #expect(requests.allSatisfy { $0.headers.keys.allSatisfy { $0.lowercased() != "authorization" } })
+    }
+
+    @Test func localPaymentRefusalDoesNotSuggestAddingCredit() async throws {
+        let endpoint = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
+        let transport = MockHTTPTransport()
+        transport.addResponse(HTTPResponse(statusCode: 402, body: Data("synthetic private detail".utf8)), for: endpoint)
+        let entry = ConfiguredProvider.lmStudio(model: "local-chat")
+        let probe = try await tester(for: entry, key: nil, transport: transport)
+        let report = await probe.test(entry)
+        #expect(report.failure == .requestRejected && !report.isSuccess)
+        #expect(!report.messagePtBR.contains("synthetic private detail"))
+        #expect(!report.messagePtBR.localizedCaseInsensitiveContains("credit"))
+        #expect(!report.messagePtBR.localizedCaseInsensitiveContains("crédito"))
+        #expect(transport.recordedRequests().count == 1)
     }
 
     // MARK: - QuebraGalho (OpenAI and Anthropic formats)

@@ -155,6 +155,11 @@ public struct ProviderConnectionTester: Sendable {
     /// Runs the cheapest network check for `entry` with a short deadline.
     /// Never throws; the secret is only sent as an auth header, never logged.
     public func test(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
+        if Self.isNamedLocal(entry), !SessionProviderPolicy.acceptsLocalTextModelID(entry.model) {
+            return Self.report(providerID: entry.id, failure: .invalidConfiguration,
+                message: appText("Escolhe um modelo de conversa local, sem referência a modelos na nuvem nem modelos de embeddings. Não foi enviado nenhum pedido.",
+                                 "Choose a local conversation model, not a cloud alias or embedding model. No request was sent."))
+        }
         // Same validator as persistence (`ConfigurationStore`/`ProviderFactory`):
         // an entry the store would refuse must never reach the network with a key.
         if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
@@ -539,6 +544,11 @@ public struct ProviderConnectionTester: Sendable {
             return .unavailable(report(.goModelUnavailable, providerID: entry.id, status: nil,
                                        endpoint: OpenCodePlan.go.models.path))
         }
+        if isNamedLocal(entry) {
+            return .unavailable(report(providerID: entry.id, failure: .invalidConfiguration,
+                message: appText("O catálogo não anunciou modelos locais adequados à conversa. Confirma os modelos instalados no Ollama ou no LM Studio.",
+                                 "The catalog did not list suitable local conversation models. Check the models installed in Ollama or LM Studio.")))
+        }
         return .unavailable(report(
             providerID: entry.id, failure: .decoding,
             message: appText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name.")
@@ -547,16 +557,23 @@ public struct ProviderConnectionTester: Sendable {
 
     /// Everything the provider lists, whatever each model does.
     public func catalog(for entry: ConfiguredProvider) async -> ModelListResult {
-        if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
-            return .unavailable(invalid)
-        }
         if Self.isNamedLocal(entry) {
-            guard let local = SessionProviderPolicy.localOnly.select(entry),
+            // Listing is how the person chooses a model. Never require a valid model name
+            // to list the server, or use the draft choice for inference. All other fields
+            // still pass the normal validator and the keyless loopback-only policy.
+            var catalogEntry = entry
+            catalogEntry.model = "catalog-only"
+            guard invalidConfigurationReport(for: catalogEntry) == nil,
+                  let local = SessionProviderPolicy.localOnly.select(catalogEntry),
                   let endpoint = modelsEndpoint(for: local) else {
                 return .unavailable(Self.report(providerID: entry.id, failure: .invalidConfiguration,
-                    message: appText("Endereço ou modelo local inválido.", "Invalid local address or model.")))
+                    message: appText("O catálogo local exige um endereço de loopback válido e não aceita chaves. Não foi enviado nenhum pedido.",
+                                     "The local catalog requires a valid loopback address and no credentials. No request was sent.")))
             }
             return await collectModels(for: local, endpoint: endpoint, secret: nil)
+        }
+        if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
+            return .unavailable(invalid)
         }
         if entry.type == .apple {
             return .loaded([ProviderModelInfo(id: entry.model, displayName: entry.displayName ?? "Apple Speech")])
@@ -959,6 +976,40 @@ public struct ProviderConnectionTester: Sendable {
         if (200..<300).contains(status) {
             return .success(response: response)
         }
+        if ["ollama", "lmstudio"].contains(providerID.rawValue.lowercased()) {
+            // Local models have no API balance or key. Never suggest buying credit or
+            // echo the server's potentially sensitive error body for a local test.
+            let failure: ProviderConnectionFailure
+            let message: String
+            switch status {
+            case 401, 403:
+                failure = .invalidConfiguration
+                message = appText("O servidor local exige autenticação (\(status)). O modo local não envia chaves.",
+                                  "The local server requires authentication (\(status)). Local mode does not send keys.")
+            case 402:
+                failure = .requestRejected
+                message = appText("O servidor local recusou o pedido (402). Confirma que está a servir modelos instalados localmente.",
+                                  "The local server refused the request (402). Check that it is serving installed local models.")
+            case 404, 405:
+                failure = .endpointNotFound
+                message = appText("O servidor local não encontrou este endereço (\(status)). Confirma o endereço da API no Ollama ou no LM Studio.",
+                                  "The local server did not find this endpoint (\(status)). Check the API address in Ollama or LM Studio.")
+            case 429:
+                failure = .rateLimited
+                message = appText("O servidor local pediu para esperar (429). Tenta novamente mais tarde.",
+                                  "The local server asked to wait (429). Try again later.")
+            case 400...499:
+                failure = .requestRejected
+                message = appText("O servidor local recusou o pedido (\(status)). Confirma a configuração do modelo.",
+                                  "The local server refused the request (\(status)). Check the model settings.")
+            default:
+                failure = .serverError
+                message = appText("O servidor local não respondeu como esperado (\(status)). Confirma se está a correr.",
+                                  "The local server did not respond as expected (\(status)). Check that it is running.")
+            }
+            return .failure(Self.report(providerID: providerID, failure: failure, message: message,
+                httpStatus: status, checkedEndpoint: checkedEndpoint))
+        }
         if checkedEndpoint.hasPrefix("/v1beta/") {
             status = GoogleKeyRefusal.status(status, body: String(decoding: response.body, as: UTF8.self))
         }
@@ -1052,6 +1103,12 @@ public struct ProviderConnectionTester: Sendable {
             }
         }
         // Fixed text only: transport error details can embed URLs, so never echo them.
+        if ["ollama", "lmstudio"].contains(providerID.rawValue.lowercased()) {
+            return Self.report(providerID: providerID, failure: .unreachable,
+                message: appText("Não foi possível contactar o servidor local. Confirma que o Ollama ou o LM Studio está a correr e que o endereço está correto. Este teste dirige-se ao endereço local configurado.",
+                                 "Could not reach the local server. Check that Ollama or LM Studio is running and the address is correct. This check targets the configured local address."),
+                checkedEndpoint: checkedEndpoint)
+        }
         return Self.report(
             providerID: providerID, failure: .unreachable,
             message: appText("Não conseguiu falar com o servidor. Confira o endereço do provedor e sua internet.", "Couldn't reach the server. Check the provider address and your internet connection."),
@@ -1060,7 +1117,13 @@ public struct ProviderConnectionTester: Sendable {
     }
 
     private func timeoutReport(providerID: ProviderID, checkedEndpoint: String) -> ProviderConnectionReport {
-        Self.report(
+        if ["ollama", "lmstudio"].contains(providerID.rawValue.lowercased()) {
+            return Self.report(providerID: providerID, failure: .timeout,
+                message: appText("O servidor local demorou demasiado a responder. Confirma se está a correr e tenta novamente.",
+                                 "The local server took too long to respond. Check that it is running and try again."),
+                checkedEndpoint: checkedEndpoint)
+        }
+        return Self.report(
             providerID: providerID, failure: .timeout,
             message: appText("O servidor demorou demais para responder. Tente de novo em instantes.", "The server took too long to respond. Try again in a moment."),
             checkedEndpoint: checkedEndpoint
@@ -1212,7 +1275,16 @@ public struct ProviderConnectionTester: Sendable {
                !((entry["supportedGenerationMethods"] as? [String]) ?? []).contains("generateContent") {
                 return nil
             }
-            let hints = capabilityHints(from: entry)
+            var hints = capabilityHints(from: entry)
+            // Some local catalogs identify a hosted alias with explicit remote metadata.
+            // Do not infer this from arbitrary names or expose remote host values to the UI.
+            let remoteFields = ["remote_host", "remote_model", "remoteHost", "remoteModel"]
+            if remoteFields.contains(where: { key in
+                guard let value = entry[key] as? String else { return false }
+                return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) || boolHint(in: entry, keys: ["cloud", "is_cloud", "remote", "is_remote", "hosted", "is_hosted"]) {
+                hints.append(SessionProviderPolicy.remoteCatalogHint)
+            }
             let id = normalizedModelID(rawID)
             let rawName = (entry["display_name"] as? String)
                 ?? (entry["displayName"] as? String)

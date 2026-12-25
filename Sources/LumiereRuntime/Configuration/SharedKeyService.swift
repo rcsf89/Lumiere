@@ -187,6 +187,14 @@ public extension ProviderModelInfo {
         case .decision:
             return service == nil || kind == "decision"
         case .text:
+            if let local = entry.options["localServer"], ["ollama", "lmstudio"].contains(local) {
+                var candidate = entry
+                candidate.model = id
+                guard ConfigurationValidator.validate(candidate) == nil,
+                      SessionProviderPolicy.acceptsLocalTextModelID(id),
+                      !capabilityHints.contains(SessionProviderPolicy.remoteCatalogHint),
+                      !["cloud", "remote", "hosted"].contains(kind ?? "") else { return false }
+            }
             guard let service else { return kind.map { !Self.kindsThatDoNotWrite.contains($0) } ?? true }
             guard kind == nil || kind == "chat" || kind == "text" else { return false }
             // OpenCode answers its free text models only inside its own app.

@@ -23,16 +23,32 @@ public enum SessionProviderPolicy: String, Codable, Hashable, Sendable {
     /// read keys, or receive any request (including via a fallback) in this one.
     public func select(_ entry: ConfiguredProvider) -> ConfiguredProvider? {
         guard routePolicy(for: entry) == .localOnly else { return entry }
-        let model = entry.model.lowercased()
         guard entry.type == .openAICompatible, entry.secretRef == nil,
               let server = entry.options["localServer"], ["ollama", "lmstudio"].contains(server),
-              !model.hasSuffix(":cloud"), !model.hasSuffix("-cloud"),
+              Self.acceptsLocalTextModelID(entry.model),
               entry.options["httpReferer"] == nil, entry.options["xTitle"] == nil,
               let base = entry.baseURL, let url = Self.numericLoopback(base) else { return nil }
         var copy = entry
         copy.baseURL = url
         return copy
     }
+
+    /// Explicit cloud aliases and conventional embedding-only IDs cannot be used as local conversation models.
+    /// A model name is not evidence that the server runs locally: its operator may forward any request.
+    static func acceptsLocalTextModelID(_ raw: String) -> Bool {
+        guard !raw.isEmpty, !raw.contains(where: \.isWhitespace),
+              !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              let name = raw.lowercased().split(separator: "/").last else { return false }
+        let components = name.split(separator: ":", omittingEmptySubsequences: false)
+        // Catch `:cloud`, `:8b-cloud` and `-cloud:latest`, without banning unrelated names containing 'cloud'.
+        guard !components.contains(where: { $0 == "cloud" || $0.hasSuffix("-cloud") }),
+              let base = components.first, !base.isEmpty else { return false }
+        let embeddingFamilies = ["text-embedding", "nomic-embed-text", "mxbai-embed-large"]
+        return !embeddingFamilies.contains { base == $0 || base.hasPrefix($0 + "-") }
+    }
+
+    /// A normalized marker from a catalog's explicit remote-host/model declaration.
+    static let remoteCatalogHint = "requires_remote_server"
 
     /// Production transport for a caller with an explicitly local endpoint, including the classic CLI.
     /// No ordinary URLSession fallback, and requests must match the canonical numeric origin.
