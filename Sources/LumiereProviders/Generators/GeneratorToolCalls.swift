@@ -90,6 +90,8 @@ public struct ToolCallAccumulator: Sendable {
 
     private var partials: [Int: Partial] = [:]
 
+    var hasPending: Bool { partials.values.contains { !$0.completed } }
+
     public init() {}
 
     /// Appends one delta fragment for a tool call index.

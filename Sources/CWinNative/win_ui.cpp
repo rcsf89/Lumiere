@@ -19,6 +19,7 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <new>
@@ -37,6 +38,7 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 
@@ -157,6 +159,14 @@ struct UiEngine {
     HWND hostHwnd = nullptr;
     std::mutex queueMutex;
     std::vector<std::function<void()>> queue;
+
+    // WTS session availability (UI thread only). Fail closed: unavailable until
+    // registration succeeds and this session is known active and unlocked.
+    DWORD sessionId = 0;
+    bool sessionIdValid = false;
+    bool wtsRegistered = false;
+    bool sessionAvailable = false;
+    bool sessionAvailabilityKnown = false; // the initial action 16 is still owed
 
     // Overlay pill state (UI thread only except pillScreenRect/pillVisible)
     HWND pillHwnd = nullptr;
@@ -2138,7 +2148,10 @@ bool showConfirmationReview(UiEngine* e);
 // controls cannot be presented, including when a display has been disconnected.
 void finishPillDecision(UiEngine* e, int action) {
     const std::string id = e->pillState == 4 ? e->confirmId : std::string{};
-    if (action == 2 && (!e->confirmDeadline || GetTickCount64() >= e->confirmDeadline)) action = 3;
+    // An approval can never land while the session is unavailable (locked,
+    // disconnected, or WTS registration failed), however it was triggered.
+    if (action == 2 && (!e->sessionAvailable || !e->confirmDeadline ||
+                        GetTickCount64() >= e->confirmDeadline)) action = 3;
     hidePill(e);
     if (!id.empty()) fireAction(e, action, id.c_str());
 }
@@ -4755,7 +4768,7 @@ bool approvalMessageSourceAllowed(bool pointer) {
     if (!GetCurrentInputMessageSource(&source) || source.originId != IMO_HARDWARE) return false;
     // Match the WindowsInputDriver default marker even if the source is
     // misclassified (the driver uses UInt(truncatingIfNeeded: ...) on 32 bit).
-    constexpr ULONG_PTR agentInputMarker = static_cast<ULONG_PTR>(0x5645525341494C4CULL);
+    constexpr ULONG_PTR agentInputMarker = static_cast<ULONG_PTR>(0x4C554D4945524501ULL);
     if (static_cast<ULONG_PTR>(GetMessageExtraInfo()) == agentInputMarker) return false;
     if (!pointer) return source.deviceType == IMDT_KEYBOARD;
     return source.deviceType == IMDT_MOUSE || source.deviceType == IMDT_TOUCH ||
@@ -5040,7 +5053,7 @@ bool showConfirmationReview(UiEngine* e) {
 constexpr int ID_TRAINING_READ = 6101, ID_TRAINING_CLOSE = 6102;
 
 bool trainingCanOpen(UiEngine* e) {
-    return e && e->enableShell && !e->stopRequested.load() &&
+    return e && e->enableShell && e->sessionAvailable && !e->stopRequested.load() &&
         e->pillState == 0 && !e->queuedConfirmations.load() && !e->reviewHwnd;
 }
 
@@ -5342,6 +5355,88 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+// ---------------------------------------------------------------------------
+// WTS session availability (action 16: "0" unavailable, "1" available)
+// ---------------------------------------------------------------------------
+
+void setSessionAvailable(UiEngine* e, bool available) {
+    if (!e) return;
+    const bool changed = !e->sessionAvailabilityKnown || e->sessionAvailable != available;
+    e->sessionAvailabilityKnown = true;
+    e->sessionAvailable = available;
+    // Fence the Swift session first. A pending question must be revoked as
+    // cancelled, not interpreted as a person's decline while their session
+    // is going away; any later native denial is an obsolete request ID.
+    if (changed) fireAction(e, 16, available ? "1" : "0");
+    if (!available) {
+        closeTrainingPreview(e);
+        if (e->pillState == 4 && !e->confirmId.empty()) finishPillDecision(e, 3);
+    }
+}
+
+// WTSActive alone does not distinguish an unlocked from a locked session.
+// Admit on startup/connect only when the unlocked state is known.
+bool sessionKnownUnlocked(UiEngine* e) {
+    if (!e->sessionIdValid) return false;
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, e->sessionId,
+                                     WTSSessionInfoEx, &buffer, &bytes)
+        || !buffer || bytes < sizeof(WTSINFOEXW)) {
+        if (buffer) WTSFreeMemory(buffer);
+        return false;
+    }
+    const WTSINFOEXW* info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+    const bool unlocked = info->Level == 1
+        && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK;
+    WTSFreeMemory(buffer);
+    return unlocked;
+}
+
+// Called on the UI thread with the host window existing, before ready is
+// signalled. Any failure (no session id, no host, registration refused, or a
+// connect state other than active) is fail-closed: action 16 "0".
+void registerSessionNotifications(UiEngine* e) {
+    DWORD sessionId = 0;
+    e->sessionIdValid = ProcessIdToSessionId(GetCurrentProcessId(), &sessionId) != FALSE;
+    if (e->sessionIdValid) e->sessionId = sessionId;
+    e->wtsRegistered = e->sessionIdValid && e->hostHwnd
+        && WTSRegisterSessionNotification(e->hostHwnd, NOTIFY_FOR_THIS_SESSION) != FALSE;
+    setSessionAvailable(e, e->wtsRegistered
+        && lumiere_win_session_connect_state() == 0
+        && sessionKnownUnlocked(e));
+}
+
+void handleSessionChange(UiEngine* e, WPARAM wParam, LPARAM lParam) {
+    if (!e || !e->wtsRegistered || !e->sessionIdValid) return;
+    // NOTIFY_FOR_THIS_SESSION should only ever name this session; anything
+    // else is not ours to act on.
+    if (static_cast<DWORD>(lParam) != e->sessionId) return;
+    switch (wParam) {
+    case WTS_SESSION_LOCK:
+    case WTS_SESSION_LOGOFF:
+    case WTS_CONSOLE_DISCONNECT:
+    case WTS_REMOTE_DISCONNECT:
+    case WTS_SESSION_TERMINATE:
+        setSessionAvailable(e, false);
+        break;
+    case WTS_SESSION_UNLOCK:
+        // This explicit notification proves the session unlocked; it must
+        // also be active before new work may be admitted.
+        setSessionAvailable(e, lumiere_win_session_connect_state() == 0);
+        break;
+    case WTS_SESSION_LOGON:
+    case WTS_CONSOLE_CONNECT:
+    case WTS_REMOTE_CONNECT:
+        // A connect/logon is not proof of unlock. Unknown remains unavailable.
+        setSessionAvailable(e, lumiere_win_session_connect_state() == 0
+            && sessionKnownUnlocked(e));
+        break;
+    default:
+        break;
+    }
+}
+
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     if (e && e->taskbarCreatedMessage && msg == e->taskbarCreatedMessage) {
@@ -5456,6 +5551,9 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             else fireAction(e, 4, "");
         }
         return 0;
+    case WM_WTSSESSION_CHANGE:
+        handleSessionChange(e, wParam, lParam);
+        return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -5534,6 +5632,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         0, 0, 10, 10,
         nullptr, nullptr, hostClass.hInstance, nullptr
     );
+
+    // Session notifications on the existing host, before ready: the initial
+    // action 16 (fail-closed "0" on any registration failure) precedes it.
+    registerSessionNotifications(e);
 
     registerOverlayClasses();
 
@@ -5663,6 +5765,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     freeSettingsFonts(e);
     if (e->invocationFont) { DeleteObject(e->invocationFont); e->invocationFont = nullptr; }
     if (e->invocationLabelFont) { DeleteObject(e->invocationLabelFont); e->invocationLabelFont = nullptr; }
+    if (e->wtsRegistered && e->hostHwnd) {
+        WTSUnRegisterSessionNotification(e->hostHwnd);
+        e->wtsRegistered = false;
+    }
     if (e->hostHwnd) {
         DestroyWindow(e->hostHwnd);
     }
@@ -5859,6 +5965,9 @@ void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, c
         } pending{e->queuedConfirmations};
         // The API is keyed: a new non-empty ID is required for every real prompt.
         if (id.empty()) return;
+        // Nobody can decide while the session is unavailable (including a
+        // prompt queued before it went away): deny instead of presenting.
+        if (!e->sessionAvailable) { fireAction(e, 3, id.c_str()); return; }
         closeTrainingPreview(e);
         closeConfirmationReview(e);
         e->readUntil = 0;
@@ -5950,6 +6059,29 @@ void lumiere_win_ui_show_training(void* handle, const char* request_id_utf8, con
     const std::string id(request_id_utf8), text(text_utf8);
     if (id.size()>20 || text.size()>32768) return;
     postCommand(e,[e,id,text,is_preview] { showTrainingPreview(e,id,text,is_preview!=0); });
+}
+
+void lumiere_win_ui_replay_availability(void* handle) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !e->hostHwnd) return;
+    auto emitCurrent = [e] {
+        // Sample at delivery, on the same thread that handles WTS transitions.
+        fireAction(e, 16, e->sessionAvailabilityKnown && e->sessionAvailable ? "1" : "0");
+    };
+    if (GetCurrentThreadId() == e->threadId) { emitCurrent(); return; }
+    struct Completion {
+        HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ~Completion() { if (done) CloseHandle(done); }
+    };
+    auto state = std::make_shared<Completion>();
+    if (!state->done) return; // consumer remains closed until a WTS notification
+    postCommand(e, [state, emitCurrent] {
+        emitCurrent();
+        SetEvent(state->done);
+    });
+    // The CLI can start its explicit request right after handler registration.
+    // Wait with no Swift/native mutex held. A late reply still samples fresh state.
+    (void)WaitForSingleObject(state->done, 1500);
 }
 
 void lumiere_win_ui_show_invocation(void* handle, int focus_voice) {

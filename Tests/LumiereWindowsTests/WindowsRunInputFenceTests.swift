@@ -60,6 +60,22 @@ struct WindowsRunInputFenceTests {
         }
     }
 
+    @Test("A throwing verify boundary refuses execute and executeChecked before any native operation")
+    func verifyBoundaryRefuses() async {
+        let driver = WindowsInputDriver(verifyBoundary: { throw CancellationError() })
+        #expect(throws: CancellationError.self) {
+            try driver.executeChecked(.typeText("test")) {}
+        }
+        await #expect(throws: CancellationError.self) {
+            try await driver.execute(.typeText("test"))
+        }
+        // A passing boundary still composes with the caller's own verify.
+        let open = WindowsInputDriver()
+        #expect(throws: WindowsRunRefusal.stopped) {
+            try open.executeChecked(.typeText("test")) { throw WindowsRunRefusal.stopped }
+        }
+    }
+
     @Test("An already-stopped driver refuses before issuing any native operation")
     func noNativeInputOnStop() {
         let p = Point(x: 0, y: 0)

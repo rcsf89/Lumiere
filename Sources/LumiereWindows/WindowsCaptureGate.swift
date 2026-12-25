@@ -8,17 +8,46 @@ import LumiereRuntime
 final class WindowsCaptureGate: @unchecked Sendable {
     private let lock = NSLock()
     private var generation: UInt64?
+    /// Suspension epoch: every `suspend()` bumps it, so tickets issued
+    /// before a suspend stay invalid after `resume()`, when only fresh
+    /// tickets check out.
+    private var epoch: UInt64 = 0
+    private var suspended = false
     static var unavailable: LumiereError { .invalidInput("Não há cobertura de privacidade verificável para esta captura.") }
 
     func open(_ value: UInt64) { lock.withLock { generation = value } }
     func invalidate() { lock.withLock { generation = nil } }
+
+    /// Fence capture synchronously (Windows session unavailable): no ticket
+    /// is issued or honoured while suspended, and the epoch bump retires
+    /// every ticket issued so far for good, across any later resume/reopen.
+    func suspend() {
+        lock.withLock {
+            suspended = true
+            epoch &+= 1
+        }
+    }
+
+    /// Capture may be ticketed again, but only under the new epoch: a
+    /// pre-suspend ticket never becomes valid again. Resuming does not
+    /// reopen a generation that was invalidated while suspended, and
+    /// opening a generation while suspended issues nothing until resume.
+    func resume() { lock.withLock { suspended = false } }
+
+    /// Epoch 0 keeps the historical ticket == generation; later epochs mix
+    /// the epoch in so old and new tickets for one generation differ.
+    private func currentTicketLocked() -> UInt64? {
+        guard !suspended, let generation else { return nil }
+        return generation ^ (epoch &* 0x9E37_79B9_7F4A_7C15)
+    }
+
     func ticket() throws -> UInt64 {
-        guard let value = lock.withLock({ generation }) else { throw Self.unavailable }
+        guard let value = lock.withLock({ currentTicketLocked() }) else { throw Self.unavailable }
         return value
     }
     func check(_ value: UInt64) throws {
         try Task.checkCancellation()
-        guard lock.withLock({ generation == value }) else { throw Self.unavailable }
+        guard lock.withLock({ currentTicketLocked() == value }) else { throw Self.unavailable }
     }
 
     /// Empty is valid only after a **successful, complete** non-empty UIA response.

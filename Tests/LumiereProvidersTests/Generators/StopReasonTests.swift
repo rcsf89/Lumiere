@@ -35,6 +35,34 @@ struct StopReasonTests {
         #expect(answer.text == "O mar" && answer.wasCut == wasCut)
     }
 
+    @Test(arguments: ["length", "content_filter", "strange", "", "tool_calls", "stop"])
+    func toolCallNeedsTerminalReasonAndDone(_ reason: String) async throws {
+        let start = #"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"noop","arguments":"{}"}}]}}]}"#
+        let end = #"{"choices":[{"index":0,"delta":{},"finish_reason":"\#(reason)"}]}"#
+        let generator = OpenAICompatibleGenerator(configuration: .ollama(model: "test"), transport: Self.script(start, end, "[DONE]"))
+        let valid = reason == "tool_calls" || reason == "stop"
+        var completed = 0, rejected = false
+        do {
+            for try await event in generator.generateRich(.init(base: Self.request)) {
+                if case .toolCallCompleted = event { completed += 1 }
+            }
+        } catch is GenerationCutOff { rejected = true }
+        #expect(completed == (valid ? 1 : 0))
+        #expect(rejected == !valid)
+    }
+
+    @Test func transportEofCannotCommitToolCall() async {
+        let generator = OpenAICompatibleGenerator(configuration: .ollama(model: "test"), transport: Self.script(
+            #"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"noop","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#))
+        var completed = 0, failed = false
+        do {
+            for try await event in generator.generateRich(.init(base: Self.request)) {
+                if case .toolCallCompleted = event { completed += 1 }
+            }
+        } catch { failed = true }
+        #expect(completed == 0 && failed)
+    }
+
     /// The last piece may hold the reason and no text at all. Only one reason is an end, and a stream that stops before it gives any is cut.
     @Test(arguments: [("STOP", false), ("MAX_TOKENS", true), ("SAFETY", true), ("OTHER", true), ("LANGUAGE", true), ("A_NEW_ONE", true), (nil, true)] as [(String?, Bool)])
     func gemini(_ said: String?, _ wasCut: Bool) async throws {

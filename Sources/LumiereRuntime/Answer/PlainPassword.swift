@@ -46,7 +46,7 @@ enum PlainPassword {
     /// Spelled out, "um" is a digit of a PIN; before another word it is an article, as for a program ("o código é um app").
     private static func isCode(_ name: Substring) -> Bool { ["c", "pi"].contains { name.lowercased().hasPrefix($0) } }
 
-    private static let passwordNames = "senha|(?<!de )senhas|passwords?|passcodes?|passphrases?|pin"
+    private static let passwordNames = #"palavras?[\s\p{Pd}]+passe|senha|(?<!de )senhas|passwords?|passcodes?|passphrases?|pin"#
     private static let codeNames = #"(?:c[oó]digo|code)(?: d[eo] (?:acesso|verifica[cç][aã]o|seguran[cç]a|confirma[cç][aã]o|desbloqueio|cofre|port[aã]o|alarme|wi-?fi))?"#
     private static let start = #"(?i)(?<![\p{L}\d-])"#
     private static let verb = #"\s(?:é|eh|era|são|is|was|are)\s+"#

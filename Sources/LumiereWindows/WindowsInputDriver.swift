@@ -158,19 +158,29 @@ final class WindowsUserActivityHub: @unchecked Sendable {
 /// input.
 public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// Marker written into `dwExtraInfo` of every INPUT this driver sends.
-    /// Default spells "VERSAILL" little-endian.
+    /// Application-specific synthetic-input marker; kept in sync with the native confirmation guard.
     public let agentTag: UInt
 
     private let hub: WindowsUserActivityHub
     private let hostPolicy: WindowsInputHostPolicy
     /// Runs before a volume key: the volume may be lowered while the person speaks.
     private let beforeVolumeKey: @Sendable () async -> Void
+    /// Optional final boundary checked synchronously before any native input is
+    /// issued (and again around host authorization inside `executeSync`): the
+    /// assembly injects the session-availability fence here, throwing (e.g.
+    /// `CancellationError`) while the Windows session is locked/disconnected, so
+    /// input approved before the lock still never lands after it. Default: no
+    /// boundary, today's behaviour. Deliberately not consulted by the drag/button
+    /// release cleanup, which must always be able to let go.
+    private let verifyBoundary: @Sendable () throws -> Void
 
-    public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x5645_5253_4149_4C4C),
+    public init(agentTag: UInt = UInt(truncatingIfNeeded: 0x4C55_4D49_4552_4501),
                 hostPolicy: WindowsInputHostPolicy = .requiresHost,
-                beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
+                beforeVolumeKey: @escaping @Sendable () async -> Void = {},
+                verifyBoundary: @escaping @Sendable () throws -> Void = {}) {
         self.hostPolicy = hostPolicy
         self.beforeVolumeKey = beforeVolumeKey
+        self.verifyBoundary = verifyBoundary
         self.agentTag = agentTag
         self.hub = WindowsUserActivityHub(agentTag: agentTag)
     }
@@ -193,9 +203,13 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     public func execute(_ primitive: InputPrimitive) async throws {
+        try verifyBoundary()
         try hostPolicy.authorize(pointer: false)
-        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag, hostPolicy] operation in
-            try Self.executeSync(operation, agentTag: agentTag, hostPolicy: hostPolicy, verify: { try Task.checkCancellation() })
+        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag, hostPolicy, verifyBoundary] operation in
+            try Self.executeSync(operation, agentTag: agentTag, hostPolicy: hostPolicy, verify: {
+                try verifyBoundary()
+                try Task.checkCancellation()
+            })
         }
     }
 
@@ -225,7 +239,10 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// Classic CLI final dispatch: after an async guide/approval, verify again directly before native input.
     /// The CLI does not use a volume-ducking callback. The desktop runtime retains its own audio lifecycle.
     public func executeChecked(_ primitive: InputPrimitive, verify: () throws -> Void) throws {
-        try Self.executeSync(primitive, agentTag: agentTag, hostPolicy: hostPolicy, verify: verify)
+        try Self.executeSync(primitive, agentTag: agentTag, hostPolicy: hostPolicy, verify: { [verifyBoundary] in
+            try verifyBoundary()
+            try verify()
+        })
     }
 
     /// Cleanup ONLY for a mouse-down sent by this driver. Do not move to a new window to release it.
@@ -266,6 +283,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                 ])
             }
         case let .scroll(at: point, dx, dy):
+            guard dx.isFinite, dy.isFinite else { throw LumiereError.invalidInput("Non-finite scroll distance") }
             try authorize(pointer: true, at: point)
             try move(to: point)
             let vertical = wheelDeltas(dy)

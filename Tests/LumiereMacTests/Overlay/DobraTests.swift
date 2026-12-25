@@ -202,7 +202,7 @@ struct DobraInputTests {
             #expect(!ConfirmationClick.isUserInput(click))
             click.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
             #expect(ConfirmationClick.isUserInput(click) == (sourceID == .hidSystemState))
-            click.setIntegerValueField(.eventSourceUserData, value: 0x5645_5253_0000_0001)
+            click.setIntegerValueField(.eventSourceUserData, value: 0x4C55_4D49_0000_0001)
             #expect(!ConfirmationClick.isUserInput(click))
         }
     }

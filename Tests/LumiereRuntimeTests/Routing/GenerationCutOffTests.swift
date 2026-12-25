@@ -32,6 +32,38 @@ struct GenerationCutOffTests {
         #expect(cut == (wasCut == true))
     }
 
+    @Test(arguments: [true, false])
+    func guardedPlanCannotPublishActionOrDoneFromCut(_ explicit: Bool) async throws {
+        var config = StreamingPlanParserConfiguration()
+        config.waitsForProviderEnd = true
+        let parser = StreamingPlanParser(configuration: config)
+        var events: [GenerationEvent] = [.textDelta("click @e1\ndone\n")]
+        if explicit {
+            events.append(.finished(.init(model: "fixture", total: .zero, wasCut: true)))
+        }
+        let stream = PlannerTestFixtures.throwingGenerationStream(events)
+        var rejected = false
+        do {
+            for try await _ in parser.parse(stream, snapshot: PlannerTestFixtures.snapshot()) {
+                Issue.record("A cut plan emitted a step")
+            }
+        } catch is GenerationCutOff { rejected = true }
+        #expect(rejected)
+    }
+
+    @Test func guardedPlanCommitsAfterProviderSuccess() async throws {
+        var config = StreamingPlanParserConfiguration()
+        config.waitsForProviderEnd = true
+        let parser = StreamingPlanParser(configuration: config)
+        let stream = PlannerTestFixtures.throwingGenerationStream([
+            .textDelta("click @e1\ndone\n"), .finished(.init(model: "fixture", total: .zero, wasCut: false))
+        ])
+        var steps: [PlannedStep] = []
+        for try await step in parser.parse(stream, snapshot: PlannerTestFixtures.snapshot()) { steps.append(step) }
+        #expect(PlannerTestFixtures.actions(from: steps).count == 1)
+        #expect(PlannerTestFixtures.controls(from: steps) == [.done])
+    }
+
     @Test func noRetryForCut() {
         #expect(!TextModelRetry.isLate(GenerationCutOff()))
         #expect(SpokenMessages.textModelFailure(GenerationCutOff(), preferredLanguages: ["pt-PT"]) != nil)

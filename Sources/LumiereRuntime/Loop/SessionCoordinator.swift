@@ -159,6 +159,13 @@ public actor SessionCoordinator {
         /// What the microphone says of words heard while this Mac had an output open, by when each one was said
         /// (`Transcript.wordTimes`). Only asked of words nobody measured yet. Nil: nobody can tell.
         public var measureVoice: (@Sendable ([UInt64]) -> MeasuredVoice?)?
+        /// Whether the desktop session is currently available to the person (unlocked and
+        /// connected). While it is not, no turn may continue, no transcript or held answer
+        /// is taken, and a pending confirmation ends `.cancelled` — never approved,
+        /// declined or expired by a session nobody is present at. Default: always active,
+        /// so platforms without a lock signal keep today's behaviour. The probe must be
+        /// cheap and non-blocking: it is read on the actor at every generation fence.
+        public var isSessionActive: @Sendable () -> Bool
 
         public init(
             router: any TurnRouter,
@@ -177,11 +184,13 @@ public actor SessionCoordinator {
             stopListener: (any StopOnlyListening)? = nil,
             mediaPlayback: (any MediaPlaybackProbing)? = nil,
             recentRequest: RecentRequest = RecentRequest(),
-            measureVoice: (@Sendable ([UInt64]) -> MeasuredVoice?)? = nil
+            measureVoice: (@Sendable ([UInt64]) -> MeasuredVoice?)? = nil,
+            isSessionActive: @escaping @Sendable () -> Bool = { true }
         ) {
             self.router = router
             self.recentRequest = recentRequest
             self.measureVoice = measureVoice
+            self.isSessionActive = isSessionActive
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -687,7 +696,7 @@ public actor SessionCoordinator {
 
     /// Triggers listening mode and runs parallel warm-up (observer + router) without blocking listening.
     public func beginListening(locale: String? = nil) async {
-        guard !hasStopped, !isStartingOrListening else { return }
+        guard !hasStopped, !isStartingOrListening, dependencies.isSessionActive() else { return }
         let attempt = UUID()
         openingVoice = (attempt, nil)
         defer { if openingVoice?.id == attempt { openingVoice = nil } }
@@ -1196,6 +1205,14 @@ public actor SessionCoordinator {
         _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
         saidSince: ContinuousClock.Instant? = nil
     ) async {
+        // Locked / disconnected session: words are not taken as a request, an answer or
+        // a stop, and nothing is published or speculated on. A question still pending
+        // ends cancelled here too, so it cannot hang (or be declined) in the lock even
+        // if the overlay revoke was missed.
+        guard dependencies.isSessionActive() else {
+            resolvePendingConfirmation(.cancelled)
+            return
+        }
         if !transcript.isFinal {
             await handlePartialTranscript(transcript)
             return
@@ -1296,6 +1313,12 @@ public actor SessionCoordinator {
                 return
             }
             guard pendingConfirmation?.id == pending.id else { return }
+            // The session may have locked during the awaits above: no answer, and in
+            // particular no barge-in decline, is recorded from a locked session.
+            guard dependencies.isSessionActive() else {
+                resolvePendingConfirmation(.cancelled)
+                return
+            }
             switch classification {
             case .approve:
                 await dependencies.eventBus.publish(.transcript(transcript))
@@ -1486,7 +1509,8 @@ public actor SessionCoordinator {
     /// The question says what answers it by voice: the word, alone or after the name, once a microphone hears it and only if a
     /// yes could count; or the shortcut.
     private func inviteSpokenAnswer(to id: UUID) async {
-        guard let pending = pendingConfirmation, pending.id == id, turnRequest?.transcript.origin != .typed else { return }
+        guard dependencies.isSessionActive(),
+              let pending = pendingConfirmation, pending.id == id, turnRequest?.transcript.origin != .typed else { return }
         let needed = SpokenApproval.needed(pending.evaluation, voiceAllowed: pending.voiceAllowed)
         guard needed >= .byName else { return await inviteTheShortcut(to: id) }
         let hears: Bool
@@ -1540,7 +1564,8 @@ public actor SessionCoordinator {
     /// The shortcut went down over a question: every other microphone of the session closes, and the assistant stops
     /// reading the question aloud. Nothing is cancelled. Returns the question being answered, nil when none waits.
     public func beginHeldAnswer() async -> UUID? {
-        guard let id = pendingConfirmation?.id, endedQuestion?.id != id else { return nil }
+        guard dependencies.isSessionActive(),
+              let id = pendingConfirmation?.id, endedQuestion?.id != id else { return nil }
         pendingConfirmation?.gaveHint = false
         isAnsweringHeld = true
         if let requestStop, requestStop.activity == .request { stopListeningPaused = (requestStop.transcript, requestStop.generation) }
@@ -1553,6 +1578,12 @@ public actor SessionCoordinator {
     /// The words said with the shortcut held, for the question that was on the screen when it went down and for no other.
     /// Words that are no answer are left to whoever asked: the question stays until they run as a request.
     public func answer(_ transcript: Transcript, to id: UUID) async -> HeldAnswerEnding {
+        // Held words in a locked session answer nothing and must not run as a request:
+        // the question ends cancelled and the caller is told it is closed.
+        guard dependencies.isSessionActive() else {
+            resolvePendingConfirmation(.cancelled)
+            return .closed
+        }
         let said = transcript.text.contains { $0.isLetter || $0.isNumber }
         let stops = StopPhrases.isStop(normalized: TextNormalizer.normalize(transcript.text), config: .default)
         if let pending = pendingConfirmation, pending.id == id, endedQuestion?.id != id {
@@ -1615,7 +1646,7 @@ public actor SessionCoordinator {
     /// Nothing is speculated while a turn runs (an early clause, or the final): the words would be drafted over a
     /// screen that turn is changing, and paid for in vain.
     public func speculate(partial transcript: Transcript) async {
-        guard !transcript.isFinal, activeTurnTask == nil else { return }
+        guard dependencies.isSessionActive(), !transcript.isFinal, activeTurnTask == nil else { return }
         await handlePartialTranscript(transcript, publishes: false)
     }
 
@@ -4425,7 +4456,7 @@ public actor SessionCoordinator {
                 expectedTerms: expectedTerms,
                 generation: generation
             )
-            guard !Task.isCancelled, activeTurnGeneration == generation else {
+            guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
                 return .stopTurnInterrupted
             }
             switch outcome {
@@ -4461,7 +4492,7 @@ public actor SessionCoordinator {
             return await refuseForSafety(step, reason: reason, generation: generation)
         }
 
-        guard !Task.isCancelled, activeTurnGeneration == generation else {
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
             return .stopTurnInterrupted
         }
 
@@ -4876,6 +4907,10 @@ public actor SessionCoordinator {
 
     /// What voice may not approve still waits for the button, and an answer to nothing is nothing.
     private func answerPendingConfirmation(_ answer: SpokenAnswer, of generation: UInt64) async {
+        guard dependencies.isSessionActive() else {
+            resolvePendingConfirmation(.cancelled)
+            return
+        }
         guard activeTurnGeneration == generation, let pending = pendingConfirmation else { return }
         guard !isOwnVoice(answer.words, began: answer.began, over: pending) else {
             return diagnose("confirmation answer ignored reason=ownVoice")
@@ -5526,6 +5561,8 @@ public actor SessionCoordinator {
         expectedTerms: [String],
         generation: UInt64
     ) async -> ConfirmationOutcome {
+        // Never present (or speak) a question to a locked session.
+        guard dependencies.isSessionActive() else { return .cancelled }
         // M16: whoever confirms reads first what will be left empty ("Não preencho senha nem cartão.").
         var shown = asked
         shown.summary = withheldDataPrefixed(asked.summary)
@@ -5542,7 +5579,7 @@ public actor SessionCoordinator {
             expectedTerms: SpokenApproval.terms(for: request, evaluation: evaluation, given: expectedTerms),
             continuation: voiceContinuation
         )
-        let shouldSpeak = configuration.speakReplies && !configuration.silentMode
+        let shouldSpeak = configuration.speakReplies && !configuration.silentMode && dependencies.isSessionActive()
         pendingConfirmation?.aloud = shouldSpeak ? request.summary : nil
         await dependencies.stopListener?.expectAnswer(ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil))
 
@@ -5559,8 +5596,8 @@ public actor SessionCoordinator {
         let locale = configuration.defaultLocale
 
         // Start confirmation prompt speech without blocking overlay/voice resolution.
-        speakingNow = shouldSpeak ? request.summary : nil
-        let speechTask: Task<Void, Never>? = shouldSpeak ? Task {
+        speakingNow = shouldSpeak && dependencies.isSessionActive() ? request.summary : nil
+        let speechTask: Task<Void, Never>? = shouldSpeak && dependencies.isSessionActive() ? Task {
             try? await voice.speak(request.summary, voice: nil, locale: locale)
             questionWasRead(request.id)
         } : nil
@@ -5593,7 +5630,7 @@ public actor SessionCoordinator {
             }
         }
 
-        let outcome = await withTaskCancellationHandler {
+        let rawOutcome = await withTaskCancellationHandler {
             for await result in outcomeStream {
                 return result
             }
@@ -5605,6 +5642,11 @@ public actor SessionCoordinator {
             outcomeContinuation.yield(.cancelled)
         }
 
+        // Whatever won the race — overlay `false` from a revoke, a voice/UI answer, or
+        // the expiry timer — a session that is no longer active turns it into a plain
+        // cancellation: no approval is honoured, and no decline/expiry is recorded or
+        // spoken for a lock. While active, decline and expiry keep their meaning.
+        let outcome: ConfirmationOutcome = dependencies.isSessionActive() ? rawOutcome : .cancelled
         endedQuestion = (request.id, outcome)
         overlayTask.cancel()
         invitation.cancel()
@@ -5656,7 +5698,10 @@ public actor SessionCoordinator {
     private func resolvePendingConfirmation(_ outcome: ConfirmationOutcome) {
         guard let continuation = pendingConfirmation?.continuation else { return }
         pendingConfirmation?.continuation = nil
-        continuation.yield(outcome)
+        // In a locked / disconnected session no answer counts: approved, declined and
+        // expired alike end as cancelled (see `Dependencies.isSessionActive`).
+        let fenced: ConfirmationOutcome = outcome == .cancelled || dependencies.isSessionActive() ? outcome : .cancelled
+        continuation.yield(fenced)
         continuation.finish()
     }
 
@@ -6483,13 +6528,16 @@ public actor SessionCoordinator {
     }
 
     /// Whether `generation` may still produce effects (speech, transitions, teardown)
-    /// right now: the task is alive, the generation is still the active one, and it
-    /// was not expired by the watchdog. Checked after every suspension point on the
-    /// terminal paths (L-R7-2) so an abandoned turn never touches the next turn.
+    /// right now: the task is alive, the generation is still the active one, it
+    /// was not expired by the watchdog, and the desktop session is still active
+    /// (a lock fences the turn at its next checkpoint, like a cancellation).
+    /// Checked after every suspension point on the terminal paths (L-R7-2) so an
+    /// abandoned turn never touches the next turn.
     private func canContinueGeneration(_ generation: UInt64) -> Bool {
         !Task.isCancelled
             && activeTurnGeneration == generation
             && !expiredTurnGenerations.contains(generation)
+            && dependencies.isSessionActive()
     }
 
     /// Launches the detached observer teardown used by every terminal path (L-R5-3): the turn

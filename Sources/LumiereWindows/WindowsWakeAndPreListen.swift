@@ -240,6 +240,11 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
     private var currentConfig: WindowsWakeConfiguration
     private var detector: WakePhraseDetector
     private var isArmedState: Bool = false
+    /// The suspension latch: set by ``suspendAndDisarm()``, cleared only by
+    /// ``allowExplicitArm()``. While it is set, arming is refused however it
+    /// is asked for, so unlocking, a configuration reload or a permission
+    /// coming back never re-arms wake listening by themselves.
+    private var isSuspendedState: Bool = false
     private var activeGeneration: UInt64 = 0
     private var preListenBuffer: WindowsPreListenRingBuffer
     private var bufferGeneration: UInt64 = 0
@@ -271,12 +276,19 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
         lock.withLock { isArmedState }
     }
 
+    /// Whether the suspension latch is set: disarmed, wiped, and refusing
+    /// to arm until ``allowExplicitArm()``.
+    public var isSuspended: Bool {
+        lock.withLock { isSuspendedState }
+    }
+
     /// True only when opt-in wake is enabled, locale is PT-PT, phrases exist, and the controller is armed.
     public var canOpenMicrophone: Bool {
-        lock.withLock { isArmedState && currentConfig.isEligibleToArm }
+        lock.withLock { isArmedState && !isSuspendedState && currentConfig.isEligibleToArm }
     }
 
     /// Updates wake configuration. Disabling wake or switching away from PT-PT immediately disarms and wipes audio.
+    /// It never clears the suspension latch: a reload after unlocking does not re-arm wake listening.
     public func updateConfiguration(_ newConfiguration: WindowsWakeConfiguration) {
         lock.withLock {
             guard newConfiguration != currentConfig else { return }
@@ -297,6 +309,10 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
     /// at least one valid phrase is configured, and `hasMicrophonePermission` is true.
     public func arm(hasMicrophonePermission: Bool) -> Result<UInt64, LumiereError> {
         lock.withLock {
+            guard !isSuspendedState else {
+                disarmLocked()
+                return .failure(.unsupported("A palavra de ativação está suspensa. Ativa-a explicitamente para voltar a ouvir."))
+            }
             guard currentConfig.isEnabled else {
                 return .failure(.unsupported("A palavra de ativação está desativada. O microfone não foi aberto."))
             }
@@ -332,11 +348,31 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
         }
     }
 
+    /// Disarms, wipes all buffered pre-roll PCM and latches wake listening
+    /// shut, for the session locking or ending. Unlike ``disarmAndWipe()``,
+    /// nothing re-arms it afterwards but an explicit activation:
+    /// ``allowExplicitArm()`` first, then ``arm(hasMicrophonePermission:)``.
+    /// Unlocking alone reopens nothing.
+    public func suspendAndDisarm() {
+        lock.withLock {
+            isSuspendedState = true
+            disarmLocked()
+        }
+    }
+
+    /// Lets a later explicit ``arm(hasMicrophonePermission:)`` arm wake
+    /// listening again. It arms and opens nothing by itself.
+    public func allowExplicitArm() {
+        lock.withLock {
+            isSuspendedState = false
+        }
+    }
+
     /// Buffers an audio chunk into the pre-listen ring only while armed and matching the active generation.
     @discardableResult
     public func ingestAudio(_ chunk: AudioChunk, generation: UInt64) -> Bool {
         lock.withLock {
-            guard isArmedState, currentConfig.isEligibleToArm, generation == activeGeneration else {
+            guard isArmedState, !isSuspendedState, currentConfig.isEligibleToArm, generation == activeGeneration else {
                 return false
             }
             return preListenBuffer.append(chunk, generation: bufferGeneration)
@@ -348,7 +384,7 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
         lock.withLock {
             guard currentConfig.isEnabled else { return .disabled }
             guard currentConfig.isPortugalLocale else { return .rejectedLocale(currentConfig.locale) }
-            guard isArmedState, generation == activeGeneration else { return .notArmed }
+            guard isArmedState, !isSuspendedState, generation == activeGeneration else { return .notArmed }
             switch detector.evaluate(text, isFinal: isFinal) {
             case .match(let phrase, let request):
                 return .matched(phrase: phrase, request: request)
@@ -363,7 +399,7 @@ public final class WindowsWakeAndPreListenController: @unchecked Sendable {
     /// Consumes and wipes buffered pre-roll audio for the active generation upon wake trigger.
     public func consumePreListenAudio(generation: UInt64) -> [AudioChunk] {
         lock.withLock {
-            guard isArmedState, generation == activeGeneration else { return [] }
+            guard isArmedState, !isSuspendedState, generation == activeGeneration else { return [] }
             return preListenBuffer.drain(generation: bufferGeneration)
         }
     }

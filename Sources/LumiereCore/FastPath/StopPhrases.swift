@@ -74,6 +74,24 @@ public enum StopPhrases: Sendable {
         return words.count == 1 && playerPauseWords.contains(words[0])
     }
 
+    /// Closed forms used to withdraw the current request in European Portuguese.
+    /// Match whole utterances only: a meeting, a song, or a quoted instruction
+    /// after a reporting verb is not the assistant's current task.
+    public static func isEuropeanPortugueseStop(_ words: [String]) -> Bool {
+        var rest = words[...]
+        if rest.starts(with: ["por", "favor"]) { rest = rest.dropFirst(2) }
+        if rest.suffix(2).elementsEqual(["por", "favor"]) { rest = rest.dropLast(2) }
+        if rest.last == "agora" { rest = rest.dropLast() }
+        let phrase = rest.joined(separator: " ")
+        return explicitWithdrawals.contains(phrase)
+    }
+
+    private static let explicitWithdrawals: Set<String> = [
+        "nao facas isso", "nao facas isto", "nao continues", "fica por aqui",
+        "podes parar", "podes cancelar", "podes cancelar isso", "podes cancelar isto",
+        "consegues parar", "podes interromper", "podes interromper a tarefa", "podes parar com isso",
+    ]
+
     /// Whether the normalized utterance is a stop/pause command.
     public static func isStop(normalized: String, config: FastPathConfig) -> Bool {
         var words = TextNormalizer.words(normalized)
@@ -81,7 +99,7 @@ public enum StopPhrases: Sendable {
         let joined = words.joined(separator: " ")
 
         // Exact full-phrase stops.
-        if config.stopPhrases.contains(joined) { return true }
+        if config.stopPhrases.contains(joined) || isEuropeanPortugueseStop(words) { return true }
 
         // Strip politeness/request lead-ins before the verb check, mirroring
         // the lead-ins the engine already accepts in the grammar:

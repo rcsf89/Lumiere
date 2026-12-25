@@ -68,6 +68,21 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     private let includeConsoleHostsAsOwn: Bool
     private let requireWindowScopedSnapshots: Bool
     public let inputHostPolicy: WindowsInputHostPolicy
+    private let mutationAllowed: @Sendable () -> Bool
+
+    // The native bridge borrows this receiver only for a synchronous call;
+    // no callback outlives the surrounding withExtendedLifetime.
+    private static let checkMutation: lumiere_uia_mutation_check = { context in
+        guard let context else { return 0 }
+        let reader = Unmanaged<WindowsAccessibilityReader>.fromOpaque(context).takeUnretainedValue()
+        return reader.mutationAllowed() ? 1 : 0
+    }
+
+    private func checkedDispatch(_ body: (UnsafeMutableRawPointer) -> Int32) throws -> Int32 {
+        let result = withExtendedLifetime(self) { body(Unmanaged.passUnretained(self).toOpaque()) }
+        if result == 4 { throw CancellationError() }
+        return result
+    }
 
     /// Every pid whose windows count as the agent's own UI: this process,
     /// the console host that owns our terminal window (Windows
@@ -81,7 +96,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     public let ownProcessIDs: Set<Int32>
 
     public init(includeConsoleHostsAsOwn: Bool = true, requireWindowScopedSnapshots: Bool = false,
-                inputHostPolicy: WindowsInputHostPolicy = .requiresHost) {
+                inputHostPolicy: WindowsInputHostPolicy = .requiresHost,
+                mutationAllowed: @escaping @Sendable () -> Bool = { true }) {
+        self.mutationAllowed = mutationAllowed
         self.inputHostPolicy = inputHostPolicy
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.requireWindowScopedSnapshots = requireWindowScopedSnapshots
@@ -312,6 +329,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     private func authorizeMutation(on element: ElementID) throws {
+        guard mutationAllowed() else { throw CancellationError() }
         try inputHostPolicy.authorize(pointer: false)
         guard let decoded = Self.decode(lumiere_uia_element_by_runtime_id(element.rawValue)) else {
             throw LumiereError.elementNotFound(element)
@@ -331,7 +349,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     public func perform(_ actionName: String, on element: ElementID) async throws {
         guard !UnverifiedUndoPolicy.isHistoryCommandName(actionName) else { throw InputDispatchRefusal.unverifiedUndo }
         try authorizeMutation(on: element)
-        switch lumiere_uia_perform(element.rawValue, actionName) {
+        switch try checkedDispatch({ lumiere_uia_perform_checked(element.rawValue, actionName, Self.checkMutation, $0) }) {
         case 0:
             return
         case 3:
@@ -343,7 +361,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     public func setValue(_ value: String, on element: ElementID) async throws {
         try authorizeMutation(on: element)
-        switch lumiere_uia_set_value(element.rawValue, value) {
+        switch try checkedDispatch({ lumiere_uia_set_value_checked(element.rawValue, value, Self.checkMutation, $0) }) {
         case 0:
             return
         case 3:
@@ -355,7 +373,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     public func select(_ element: ElementID) async throws {
         try authorizeMutation(on: element)
-        switch lumiere_uia_perform(element.rawValue, "AXSelect") {
+        switch try checkedDispatch({ lumiere_uia_perform_checked(element.rawValue, "AXSelect", Self.checkMutation, $0) }) {
         case 0: return
         case 3: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
         default: throw LumiereError.unsupported("This element cannot be selected")
@@ -412,7 +430,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     public func focus(_ element: ElementID) async throws {
         try authorizeMutation(on: element)
-        switch lumiere_uia_set_focus(element.rawValue) {
+        switch try checkedDispatch({ lumiere_uia_set_focus_checked(element.rawValue, Self.checkMutation, $0) }) {
         case 0:
             return
         case 1:

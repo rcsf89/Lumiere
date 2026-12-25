@@ -57,6 +57,12 @@ void lumiere_uia_events_stop(void* handle);
 int lumiere_uia_perform(const char* runtime_id, const char* action);
 int lumiere_uia_set_value(const char* runtime_id, const char* value_utf8);
 int lumiere_uia_set_focus(const char* runtime_id);
+// Synchronous: callback/context are never retained. A return code of 4 means
+// the session was revoked before the COM mutation. A missing check refuses.
+typedef int (*lumiere_uia_mutation_check)(void* context);
+int lumiere_uia_perform_checked(const char* runtime_id, const char* action, lumiere_uia_mutation_check check, void* context);
+int lumiere_uia_set_value_checked(const char* runtime_id, const char* value_utf8, lumiere_uia_mutation_check check, void* context);
+int lumiere_uia_set_focus_checked(const char* runtime_id, lumiere_uia_mutation_check check, void* context);
 
 void lumiere_uia_free(char* text);
 

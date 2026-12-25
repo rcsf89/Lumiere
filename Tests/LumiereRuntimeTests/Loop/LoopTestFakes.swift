@@ -731,6 +731,17 @@ actor GeneratorEmissionCounter {
     }
 }
 
+/// Mutable session-availability probe for lock/unlock tests.
+final class SessionActivityFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active: Bool
+    init(_ active: Bool = true) { self.active = active }
+    var value: Bool {
+        get { lock.withLock { active } }
+        set { lock.withLock { active = newValue } }
+    }
+}
+
 struct LoopTestHarness {
     let observer: FakeObserver
     let router: FakeTurnRouter
@@ -759,7 +770,8 @@ struct LoopTestHarness {
         diagnostics: (@Sendable (String) -> Void)? = nil,
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
-        recentRequest: RecentRequest = RecentRequest()
+        recentRequest: RecentRequest = RecentRequest(),
+        isSessionActive: @escaping @Sendable () -> Bool = { true }
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -791,7 +803,8 @@ struct LoopTestHarness {
                 diagnostics: diagnostics,
                 newItemMenuProbe: newItemMenuProbe,
                 mediaPlayback: mediaPlayback,
-                recentRequest: recentRequest
+                recentRequest: recentRequest,
+                isSessionActive: isSessionActive
             ),
             configuration: configuration,
             timeSource: time.source

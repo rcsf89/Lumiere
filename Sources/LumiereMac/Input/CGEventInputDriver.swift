@@ -180,7 +180,7 @@ public final class CGEventInputDriver: InputDriver, @unchecked Sendable {
     ///   the click can never get mismatched;
     /// - synthetic events are filtered on three signals for every event type (mouse-down,
     ///   move and keyboard alike, on both this variant and the portable stream): the agent tag
-    ///   (`CGInputMapping.defaultAgentEventTag`, `0x5645_5253_0000_0001`), a non-HID event
+    ///   (`CGInputMapping.defaultAgentEventTag`, `0x4C55_4D49_0000_0001`), a non-HID event
     ///   source (`eventSourceStateID != hidSystemState`) and events sourced from this process
     ///   (`eventSourceUnixProcessID == getpid()`).
     ///

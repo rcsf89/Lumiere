@@ -86,6 +86,7 @@ targets += [
             .linkedLibrary("shlwapi"),
             .linkedLibrary("winsqlite3"),
             .linkedLibrary("windowsapp"),
+            .linkedLibrary("wtsapi32"),
         ]
     ),
     .target(name: "LumiereWindows", dependencies: ["LumiereCore", "LumierePlatform", "LumiereProviders", "LumiereRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["LumiereWindows"] + shared),

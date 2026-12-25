@@ -120,6 +120,63 @@ struct WindowsTrainingAdmissionTests {
         #expect(await slot.obtainForRealWork() == nil)
         #expect(counter.count == 0)
     }
+    @Test("Unavailable session admits only stop; training check and busy presentation die")
+    func unavailableAdmitsOnlyStop() throws {
+        let gate = WindowsTrainingAdmission()
+        guard case let .check(pending) = gate.beginTrainingCheck() else {
+            Issue.record("Training was not admitted while available")
+            return
+        }
+        gate.setSessionAvailable(false)
+        #expect(!gate.isSessionAvailable)
+        #expect(gate.beginReal(.task) == nil)
+        #expect(gate.beginReal(.voice) == nil)
+        #expect(gate.beginReal(.settings) == nil)
+        #expect(gate.beginReal(.confirmation) == nil)
+        let stop = try #require(gate.beginReal(.stop))
+        gate.finishReal(stop)
+        #expect(gate.beginTrainingCheck() == .unavailable)
+        // The check pending across the fence is dead, and unlocking does
+        // not present it: only a fresh check after unlock can present.
+        var calls = 0
+        gate.finishTrainingCheck(pending, sessionIdle: true) { _ in calls += 1 }
+        gate.setSessionAvailable(true)
+        #expect(gate.isSessionAvailable)
+        gate.finishTrainingCheck(pending, sessionIdle: true) { _ in calls += 1 }
+        #expect(calls == 0)
+        guard case let .check(next) = gate.beginTrainingCheck() else {
+            Issue.record("Training was not admitted again after unlock")
+            return
+        }
+        gate.finishTrainingCheck(next, sessionIdle: true) { result in
+            #expect(result == .preview)
+            calls += 1
+        }
+        #expect(calls == 1)
+    }
+
+    @Test("Availability is orthogonal: voice reservation and closed survive lock/unlock")
+    func availabilityIsOrthogonal() throws {
+        let gate = WindowsTrainingAdmission()
+        let voice = try #require(gate.beginReal(.voice))
+        gate.finishReal(voice)
+        gate.setSessionAvailable(false)
+        gate.setSessionAvailable(true)
+        // The voice reservation was not released by locking or unlocking.
+        #expect(gate.beginTrainingCheck() == .busy)
+        let stop = try #require(gate.beginReal(.stop))
+        gate.finishReal(stop, voiceStopped: true)
+        guard case .check = gate.beginTrainingCheck() else {
+            Issue.record("Explicit stop should still release admission after unlock")
+            return
+        }
+        gate.close()
+        gate.setSessionAvailable(false)
+        gate.setSessionAvailable(true)
+        #expect(gate.beginReal(.stop) == nil)
+        #expect(gate.beginTrainingCheck() == .closed)
+    }
+
     @Test("The native callback carries only a canonical correlation nonce")
     func requestIdentifierIsNotText() {
         #expect(WindowsTrainingPresentation.requestID("1") == 1)

@@ -34,15 +34,60 @@ private struct DesktopSession: Sendable {
     let meter: Task<Void, Never>
 }
 
+/// Synchronous mirror of the assembly the lazy slot has already created,
+/// so a Windows-session lock/unlock can fence it on the native callback
+/// itself. Reading it never creates an assembly; it stays nil until an
+/// explicit real operation builds one.
+private final class ExistingAssembly: @unchecked Sendable {
+    private let lock = NSLock()
+    private var assembly: WindowsSessionAssembly?
+    private var available = false // unknown is unavailable
+    /// Bumped when the session becomes unavailable. Work admitted before a
+    /// lock carries the old epoch and must not execute after a later unlock
+    /// merely because availability is true again; stop is exempt.
+    private var epoch: UInt64 = 0
+
+    func remember(_ assembly: WindowsSessionAssembly) {
+        // Serialize the initial fence with every later WTS transition; do
+        // not replay a sampled false after a newer unlock (or vice versa).
+        lock.withLock {
+            self.assembly = assembly
+            if !available { assembly.sessionBecameUnavailable() }
+        }
+    }
+
+    var currentEpoch: UInt64 { lock.withLock { epoch } }
+
+    func routeSessionAvailability(_ value: Bool) {
+        lock.withLock {
+            guard value != available else { return }
+            available = value
+            if value {
+                assembly?.sessionBecameAvailable() // re-admit only; no activation
+            } else {
+                epoch &+= 1
+                assembly?.sessionBecameUnavailable()
+            }
+        }
+    }
+}
+
 private final class DesktopShell: Sendable {
     private let host: WindowsUIHost
-    private let admission = WindowsTrainingAdmission()
+    private let admission: WindowsTrainingAdmission
+    private let existingAssembly: ExistingAssembly
     private let realSession: WindowsLazySessionSlot<DesktopSession>
 
     init(host: WindowsUIHost) {
         self.host = host
+        let admission = WindowsTrainingAdmission()
+        admission.setSessionAvailable(false) // unknown until the native WTS callback
+        self.admission = admission
+        let mirror = ExistingAssembly()
+        self.existingAssembly = mirror
         self.realSession = WindowsLazySessionSlot {
             let assembly = WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
+            mirror.remember(assembly)
             let meter = Task {
                 for await level in assembly.microphone.level {
                     if Task.isCancelled { break }
@@ -56,13 +101,27 @@ private final class DesktopShell: Sendable {
     /// Reserve synchronously on the native UI callback, not after launching the Task.
     private func runReal(_ operation: WindowsTrainingAdmission.RealOperation, create: Bool,
                          work: @escaping @Sendable (WindowsSessionAssembly?) async -> Bool) {
+        let epoch = existingAssembly.currentEpoch
         guard let ticket = admission.beginReal(operation) else { return }
-        Task { [slot = realSession, gate = admission] in
+        Task { [slot = realSession, gate = admission, mirror = existingAssembly] in
+            // Admitted before a lock fence but not yet run: do not create
+            // the assembly or start work while the session is unavailable,
+            // nor after a later unlock (epoch moved): that invocation was
+            // made before the lock and needs a fresh explicit one. Stop
+            // always proceeds, and never creates.
+            guard operation == .stop || (gate.isSessionAvailable && mirror.currentEpoch == epoch) else {
+                gate.finishReal(ticket)
+                return
+            }
             let session: DesktopSession?
             if create {
                 session = await slot.obtainForRealWork()
             } else {
                 session = await slot.existing()
+            }
+            guard operation == .stop || (gate.isSessionAvailable && mirror.currentEpoch == epoch) else {
+                gate.finishReal(ticket)
+                return
             }
             let voiceStopped = await work(session?.assembly)
             gate.finishReal(ticket, voiceStopped: voiceStopped)
@@ -103,7 +162,9 @@ private final class DesktopShell: Sendable {
             }
         case .alreadyPending:
             host.showTraining(requestID: requestID, text: WindowsTrainingPresentation.busy, isPreview: false)
-        case .closed:
+        case .closed, .unavailable:
+            // Nothing is presented while the Windows session is unavailable,
+            // and unlocking does not present it later either.
             break
         }
     }
@@ -187,6 +248,15 @@ private final class DesktopShell: Sendable {
             Task { await self.shutdown() }
         case .trainingRequested(let requestID, let scenario):
             showTraining(requestID: requestID, scenario: scenario)
+        case .sessionAvailabilityChanged(let available):
+            // Synchronous mirror only: update the admission gate and fence
+            // (or un-gate) the assembly that already exists. Lock/unlock
+            // never creates an assembly, starts work or presents anything.
+            // Close admission before fencing; reopen only after the assembly
+            // gate reflects the unlock. Neither route constructs a session.
+            if !available { admission.setSessionAvailable(false) }
+            existingAssembly.routeSessionAvailability(available)
+            if available { admission.setSessionAvailable(true) }
         case .invocationCancelled:
             break
         }

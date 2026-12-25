@@ -61,6 +61,12 @@ public enum ContinuousCommandSpotter {
         "vamos", "continua", "continue", "segue", "siga", "vira", "vire", "muda", "mude", "inverte", "inverta",
         "move", "mova", "scroll", "scrolling", "go",
     ]
+    /// Normalised motion forms after a direct refusal, never standalone positive commands.
+    private static let deniedMotionForms: Set<String> = [
+        "subas", "descas", "roles", "desloques", "avances", "recues", "sobe", "desce",
+        "rola", "subir", "descer", "rolar", "deslocar", "avancar", "recuar",
+    ]
+
     /// Of those, the ones that go on with what was being done: "continua para a página" is no place to go to.
     private static let continuingVerbs: Set<String> = ["continua", "continue"]
     private static let prepositions: Set<String> = ["para", "pra", "pro"]
@@ -98,7 +104,16 @@ public enum ContinuousCommandSpotter {
     private static func read(_ sentence: String, isOver: Bool, config: FastPathConfig) -> Reading {
         let words = TextNormalizer.words(TextNormalizer.normalize(sentence))
             .map { StopPhrases.recognizerSpellings[$0] ?? $0 }
-        if StopPhrases.isStopSaidAlone(words) { return .command(.stop) }
+        if StopPhrases.isStopSaidAlone(words) || StopPhrases.isEuropeanPortugueseStop(words) { return .command(.stop) }
+        // When already scrolling, a negative direction stops motion rather than
+        // applying the direction it rejects. Handle this before "para baixo/cima".
+        let negations: Set<String> = ["nao", "nunca", "nem", "jamais"]
+        if !negations.isDisjoint(with: words), sentence.split(whereSeparator: { ",;:.!?…".contains($0) }).contains(where: { clause in
+            let said = TextNormalizer.words(TextNormalizer.normalize(String(clause)))
+            return zip(said, said.dropFirst()).contains { pair in
+                negations.contains(pair.0) && deniedMotionForms.contains(pair.1)
+            }
+        }) { return .command(.stop) }
         let phrases = config.stopPhrases.map(TextNormalizer.words).filter { $0.count > 1 && $0[0] != "para" }
         var reading = Reading.nothing
         /// The verb of motion whose direction may still come.
@@ -245,6 +260,11 @@ enum RequestStopSpotter {
         // A pause parts "não, cancela", which stops, from "não cancele".
         let clauses = text.split(whereSeparator: { ",;:.!?…".contains($0) }).map { clause in
             TextNormalizer.words(TextNormalizer.normalize(String(clause))).map { StopPhrases.recognizerSpellings[$0] ?? $0 }
+        }
+        // A withdrawal can only stop a running request. It cannot answer or
+        // authorise a pending confirmation.
+        if !isAsked, StopPhrases.isEuropeanPortugueseStop(TextNormalizer.words(TextNormalizer.normalize(text))) {
+            return .command(.stop)
         }
         for words in clauses where words.indices.contains(where: { sure.contains(words[$0]) && !isNoOrder(words, at: $0) }) {
             return .command(.stop)

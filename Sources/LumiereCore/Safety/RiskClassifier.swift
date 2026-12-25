@@ -30,6 +30,11 @@ public enum RiskClassifier {
             screenWasRead: screenWasRead
         )
 
+        if SubscriptionChargeGuard.activatesPaidControl(step.action, target: context.target) {
+            risk = max(risk, .high)
+            reasons.append(.payment)
+        }
+
         // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
         // take the click, and a greyed button refuses it (`ScreenElement.refusesClicks`), so the model tries another way.
         let isClick: Bool = {

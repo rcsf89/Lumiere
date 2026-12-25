@@ -63,10 +63,10 @@ struct CGEventInputDriverTests {
     }
 
     @Test func classifierFiltersAgentTaggedEventsAndAutoRepeatEscape() {
-        let classifier = CGUserInputClassifier(agentTag: 0x5645_5253_0000_0001)
+        let classifier = CGUserInputClassifier(agentTag: 0x4C55_4D49_0000_0001)
         let now = Date(timeIntervalSince1970: 500)
 
-        #expect(classifier.isAgentEvent(userData: 0x5645_5253_0000_0001))
+        #expect(classifier.isAgentEvent(userData: 0x4C55_4D49_0000_0001))
         #expect(!classifier.isAgentEvent(userData: 0))
 
         #expect(classifier.classify(type: .mouseMoved, userData: classifier.agentTag) == nil)
@@ -100,7 +100,7 @@ struct CGEventInputDriverTests {
     }
 
     @Test func isSyntheticFiltersTagNonHIDAndOwnPID() {
-        let classifier = CGUserInputClassifier(agentTag: 0x5645_5253_0000_0001)
+        let classifier = CGUserInputClassifier(agentTag: 0x4C55_4D49_0000_0001)
         let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
         let otherPID: Int64 = 999_999
 
@@ -119,7 +119,7 @@ struct CGEventInputDriverTests {
     }
 
     @Test func classifyAppliesFullSyntheticFilterToKeyboardMovesAndClicks() {
-        let classifier = CGUserInputClassifier(agentTag: 0x5645_5253_0000_0001)
+        let classifier = CGUserInputClassifier(agentTag: 0x4C55_4D49_0000_0001)
         let hid = Int64(CGEventSourceStateID.hidSystemState.rawValue)
         let otherPID: Int64 = 999_999
         let now = Date(timeIntervalSince1970: 500)

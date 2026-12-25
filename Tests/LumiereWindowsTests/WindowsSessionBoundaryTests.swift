@@ -42,6 +42,22 @@ struct WindowsSessionBoundaryTests {
         #expect(!old.allowsCapture)
     }
 
+    @Test func suspendedThenRevokedGateCannotBeResumedIntoCapture() throws {
+        let boundary = WindowsSessionBoundary(generation: 5)
+        #expect(boundary.activate(vision: true))
+        let ticket = try boundary.captureGate.ticket()
+        // The unavailable fence suspends the gate before revoking the
+        // boundary; neither resume nor re-activation resurrects capture.
+        boundary.captureGate.suspend()
+        #expect(throws: LumiereError.self) { try boundary.captureGate.check(ticket) }
+        boundary.revoke()
+        boundary.captureGate.resume()
+        #expect(throws: LumiereError.self) { try boundary.captureGate.ticket() }
+        #expect(throws: LumiereError.self) { try boundary.captureGate.check(ticket) }
+        #expect(!boundary.activate(vision: true))
+        #expect(!boundary.allowsCapture)
+    }
+
     @Test func oldOrNotYetClaimedTransportsCannotDispatchRequests() async throws {
         let boundary = WindowsSessionBoundary(generation: 1)
         let base = MockHTTPTransport()

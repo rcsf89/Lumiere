@@ -411,6 +411,117 @@ struct SessionCoordinatorTests {
         await harness.coordinator.stop()
     }
 
+    @Test("Approval arriving after the session locks is cancelled, never executed or declined")
+    func approvalInLockedSessionIsCancelled() async {
+        let active = SessionActivityFlag()
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar ação?",
+                    risk: .medium,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                )
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .hang)
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay, isSessionActive: { active.value })
+        let turnTask = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga")) }
+        #expect(await waitUntil { await harness.coordinator.hasPendingConfirmation })
+        let requestID = await overlay.confirmationRequests.first?.id
+        #expect(requestID != nil)
+
+        active.value = false
+        if let requestID { await harness.coordinator.resolveConfirmation(id: requestID, approved: true) }
+        await turnTask.value
+
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(await harness.journal.count() == 0)
+        #expect(!(await harness.voice.spokenTexts).contains(SessionCoordinator.declinedMessage))
+        #expect(!(await harness.coordinator.hasPendingConfirmation))
+        await harness.coordinator.stop()
+    }
+
+    @Test("Overlay deny landing after the lock is cancelled, with no declined journal or message")
+    func overlayDenyInLockedSessionIsCancelled() async {
+        let active = SessionActivityFlag()
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar ação?",
+                    risk: .medium,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                )
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .deny(delay: .milliseconds(200)))
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay, isSessionActive: { active.value })
+        let turnTask = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga")) }
+        #expect(await waitUntil { await harness.coordinator.hasPendingConfirmation })
+
+        active.value = false
+        await turnTask.value
+
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(await harness.journal.count() == 0)
+        #expect(!(await harness.voice.spokenTexts).contains(SessionCoordinator.declinedMessage))
+        #expect(!(await harness.coordinator.hasPendingConfirmation))
+        await harness.coordinator.stop()
+    }
+
+    @Test("Inactive session drops transcripts and held answers; the pending question ends cancelled")
+    func inactiveSessionDropsTranscriptAndHeld() async {
+        let active = SessionActivityFlag(false)
+        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
+        let gate = FakeStepGate { step, _ in
+            .confirm(
+                request: ConfirmationRequest(
+                    id: UUID(),
+                    summary: "Confirmar ação?",
+                    risk: .medium,
+                    step: step,
+                    expiresAt: Date().addingTimeInterval(5)
+                ),
+                voiceConfirmationAllowed: true
+            )
+        }
+        let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
+        let overlay = LoopFakeOverlay(confirmationBehavior: .hang)
+        let harness = LoopTestHarness(router: router, gate: gate, overlay: overlay, isSessionActive: { active.value })
+
+        // No turn, no speculation, no confirmation while inactive.
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga"))
+        await harness.coordinator.speculate(partial: LoopTestFixtures.transcript("apa", isFinal: false))
+        #expect(await router.routedTranscripts.isEmpty)
+        #expect(await router.speculatedTexts.isEmpty)
+        #expect(await overlay.confirmationRequests.isEmpty)
+        #expect(await harness.coordinator.state == .idle)
+
+        // Unlock, reach a pending question, lock again: held answer is closed.
+        active.value = true
+        let turnTask = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("apaga")) }
+        #expect(await waitUntil { await harness.coordinator.hasPendingConfirmation })
+        let requestID = await overlay.confirmationRequests.first?.id
+        #expect(requestID != nil)
+        active.value = false
+        #expect(await harness.coordinator.beginHeldAnswer() == nil)
+        if let requestID {
+            #expect(await harness.coordinator.answer(LoopTestFixtures.transcript("sim"), to: requestID) == .closed)
+        }
+        await turnTask.value
+        #expect(await harness.executor.executedSteps.isEmpty)
+        #expect(await harness.journal.count() == 0)
+        #expect(!(await harness.coordinator.hasPendingConfirmation))
+        await harness.coordinator.stop()
+    }
+
     @Test("High-risk or physical-only confirmation ignores 'sim' without triggering barge-in")
     func nonAuthorizingYesDoesNotBargeIn() async {
         let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .high)

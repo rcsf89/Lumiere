@@ -286,6 +286,55 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 }
 
+/// Cached WTS availability for synchronous fences (coordinator probe and
+/// input `verifyBoundary`), so neither reads the assembly's `sessionLock`
+/// nor can deadlock against it. The assembly mirrors every availability
+/// transition and the claimed session boundary here while holding
+/// `sessionLock`; this gate never calls back into the assembly, so the
+/// lock order is always `sessionLock` -> gate -> boundary. `epoch` bumps
+/// on every availability transition, letting an explicit activation tell
+/// that a lock (even one already unlocked again) crossed it.
+private final class WindowsAssemblySessionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var available = true
+    private var epoch: UInt64 = 0
+    private var currentBoundary: WindowsSessionBoundary?
+
+    var isAvailable: Bool { lock.withLock { available } }
+
+    var snapshot: (available: Bool, epoch: UInt64) {
+        lock.withLock { (available, epoch) }
+    }
+
+    func setAvailable(_ value: Bool) {
+        lock.withLock {
+            guard available != value else { return }
+            available = value
+            epoch &+= 1
+        }
+    }
+
+    func install(_ boundary: WindowsSessionBoundary) {
+        lock.withLock { currentBoundary = boundary }
+    }
+
+    func clearCurrentBoundary() {
+        lock.withLock { currentBoundary = nil }
+    }
+
+    /// Fence for the assembly's shared input driver: input is admitted only
+    /// while the session is available and a claimed coordinator boundary is
+    /// still active. A boundary revoked at lock can never become active
+    /// again; per-session drivers bind their exact boundary, so a pre-lock
+    /// turn cannot pass after unlock on a successor session. Residual: a
+    /// direct caller of this shared driver is not tied to a turn, so it is
+    /// admitted whenever the current session is.
+    func verifyCurrent() throws {
+        let (available, boundary) = lock.withLock { (available, currentBoundary) }
+        guard available, boundary?.isActive == true else { throw CancellationError() }
+    }
+}
+
 /// Wires the full `LumiereRuntime` pipeline on Windows: screen observer,
 /// safety gate, executor, voice pipeline, router and session coordinator.
 ///
@@ -355,6 +404,21 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var settingsChanging: Bool { settingsTests.isSaving }
     private var sessionGeneration: UInt64 = 0
     private var silentMode: Bool
+    /// WTS session availability (lock/disconnect/logoff fence), guarded by
+    /// `sessionLock`. Orthogonal to whether a coordinator currently exists:
+    /// becoming available again never builds one by itself.
+    private var sessionAvailable = true
+    /// Synchronous mirror of `sessionAvailable` plus the claimed boundary,
+    /// for the coordinator probe and the input fences (see gate docs).
+    private let sessionGate: WindowsAssemblySessionGate
+    /// Latest microphone suspension, chained so each one waits for the
+    /// previous: `SharedMicrophone` is an actor, so its latch cannot be set
+    /// synchronously on the native lock callback. Guarded by `sessionLock`;
+    /// an explicit activation awaits it before resuming, so a delayed
+    /// suspension can never land after (and undo) that resume. The device
+    /// latch (`suspendAndStop`), boundary revoke and tail forget are still
+    /// synchronous in `sessionBecameUnavailable()`.
+    private var microphoneSuspension: Task<Void, Never>?
 
     /// - Parameters:
     ///   - uiHost: native shell; when nil the overlay is effectively headless.
@@ -390,10 +454,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
 
         let hostPolicy: WindowsInputHostPolicy = uiHost == nil ? .headless : .requiresHost
+        let gate = WindowsAssemblySessionGate()
+        sessionGate = gate
         let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
-                                            requireWindowScopedSnapshots: true, inputHostPolicy: hostPolicy)
+            requireWindowScopedSnapshots: true, inputHostPolicy: hostPolicy,
+            mutationAllowed: { (try? gate.verifyCurrent()) != nil })
         accessibility = reader
-        input = WindowsInputDriver(hostPolicy: hostPolicy, beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() })
+        // Shared driver fence: no SendInput while the Windows session is
+        // unavailable or no claimed coordinator boundary is active. The
+        // per-session driver built in `makeSession` binds the exact
+        // boundary instead; release cleanup stays unfenced in the driver.
+        input = WindowsInputDriver(hostPolicy: hostPolicy,
+                                   beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() },
+                                   verifyBoundary: { try gate.verifyCurrent() })
         applications = WindowsApplicationController(hostPolicy: hostPolicy)
         textInserter = WindowsTextInserter(reader: accessibility)
         microphone = WindowsAudioInput()
@@ -425,23 +498,136 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     // MARK: - Session lifecycle
 
+    public var isSessionAvailable: Bool { sessionLock.withLock { sessionAvailable } }
+
     /// Builds a fresh coordinator (providers, router, voice) and starts it.
-    /// No-op while a session is alive.
+    /// No-op while a session is alive, and while the Windows session is
+    /// unavailable (see `sessionBecameUnavailable()`). This is an explicit
+    /// activation: `ensureSession` starts the coordinator with voice
+    /// monitoring, which may open the microphone, so the suspension latches
+    /// are cleared first (only while available). Reload/settings/unlock
+    /// never call this.
     public func start() async {
+        guard await resumeAfterExplicitActivation() else { return }
         await ensureSession()
+    }
+
+    /// Clears the microphone suspension latches for one explicit user
+    /// activation (`start`, `startListening`, toggle-to-start, text submit),
+    /// before any `ensureSession`/`beginListening` that could open the
+    /// microphone. Never called from unlock, settings, reload or
+    /// foreground paths. Returns false, leaving (or restoring) every latch,
+    /// when the session is unavailable or a lock crossed this activation:
+    /// the gate epoch is re-checked after the actor hop, so a resume that
+    /// raced the fence is re-latched instead of surviving into the next
+    /// unlocked session. Clearing a latch opens nothing by itself. Wake
+    /// listening has no controller wired into this assembly, so there is
+    /// no `allowExplicitArm` to call here.
+    private func resumeAfterExplicitActivation() async -> Bool {
+        let snapshot = sessionGate.snapshot
+        guard snapshot.available, isSessionAvailable else { return false }
+        // A suspension still on its way must land before the resume, or it
+        // would latch the microphone shut after this activation cleared it.
+        if let suspension = sessionLock.withLock({ microphoneSuspension }) {
+            await suspension.value
+        }
+        guard sessionGate.snapshot.available, sessionGate.snapshot.epoch == snapshot.epoch,
+              isSessionAvailable else { return false }
+        microphone.allowExplicitStart()
+        await listening.resumeAfterExplicitActivation()
+        guard sessionGate.snapshot.available, sessionGate.snapshot.epoch == snapshot.epoch,
+              isSessionAvailable else {
+            microphone.suspendAndStop()
+            await listening.suspend()
+            return false
+        }
+        return true
     }
 
     /// Revoke this coordinator and all in-flight builds before waiting for shutdown.
     public func stop() async { _ = await retireSession() }
 
-    private func retireSession() async -> (hadSession: Bool, generation: UInt64) {
-        let retired = sessionLock.withLock { () -> (SessionCoordinator?, SessionResources?, UInt64) in
+    /// Synchronous WTS fence: the Windows session became unavailable (lock,
+    /// disconnect or logoff). Before returning, new work is gated, the current
+    /// coordinator and every in-flight build are retired/revoked, pending
+    /// confirmations are revoked, the device latch is enqueued and the tail
+    /// is forgotten. Only the retired coordinator's shutdown and the
+    /// `SharedMicrophone` actor latch finish asynchronously (chained, and
+    /// awaited by the next explicit activation); nothing here waits for
+    /// them, so the native callback can fence at once. Safe to call
+    /// repeatedly and with no session built.
+    public func sessionBecameUnavailable() {
+        let retired = fenceRetireSession(markingUnavailable: true)
+        // Availability transition (not just revocation): pending questions
+        // resolve denied, new registrations refuse, epoch bumps.
+        uiOverlay?.sessionAvailabilityChanged(false)
+        // SharedMicrophone is an actor: chain its suspension so an explicit
+        // activation can await it before resuming (see `microphoneSuspension`).
+        // Wake listening has no controller wired into this assembly, so
+        // there is no `suspendAndDisarm` to call here.
+        let listening = self.listening
+        sessionLock.withLock {
+            let previous = microphoneSuspension
+            microphoneSuspension = Task {
+                await previous?.value
+                await listening.suspend()
+            }
+        }
+        microphone.suspendAndStop()
+        tail.forgetAll()
+        Task { await self.finishRetiring(retired) }
+    }
+
+    /// The Windows session is available again. This only clears the gate and
+    /// re-admits new overlay confirmations: it never starts, reloads or
+    /// ensures a coordinator, resumes the microphone or re-presents
+    /// anything (a revoked confirmation stays revoked). The next explicit
+    /// invocation builds afresh.
+    public func sessionBecameAvailable() {
+        sessionLock.withLock {
+            sessionAvailable = true
+            sessionGate.setAvailable(true)
+        }
+        // Re-admit only: no coordinator start/reload/ensure, no microphone
+        // or wake resume, nothing re-presented. The next explicit
+        // activation clears the latches and builds afresh.
+        uiOverlay?.sessionAvailabilityChanged(true)
+    }
+
+    /// Ownership of exactly the coordinator/resources one fence retired,
+    /// transferred to the asynchronous shutdown half.
+    private struct RetiredSession: @unchecked Sendable {
+        let coordinator: SessionCoordinator?
+        let resources: SessionResources?
+        let generation: UInt64
+    }
+
+    /// The synchronous half of retiring: revocation claimed under
+    /// `sessionLock`, never held across an await. On the unavailable fence
+    /// capture gates are suspended (epoch bump) before their boundaries
+    /// revoke, so no pre-fence capture ticket can be reused even if a gate
+    /// were later resumed.
+    private func fenceRetireSession(markingUnavailable: Bool = false) -> RetiredSession {
+        let retired = sessionLock.withLock { () -> RetiredSession in
+            if markingUnavailable {
+                sessionAvailable = false
+                // Mirror before revoking below, so synchronous fences close
+                // first; gate lock is only ever taken inside `sessionLock`
+                // or alone, never the other way round.
+                sessionGate.setAvailable(false)
+            }
+            sessionGate.clearCurrentBoundary()
             sessionGeneration &+= 1
             settingsTests.revokeTest()
+            if markingUnavailable {
+                sessionResources?.boundary.captureGate.suspend()
+                for boundary in building.values { boundary.captureGate.suspend() }
+            }
             sessionResources?.boundary.revoke()
             for boundary in building.values { boundary.revoke() }
             building.removeAll()
-            let retired = (session, sessionResources, sessionGeneration)
+            let retired = RetiredSession(coordinator: session, resources: sessionResources,
+                                         generation: sessionGeneration)
             if session != nil { retiringSessions += 1 }
             session = nil
             sessionResources = nil
@@ -450,15 +636,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         listeningTask?.cancel()
         listeningVolume.giveBackBeforeQuitting()
         // Purge this coordinator's context, not a shared object the replacement could be using.
-        retired.1?.recentRequest.forget()
-        await retired.1?.observer.stop()
-        if let current = retired.0 {
+        retired.resources?.recentRequest.forget()
+        return retired
+    }
+
+    /// The asynchronous half of retiring: observer/coordinator shutdown and
+    /// journal purge for exactly the coordinator the fence retired.
+    private func finishRetiring(_ retired: RetiredSession) async {
+        await retired.resources?.observer.stop()
+        if let current = retired.coordinator {
             await current.stop()
-            retired.1?.recentRequest.forget()
-            await retired.1?.journal.clear()
+            retired.resources?.recentRequest.forget()
+            await retired.resources?.journal.clear()
             sessionLock.withLock { retiringSessions -= 1 }
         }
-        return (retired.0 != nil, retired.2)
+    }
+
+    private func retireSession() async -> (hadSession: Bool, generation: UInt64) {
+        let retired = fenceRetireSession()
+        await finishRetiring(retired)
+        return (retired.coordinator != nil, retired.generation)
     }
 
     /// Restart only if no newer stop/settings mutation superseded this reload.
@@ -469,7 +666,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     private func ensureSession(expectedGeneration: UInt64? = nil) async {
         let candidate = sessionLock.withLock { () -> (Foundation.UUID, WindowsSessionBoundary)? in
-            guard session == nil, retiringSessions == 0, !settingsChanging,
+            guard sessionAvailable, session == nil, retiringSessions == 0, !settingsChanging,
                   expectedGeneration == nil || expectedGeneration == sessionGeneration else { return nil }
             let id = Foundation.UUID(), boundary = WindowsSessionBoundary(generation: sessionGeneration)
             building[id] = boundary
@@ -479,7 +676,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let built = await makeSession(boundary: boundary)
         let claimed = sessionLock.withLock { () -> Bool in
             let stillBuilding = building.removeValue(forKey: id) != nil
-            guard stillBuilding, session == nil, retiringSessions == 0, !settingsChanging,
+            guard stillBuilding, sessionAvailable, session == nil, retiringSessions == 0, !settingsChanging,
                   boundary.generation == sessionGeneration,
                   boundary.activate(vision: built.resources.vision) else {
                 boundary.revoke()
@@ -490,6 +687,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             building.removeAll()
             session = built.coordinator
             sessionResources = built.resources
+            sessionGate.install(boundary)
             return true
         }
         guard claimed else {
@@ -497,9 +695,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         let coordinator = built.coordinator
+        // A fence may have retired this claim while it was being built or
+        // while subscribing; never recover volume, listen or start for it.
+        guard boundary.isActive, isSessionAvailable else { return }
         listeningVolume.recover()
         let events = await eventBus.subscribe()
-        guard boundary.isActive else { return }
+        guard boundary.isActive, isSessionAvailable else { return }
         listeningTask?.cancel()
         listeningTask = Task { [listeningVolume] in
             for await event in events {
@@ -534,7 +735,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             registryConfiguration.providers.removeAll { $0.effectiveKind == .textToSpeech }
         }
         let registry = await buildRegistry(configuration: registryConfiguration, boundary: boundary)
-        let (router, modelSupportsImages) = await makeRouter(registry: registry, boundary: boundary)
+        // Per-session input driver bound to this exact boundary: a turn
+        // from before a lock keeps this driver, whose boundary is revoked
+        // forever, so it cannot pass after unlock on a successor session
+        // (the shared driver alone could not tell the two turns apart).
+        // Its hub hooks stay lazy; only `execute` is used. Release cleanup
+        // (`cancelDrag`/`releaseInjectedButton`) remains unfenced.
+        let availabilityGate = sessionGate
+        let sessionInput = WindowsInputDriver(
+            hostPolicy: uiHost == nil ? .headless : .requiresHost,
+            beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() },
+            verifyBoundary: {
+                guard boundary.isActive, availabilityGate.isAvailable else { throw CancellationError() }
+            })
+        // A pre-lock action must not inherit the authorization of the next
+        // session. The last check is performed after COM resolves the element.
+        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
+            requireWindowScopedSnapshots: true, inputHostPolicy: accessibility.inputHostPolicy,
+            mutationAllowed: { boundary.isActive && availabilityGate.isAvailable })
+        let (router, modelSupportsImages) = await makeRouter(registry: registry, boundary: boundary,
+            input: sessionInput, accessibility: reader)
         let selected = configuration.desktopTextSelection().providers.first { $0.enabled && $0.effectiveKind == .generator }
             .flatMap { configuration.sessionProviderPolicy.select($0) }
         let policy = configuration.sessionProviderPolicy
@@ -546,7 +766,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return policy == .configured && Self.permitsRemoteImages(for: provider)
         }
         let vision = imageConsent()
-        let reader = accessibility
         let captureGate = boundary.captureGate
         let screen = WindowsScreenSource(protectedFrameProvider: { config in
             try await captureGate.capture(config, reader: reader)
@@ -562,12 +781,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let resources = SessionResources(boundary: boundary, screen: screen, observer: observer,
                                          journal: journal, recentRequest: recentRequest, locale: locale, vision: vision)
         let executor = ActionExecutor(
-            input: input,
+            input: sessionInput,
             applications: applications,
-            accessibility: accessibility,
+            accessibility: reader,
             eventBus: eventBus,
             applicationResolver: catalog,
-            textInserter: textInserter,
+            textInserter: WindowsTextInserter(reader: reader),
             pointerGuide: pointerGuide,
             style: { ActionStyle.load() },
             logSink: StderrLogSink()
@@ -649,11 +868,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 diagnostics: { WindowsTrace.log($0) },
                 frontWaiter: WindowsFrontApplicationWaiter(),
                 newItemMenuProbe: WindowsNewItemMenuProbe(
-                    reader: accessibility,
-                    isActive: { boundary.isActive }
+                    reader: reader,
+                    isActive: { boundary.isActive && availabilityGate.isAvailable }
                 ),
                 mediaPlayback: CoreAudioPlaybackProbe(),
-                recentRequest: recentRequest
+                recentRequest: recentRequest,
+                // Cheap cached probe, no `sessionLock`: this coordinator's
+                // own boundary (revoked at lock, never revived) and the
+                // assembly's WTS availability mirror.
+                isSessionActive: { boundary.isActive && availabilityGate.isAvailable }
             ),
             configuration: sessionConfiguration(locale: locale),
             applicationResolver: catalog
@@ -689,7 +912,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return result.registry
     }
 
-    private func makeRouter(registry: ProviderRegistry, boundary: WindowsSessionBoundary) async -> (any TurnRouter, Bool) {
+    private func makeRouter(registry: ProviderRegistry, boundary: WindowsSessionBoundary,
+                            input: WindowsInputDriver, accessibility: WindowsAccessibilityReader) async -> (any TurnRouter, Bool) {
+        let gate = sessionGate
         var fastPathConfig = FastPathConfig.default
         // Windows aliases: spoken pt-BR/en names -> exe names the installed-app
         // catalog also lists as alternate names.
@@ -741,7 +966,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let menuCommand = WindowsMenuCommand(
             reader: accessibility,
             hostPolicy: accessibility.inputHostPolicy,
-            isActive: { boundary.isActive }
+            isActive: { boundary.isActive && gate.isAvailable }
         )
         engine.menuCommand = menuCommand
         // Chromium browsers whose tab strip cannot be read use verified native tab search on Windows.
@@ -749,7 +974,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             reader: accessibility,
             input: input,
             hostPolicy: accessibility.inputHostPolicy,
-            isActive: { boundary.isActive }
+            isActive: { boundary.isActive && gate.isAvailable }
         )
         engine.tabSearch = TabSearch(
             menu: menuCommand,
@@ -833,11 +1058,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// bar path uses `FastPathEngine.typedProviderID` so it is always
     /// addressed to the assistant).
     public func submitText(_ text: String) async {
+        guard isSessionAvailable else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // Explicit activation: building the coordinator starts voice
+        // monitoring, which may open the microphone, so clear the
+        // suspension latches before `ensureSession` (available only).
+        guard await resumeAfterExplicitActivation() else { return }
         await ensureSession()
+        // Re-check after the await: a fence during the build retired the
+        // coordinator, and this turn must not reach it or any successor.
         guard let (session, resources) = sessionLock.withLock({ () -> (SessionCoordinator, SessionResources)? in
-            guard let session, let sessionResources, sessionResources.boundary.isActive else { return nil }
+            guard sessionAvailable, let session, let sessionResources,
+                  sessionResources.boundary.isActive else { return nil }
             return (session, sessionResources)
         }) else { return }
         let now = Date()
@@ -853,10 +1086,22 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await session.runTurn(transcript: transcript)
     }
 
-    /// Starts a voice listening turn.
+    /// Starts a voice listening turn. Gated on Windows-session availability
+    /// before and after building, so a lock fence during the build cannot
+    /// open the microphone on the retired coordinator.
     public func startListening() async {
+        guard isSessionAvailable else { return }
+        // Explicit activation (also the toggle-to-start path; toggle-to-stop
+        // goes through `stopListening` and never resumes): clear the
+        // suspension latches before building/beginning, available only.
+        guard await resumeAfterExplicitActivation() else { return }
         await ensureSession()
-        await currentSession()?.beginListening(locale: nil)
+        let session = sessionLock.withLock { () -> SessionCoordinator? in
+            guard sessionAvailable, let session,
+                  sessionResources?.boundary.isActive == true else { return nil }
+            return session
+        }
+        await session?.beginListening(locale: nil)
     }
 
     /// Stops voice listening (and any active turn) back to idle.
@@ -881,8 +1126,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Checks only already existing session state; never constructs a provider, opens
     /// a microphone or reads credentials/settings on behalf of the trainer.
     public func canPresentTraining() async -> Bool {
+        guard isSessionAvailable else { return false }
         guard let current = currentSession() else { return true }
-        return await current.isIdleForTraining
+        let idle = await current.isIdleForTraining
+        return idle && isSessionAvailable
     }
 
     /// The shell calls this only after the person explicitly stopped real work.

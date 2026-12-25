@@ -168,6 +168,12 @@ char* lumiere_win_output_to_lower(void);
 float lumiere_win_output_volume(const char* device_id_utf8);
 int lumiere_win_set_output_volume(const char* device_id_utf8, float level);
 
+// --- Session ----------------------------------------------------------------
+// Connect state of this process's own session: 0 = active, 1 = inactive
+// (connected/disconnected/idle/...), -1 = unknown (query failed). A locked
+// session still reports active here; lock is delivered as action 16 instead.
+int lumiere_win_session_connect_state(void);
+
 // --- Native Win32 Overlay, PointerGuide & Desktop Shell --------------------
 // action_id:
 //   1 = stop requested
@@ -185,6 +191,8 @@ int lumiere_win_set_output_volume(const char* device_id_utf8, float level);
 //  13 = explicit request for the isolated, fictitious training preview (payload = nonce:text|navigation|sensitive)
 //  14 = explicitly request the Go model catalogue (payload = scoped settings and catalogRequestID)
 //  15 = choose the global shortcut (payload = one predefined decimal "modifiers,vk" pair)
+//  16 = session availability changed (payload = "0" unavailable, "1" available;
+//       emitted once at startup, then on every change; registration failure is "0")
 typedef void (*lumiere_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -226,6 +234,8 @@ int lumiere_win_ui_is_own_point(void* handle, double x, double y);
 // Only displays a matching, still-pending fictitious preview. A refusal (is_preview=0)
 // reports a neutral tray notice without changing focus. No live session or confirmation controls.
 void lumiere_win_ui_show_training(void* handle, const char* request_id_utf8, const char* text_utf8, int is_preview);
+// Re-emit current WTS state on the native UI thread; never starts an input device.
+void lumiere_win_ui_replay_availability(void* handle);
 void lumiere_win_ui_show_invocation(void* handle, int focus_voice);
 void lumiere_win_ui_hide_invocation(void* handle);
 void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8);

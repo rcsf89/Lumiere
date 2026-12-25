@@ -24,6 +24,24 @@ private final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     }
 }
 
+@Suite("Native session action admission")
+struct WindowsUIActionAdmissionTests {
+    @Test("unknown and locked sessions reject work, and replacing a handler inherits no approval")
+    func failClosed() {
+        var gate = WindowsUIActionAdmission()
+        #expect(!gate.permits(.invocationVoiceToggle))
+        #expect(gate.permits(.stopRequested))
+        #expect(gate.permits(.sessionAvailabilityChanged(true)))
+        #expect(gate.permits(.invocationVoiceToggle))
+        #expect(gate.permits(.sessionAvailabilityChanged(false)))
+        #expect(!gate.permits(.invocationTextSubmitted("example")))
+        #expect(gate.permits(.quitRequested))
+        #expect(gate.permits(.sessionAvailabilityChanged(true)))
+        gate = WindowsUIActionAdmission()
+        #expect(!gate.permits(.invocationVoiceToggle))
+    }
+}
+
 @Suite("WindowsOverlay confirmations")
 struct WindowsOverlayConfirmationTests {
     private func makeRequest(expiresIn interval: TimeInterval = 30) -> ConfirmationRequest {
@@ -136,6 +154,59 @@ struct WindowsOverlayConfirmationTests {
         #expect(await task.value == true)
         #expect(overlay.presentedHint == nil)
     }
+
+    @Test("revoke resolves pending false, refuses registration while unavailable, and resume re-admits")
+    func revokeAndResume() async {
+        let overlay = WindowsOverlay(headless: true)
+        let request = makeRequest()
+        let task = Task { await overlay.requestConfirmation(request) }
+        await waitForPending(overlay)
+        #expect(overlay.pendingConfirmationCount == 1)
+
+        overlay.revokePendingConfirmations()
+        #expect(await task.value == false)
+        #expect(overlay.pendingConfirmationCount == 0)
+        #expect(overlay.presentedHint == nil)
+
+        // A late approve for the revoked id is a no-op, and a new question
+        // refuses to register while the session is unavailable.
+        overlay.resolveConfirmation(id: request.id.uuidString, approved: true)
+        #expect(await overlay.requestConfirmation(makeRequest()) == false)
+        #expect(overlay.pendingConfirmationCount == 0)
+
+        // Revoking again is idempotent; coming back re-admits new questions,
+        // which still resolve normally.
+        overlay.revokePendingConfirmations()
+        overlay.sessionAvailabilityChanged(true)
+        let next = makeRequest()
+        let resumed = Task { await overlay.requestConfirmation(next) }
+        await waitForPending(overlay)
+        overlay.resolveConfirmation(id: next.id.uuidString, approved: true)
+        #expect(await resumed.value == true)
+    }
+
+    @Test("sessionAvailabilityChanged(false) revokes, and (true) while available keeps the pending question")
+    func availabilityTransitions() async {
+        let overlay = WindowsOverlay(headless: true)
+        let first = makeRequest()
+        let a = Task { await overlay.requestConfirmation(first) }
+        await waitForPending(overlay)
+        // Already available: no epoch bump, the pending question survives.
+        overlay.sessionAvailabilityChanged(true)
+        overlay.resolveConfirmation(id: first.id.uuidString, approved: true)
+        #expect(await a.value == true)
+
+        let second = makeRequest()
+        let b = Task { await overlay.requestConfirmation(second) }
+        await waitForPending(overlay)
+        overlay.sessionAvailabilityChanged(false)
+        #expect(await b.value == false)
+        #expect(overlay.pendingConfirmationCount == 0)
+        // Decline after the revoke cannot resurrect or re-resolve it.
+        overlay.resolveConfirmation(id: second.id.uuidString, approved: false)
+        #expect(overlay.pendingConfirmationCount == 0)
+        overlay.sessionAvailabilityChanged(true)
+    }
 }
 
 @Suite("ChainedSecretStore")
@@ -190,6 +261,95 @@ struct WindowsSessionAssemblyTests {
     func startAndStop() async {
         let assembly = WindowsSessionAssembly()
         await assembly.start()
+        await assembly.stop()
+    }
+
+    @Test("unavailable fence retires synchronously; unlock alone builds nothing", .timeLimit(.minutes(2)))
+    func sessionAvailabilityFence() async {
+        let assembly = WindowsSessionAssembly()
+        #expect(assembly.isSessionAvailable)
+        #expect(assembly.screen == nil)
+
+        // Fence with nothing built: no coordinator is created for the lock,
+        // and gated entry points stay gated until availability returns.
+        assembly.sessionBecameUnavailable()
+        #expect(!assembly.isSessionAvailable)
+        await assembly.start()
+        await assembly.submitText("Olá")
+        await assembly.startListening()
+        #expect(assembly.screen == nil)
+        #expect(await assembly.canPresentTraining() == false)
+
+        // Unlock only clears the gate; it does not start/ensure a session.
+        assembly.sessionBecameAvailable()
+        #expect(assembly.isSessionAvailable)
+        #expect(assembly.screen == nil)
+
+        // The next explicit invocation builds afresh.
+        await assembly.start()
+        #expect(assembly.screen != nil)
+
+        // A pending confirmation is revoked by the fence, resolving denied.
+        let overlay = assembly.uiOverlay
+        #expect(overlay != nil)
+        if let overlay {
+            let request = ConfirmationRequest(
+                id: UUID(),
+                summary: "test confirmation",
+                risk: .medium,
+                step: ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .planner),
+                expiresAt: Date().addingTimeInterval(30)
+            )
+            let pending = Task { await overlay.requestConfirmation(request) }
+            for _ in 0..<100 where overlay.pendingConfirmationCount == 0 {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(overlay.pendingConfirmationCount == 1)
+            assembly.sessionBecameUnavailable()
+            #expect(await pending.value == false)
+            #expect(overlay.pendingConfirmationCount == 0)
+        } else {
+            assembly.sessionBecameUnavailable()
+        }
+
+        // Retired synchronously, before the async coordinator shutdown ends;
+        // gated work cannot recreate it while unavailable.
+        #expect(!assembly.isSessionAvailable)
+        #expect(assembly.screen == nil)
+        await assembly.submitText("Olá")
+        await assembly.startListening()
+        #expect(assembly.screen == nil)
+
+        assembly.sessionBecameAvailable()
+        #expect(assembly.screen == nil)
+        // Explicit start after unlock rebuilds once the retired coordinator
+        // has finished stopping.
+        for _ in 0..<100 where assembly.screen == nil {
+            await assembly.start()
+            if assembly.screen == nil {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        #expect(assembly.screen != nil)
+
+        // Unlock re-admitted new confirmations on the retained overlay; the
+        // revoked one above stays revoked.
+        if let overlay {
+            let request = ConfirmationRequest(
+                id: UUID(),
+                summary: "test confirmation",
+                risk: .medium,
+                step: ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .planner),
+                expiresAt: Date().addingTimeInterval(30)
+            )
+            let pending = Task { await overlay.requestConfirmation(request) }
+            for _ in 0..<100 where overlay.pendingConfirmationCount == 0 {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(overlay.pendingConfirmationCount == 1)
+            overlay.resolveConfirmation(id: request.id.uuidString, approved: true)
+            #expect(await pending.value == true)
+        }
         await assembly.stop()
     }
 }

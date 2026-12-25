@@ -73,6 +73,6 @@ enum AnswerText {
     }
 
     private static let passwords = try? NSRegularExpression(
-        pattern: #"(?i)\b(?:senhas?|passwords?|passcodes?|passphrases?|pin|cvv|cvc)\b[^.!?]{0,40}?(?:\s(?:é|e|is|são|are)\s|[:=]\s?)["'“‘«]?([^\s"”’»]+)"#
+        pattern: #"(?i)\b(?:palavras?[\s\p{Pd}]+passe|senhas?|passwords?|passcodes?|passphrases?|pin|cvv|cvc)\b[^.!?]{0,40}?(?:\s(?:é|e|is|são|are)\s|[:=]\s?)["'“‘«]?([^\s"”’»]+)"#
     )
 }

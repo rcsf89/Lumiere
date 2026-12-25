@@ -35,6 +35,30 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationCancelled
     /// Explicit training menu: native request nonce plus a fixed scenario, never user text.
     case trainingRequested(requestID: UInt64, scenario: TrainingScenario)
+    /// WTS session availability: `false` when the session is locked, logged
+    /// off, disconnected or terminated (or WTS registration failed, which is
+    /// fail-closed); `true` only once it is known active again. Delivered
+    /// once at startup, then on every change.
+    case sessionAvailabilityChanged(Bool)
+}
+
+/// Used under the host's handler lock. Fresh subscribers cannot perform work
+/// before the native UI thread reports their current session; stop and quit
+/// remain available. No status is replayed from the subscribing thread.
+struct WindowsUIActionAdmission {
+    private var available = false
+
+    mutating func permits(_ action: WindowsUIAction) -> Bool {
+        switch action {
+        case .sessionAvailabilityChanged(let value):
+            available = value
+            return true
+        case .stopRequested, .quitRequested:
+            return true
+        default:
+            return available
+        }
+    }
 }
 
 /// A strong borrow spans the entire native call, without holding the admission lock.
@@ -91,10 +115,19 @@ public final class WindowsUIHost: @unchecked Sendable {
     private let lock = NSLock()
     private let native = WindowsNativeLeaseSlot<WindowsNativeUILease>()
     private var handler: (@Sendable (WindowsUIAction) -> Void)?
-    /// Invoked on the native UI thread for every shell action.
+    private var actionAdmission = WindowsUIActionAdmission()
+    /// All actions, including initial availability, arrive on the native UI thread.
     public var onAction: (@Sendable (WindowsUIAction) -> Void)? {
         get { lock.withLock { handler } }
-        set { lock.withLock { handler = newValue } }
+        set {
+            lock.withLock {
+                handler = newValue
+                actionAdmission = WindowsUIActionAdmission()
+            }
+            if newValue != nil {
+                withHandle { lumiere_win_ui_replay_availability($0) }
+            }
+        }
     }
 
     public init(enableShell: Bool = false) {
@@ -140,10 +173,20 @@ public final class WindowsUIHost: @unchecked Sendable {
             action = .trainingRequested(requestID: request.id, scenario: request.scenario)
         case 14: action = .settingsListGoModels(json: text)
         case 15: action = .changeInvocationShortcut(text)
+        case 16:
+            switch text {
+            case "0": action = .sessionAvailabilityChanged(false)
+            case "1": action = .sessionAvailabilityChanged(true)
+            default: return
+            }
         default: return
         }
         guard native.isOpen else { return }
-        let current = onAction
+        let current: (@Sendable (WindowsUIAction) -> Void)? = lock.withLock {
+            guard let handler, actionAdmission.permits(action) else { return nil }
+            return handler
+        }
+        // Never hold the host lock while the subscriber runs.
         current?(action)
     }
 
@@ -282,6 +325,14 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         let timeout: Task<Void, Never>
     }
     private var confirmations: [String: Pending] = [:]
+    /// False while the Windows session is unavailable (locked / disconnected):
+    /// pending confirmations are revoked and new ones refuse to register, so a
+    /// question can never be presented to, or answered from, a locked session.
+    private var sessionAvailable = true
+    /// Bumped on every availability transition. A registration that began in an
+    /// earlier epoch (before a revoke, or before the session came back) is
+    /// refused even if it reaches the lock after the transition.
+    private var confirmationEpoch: UInt64 = 0
     private var presentedQuestion: Foundation.UUID?
     private var invitation: (question: Foundation.UUID, text: String)?
     private var currentHint: String?
@@ -329,11 +380,13 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     public func requestConfirmation(_ request: ConfirmationRequest) async -> Bool {
         let requestID = request.id.uuidString
         let registration = Foundation.UUID()
+        let epoch = lock.withLock { confirmationEpoch }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 lock.withLock {
                     let remaining = request.expiresAt.timeIntervalSinceNow
-                    guard !Task.isCancelled, remaining > 0, remaining.isFinite, confirmations.isEmpty else {
+                    guard !Task.isCancelled, remaining > 0, remaining.isFinite, confirmations.isEmpty,
+                          sessionAvailable, epoch == confirmationEpoch else {
                         continuation.resume(returning: false)
                         return
                     }
@@ -365,6 +418,51 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         resolveConfirmation(id: id.uuidString, approved: false)
     }
 
+    /// The Windows session became available or unavailable (lock / unlock,
+    /// disconnect / reconnect). Becoming unavailable revokes every pending
+    /// confirmation (see `revokePendingConfirmations`); becoming available
+    /// again only re-admits new registrations — a revoked question is never
+    /// revived, and the epoch bump refuses registrations begun while away.
+    public func sessionAvailabilityChanged(_ available: Bool) {
+        if available {
+            lock.withLock {
+                guard !sessionAvailable else { return }
+                sessionAvailable = true
+                confirmationEpoch &+= 1
+            }
+        } else {
+            revokePendingConfirmations()
+        }
+    }
+
+    /// Revokes every pending confirmation because the session is no longer
+    /// available to answer it: each waiter resolves `false` (the coordinator
+    /// fences that to `.cancelled`, never `.declined`, while inactive), the
+    /// card is dismissed, and new registrations are refused until
+    /// `sessionAvailabilityChanged(true)`. Idempotent; a late approve/decline
+    /// for a revoked id finds nothing pending and is a no-op.
+    public func revokePendingConfirmations() {
+        let revoked: [(String, Pending)] = lock.withLock {
+            sessionAvailable = false
+            confirmationEpoch &+= 1
+            let items = confirmations.map { ($0.key, $0.value) }
+            confirmations.removeAll()
+            presentedQuestion = nil
+            currentHint = nil
+            invitation = nil
+            if !headless {
+                for (id, _) in items { host?.overlayDismissConfirmation(requestID: id) }
+            }
+            return items
+        }
+        // Resume outside the lock, exactly once each: the entries are already
+        // removed, so timeout/cancel/approve racing this cannot resume twice.
+        for (_, pending) in revoked {
+            pending.timeout.cancel()
+            pending.continuation.resume(returning: false)
+        }
+    }
+
     public func showConfirmationHint(_ text: String) async {
         lock.withLock {
             guard !confirmations.isEmpty else { return }
@@ -375,6 +473,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
 
     public func inviteSpokenAnswer(_ text: String?, to question: Foundation.UUID) async {
         lock.withLock {
+            guard sessionAvailable else { return }
             if let text {
                 guard presentedQuestion == nil || presentedQuestion == question else { return }
                 invitation = (question, text)
@@ -452,6 +551,12 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
             resolveConfirmation(id: requestID, approved: approved)
         case .stopRequested:
             onStop?()
+        case let .sessionAvailabilityChanged(available):
+            // Becoming unavailable revokes every pending confirmation and
+            // refuses new registrations until the session is back; the
+            // native action 16 fences first. A later denial (action 3)
+            // names an already revoked request. No user decline is recorded.
+            sessionAvailabilityChanged(available)
         default:
             break
         }

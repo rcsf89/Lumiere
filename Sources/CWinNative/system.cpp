@@ -15,6 +15,7 @@
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
+#include <wtsapi32.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -167,6 +168,37 @@ int lumiere_win_set_output_volume(const char* device_id_utf8, float level) {
     ComPtr<IAudioEndpointVolume> volume;
     return level >= 0 && level <= 1 && endpointVolume(device_id_utf8, volume)
         && SUCCEEDED(volume->SetMasterVolumeLevelScalar(level, nullptr)) ? 1 : 0;
+}
+
+int lumiere_win_session_connect_state(void) {
+    DWORD sessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId)) return -1;
+    LPWSTR buffer = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSConnectState,
+                                     &buffer, &bytes)
+        || !buffer || bytes < sizeof(WTS_CONNECTSTATE_CLASS)) {
+        if (buffer) WTSFreeMemory(buffer);
+        return -1;
+    }
+    const WTS_CONNECTSTATE_CLASS state =
+        *reinterpret_cast<const WTS_CONNECTSTATE_CLASS*>(buffer);
+    WTSFreeMemory(buffer);
+    switch (state) {
+    case WTSActive: return 0;
+    case WTSConnected:
+    case WTSConnectQuery:
+    case WTSShadow:
+    case WTSDisconnected:
+    case WTSIdle:
+    case WTSListen:
+    case WTSReset:
+    case WTSDown:
+    case WTSInit:
+        return 1;
+    default:
+        return -1;
+    }
 }
 
 } // extern "C"

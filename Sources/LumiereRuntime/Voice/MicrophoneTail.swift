@@ -95,6 +95,9 @@ public final class MicrophoneTail: @unchecked Sendable {
         /// Whether this Mac played sound, with the moment each reading was asked for. Nil: it could not tell.
         var sounds: [(at: UInt64, playing: Bool?)] = []
         var lastReading: UInt64?
+        /// Advanced by ``MicrophoneTail/forgetAll()``, so a reading of the
+        /// sound of this Mac still on its way then is not kept after it.
+        var epoch: UInt64 = 0
     }
 
     private let lock = NSLock()
@@ -156,6 +159,30 @@ public final class MicrophoneTail: @unchecked Sendable {
         }
     }
 
+    /// Forgets everything heard, whoever heard it and whoever was about to
+    /// join: the line, what waited aside, the press and the readings of the
+    /// sound of this Mac. For the session locking or ending, so that nothing
+    /// said before it is handed to whoever listens after an explicit
+    /// activation. It opens and closes nothing, and keeps the settings:
+    /// whether a microphone may follow another (``keep(_:)``) and whether
+    /// the assistant is speaking, whose end is still to come.
+    public func forgetAll() {
+        let moment = now()
+        let waiting = withState { state -> [AsyncStream<Void>.Continuation] in
+            Self.forget(&state)
+            state.owner = nil
+            state.joining = nil
+            state.begins = max(state.begins, moment)
+            (state.isPressed, state.ends) = (false, nil)
+            state.sounds = []
+            state.lastReading = nil
+            state.epoch &+= 1
+            return Self.joined(&state)
+        }
+        // Whoever waited for the joining microphone may close the one before.
+        waiting.forEach { $0.finish() }
+    }
+
     /// Whether the assistant speaks, or did a moment ago.
     public var isHearingTheAssistant: Bool {
         let moment = now()
@@ -199,25 +226,25 @@ public final class MicrophoneTail: @unchecked Sendable {
     /// opened, first what came before it. `keeps`: the line goes on with it. `isRead`: somebody reads it now.
     public func take(_ chunk: AudioChunk, level: Float, from microphone: Microphone, keeps: Bool, isRead: Bool = true) -> [Heard] {
         let heard = Heard(chunk: chunk, level: level, microphone: microphone)
-        let (given, waiting, reads) = withState { state -> ([Heard], [AsyncStream<Void>.Continuation], Bool) in
+        let (given, waiting, reads, epoch) = withState { state -> ([Heard], [AsyncStream<Void>.Continuation], Bool, UInt64) in
             if state.joining == microphone {
                 state.aside.append(heard)
-                guard mayJoin(microphone, state) else { return ([], [], false) }
+                guard mayJoin(microphone, state) else { return ([], [], false, state.epoch) }
                 let given = join(microphone, keeps: keeps, in: &state)
-                return (given, Self.joined(&state), false)
+                return (given, Self.joined(&state), false, state.epoch)
             }
             if state.owner == nil { state.owner = microphone }
             // The one before, after the next took its place.
-            guard state.owner == microphone else { return (isRead ? [heard] : [], [], false) }
+            guard state.owner == microphone else { return (isRead ? [heard] : [], [], false, state.epoch) }
             if keeps { Self.append(heard, to: &state) }
             // The listening for the name reads the sound itself.
             let reads = keeps && !(isRead && microphone == .wake) && Self.isTimeToRead(heard, &state)
             // The end of a reply is never the start of what the open window hears.
             let given = microphone == .wake ? heard.since(state.quietAt) : heard
-            return (given.map { [$0] } ?? [], [], reads)
+            return (given.map { [$0] } ?? [], [], reads, state.epoch)
         }
         waiting.forEach { $0.finish() }
-        if reads { readSound(at: heard.end) }
+        if reads { readSound(at: heard.end, epoch: epoch) }
         return given
     }
 
@@ -255,11 +282,12 @@ public final class MicrophoneTail: @unchecked Sendable {
         return true
     }
 
-    private func readSound(at moment: UInt64) {
+    private func readSound(at moment: UInt64, epoch: UInt64) {
         guard let soundPlaying else { return }
         Task { [weak self] in
             let playing = await soundPlaying()
             self?.withState { state in
+                guard state.epoch == epoch else { return }
                 state.sounds.append((moment, playing))
                 if state.sounds.count > 32 { state.sounds.removeFirst() }
             }

@@ -992,6 +992,15 @@ DWORD WINAPI uiEventThreadProc(LPVOID param) {
     return 0;
 }
 
+// No locks span a COM call. Check on the calling thread after resolving the
+// runtime ID/pattern, immediately before dispatch; an already issued COM
+// operation is not cancellable here.
+template <class Dispatch>
+int checkedMutation(lumiere_uia_mutation_check check, void* context, Dispatch&& dispatch) {
+    if (!check || check(context) == 0) return 4;
+    return SUCCEEDED(dispatch()) ? 0 : 3;
+}
+
 } // namespace
 
 extern "C" {
@@ -1053,13 +1062,17 @@ char* lumiere_uia_element_by_runtime_id(const char* runtime_id) {
 }
 
 int lumiere_uia_perform(const char* runtime_id, const char* action) {
+    return lumiere_uia_perform_checked(runtime_id, action, [](void*) -> int { return 1; }, nullptr);
+}
+
+int lumiere_uia_perform_checked(const char* runtime_id, const char* action, lumiere_uia_mutation_check check, void* context) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return 1;
         std::string name = lowercased(action);
         if (name == "setfocus" || name == "focus" || name == "axfocus") {
-            return SUCCEEDED(element->SetFocus()) ? 0 : 3;
+            return checkedMutation(check, context, [&] { return element->SetFocus(); });
         }
         if (name == "invoke" || name == "axpress" || name == "press" || name == "click" || name == "axconfirm" || name == "confirm") {
             // A semantic tab press means SelectionItem.Select. Never substitute
@@ -1081,23 +1094,24 @@ int lumiere_uia_perform(const char* runtime_id, const char* action) {
                     // If Select returns a failure after dispatch, the tab may
                     // already have changed. The caller must not retry or close
                     // another tab on this uncertain result.
-                    if (FAILED(selection->Select())) return 3;
+                    const int selectedResult = checkedMutation(check, context, [&] { return selection->Select(); });
+                    if (selectedResult != 0) return selectedResult;
                     selected = FALSE;
                     return SUCCEEDED(selection->get_CurrentIsSelected(&selected)) && selected ? 0 : 3;
                 }
             }
             ComPtr<IUIAutomationInvokePattern> invoke;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, __uuidof(IUIAutomationInvokePattern), reinterpret_cast<void**>(invoke.out()))) && invoke) {
-                return SUCCEEDED(invoke->Invoke()) ? 0 : 3;
+                return checkedMutation(check, context, [&] { return invoke->Invoke(); });
             }
             ComPtr<IUIAutomationTogglePattern> toggle;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId, __uuidof(IUIAutomationTogglePattern), reinterpret_cast<void**>(toggle.out()))) && toggle) {
-                return SUCCEEDED(toggle->Toggle()) ? 0 : 3;
+                return checkedMutation(check, context, [&] { return toggle->Toggle(); });
             }
             // A tab or a list item is pressed by selecting it.
             ComPtr<IUIAutomationSelectionItemPattern> item;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(item.out()))) && item) {
-                return SUCCEEDED(item->Select()) ? 0 : 3;
+                return checkedMutation(check, context, [&] { return item->Select(); });
             }
             return 2;
         }
@@ -1109,35 +1123,35 @@ int lumiere_uia_perform(const char* runtime_id, const char* action) {
                 || FAILED(range->get_CurrentMaximum(&high)) || !(high > low)) return 2;
             if (FAILED(range->get_CurrentSmallChange(&step)) || !(step > 0)) step = (high - low) / 20;
             value += name == "axincrement" ? step : -step;
-            return SUCCEEDED(range->SetValue((std::min)(high, (std::max)(low, value)))) ? 0 : 3;
+            return checkedMutation(check, context, [&] { return range->SetValue((std::min)(high, (std::max)(low, value))); });
         }
         if (name == "toggle" || name == "axtoggle") {
             ComPtr<IUIAutomationTogglePattern> toggle;
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId, __uuidof(IUIAutomationTogglePattern), reinterpret_cast<void**>(toggle.out()))) && toggle)) return 2;
-            return SUCCEEDED(toggle->Toggle()) ? 0 : 3;
+            return checkedMutation(check, context, [&] { return toggle->Toggle(); });
         }
         if (name == "expand" || name == "collapse" || name == "expandcollapse" || name == "axexpand" || name == "axcollapse") {
             ComPtr<IUIAutomationExpandCollapsePattern> pattern;
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, __uuidof(IUIAutomationExpandCollapsePattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
-            if (name == "expand" || name == "axexpand") return SUCCEEDED(pattern->Expand()) ? 0 : 3;
-            if (name == "collapse" || name == "axcollapse") return SUCCEEDED(pattern->Collapse()) ? 0 : 3;
+            if (name == "expand" || name == "axexpand") return checkedMutation(check, context, [&] { return pattern->Expand(); });
+            if (name == "collapse" || name == "axcollapse") return checkedMutation(check, context, [&] { return pattern->Collapse(); });
             ExpandCollapseState state = ExpandCollapseState_LeafNode;
             if (FAILED(pattern->get_CurrentExpandCollapseState(&state))) return 3;
-            if (state == ExpandCollapseState_Collapsed) return SUCCEEDED(pattern->Expand()) ? 0 : 3;
+            if (state == ExpandCollapseState_Collapsed) return checkedMutation(check, context, [&] { return pattern->Expand(); });
             if (state == ExpandCollapseState_Expanded || state == ExpandCollapseState_PartiallyExpanded) {
-                return SUCCEEDED(pattern->Collapse()) ? 0 : 3;
+                return checkedMutation(check, context, [&] { return pattern->Collapse(); });
             }
             return 2;
         }
         if (name == "select" || name == "axselect") {
             ComPtr<IUIAutomationSelectionItemPattern> pattern;
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
-            return SUCCEEDED(pattern->Select()) ? 0 : 3;
+            return checkedMutation(check, context, [&] { return pattern->Select(); });
         }
         if (name == "scrollintoview") {
             ComPtr<IUIAutomationScrollItemPattern> pattern;
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_ScrollItemPatternId, __uuidof(IUIAutomationScrollItemPattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
-            return SUCCEEDED(pattern->ScrollIntoView()) ? 0 : 3;
+            return checkedMutation(check, context, [&] { return pattern->ScrollIntoView(); });
         }
         return 2;
     } catch (...) {
@@ -1146,6 +1160,10 @@ int lumiere_uia_perform(const char* runtime_id, const char* action) {
 }
 
 int lumiere_uia_set_value(const char* runtime_id, const char* value_utf8) {
+    return lumiere_uia_set_value_checked(runtime_id, value_utf8, [](void*) -> int { return 1; }, nullptr);
+}
+
+int lumiere_uia_set_value_checked(const char* runtime_id, const char* value_utf8, lumiere_uia_mutation_check check, void* context) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
@@ -1154,7 +1172,7 @@ int lumiere_uia_set_value(const char* runtime_id, const char* value_utf8) {
         int result = 2;
         ComPtr<IUIAutomationValuePattern> pattern;
         if (SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern), reinterpret_cast<void**>(pattern.out()))) && pattern) {
-            result = SUCCEEDED(pattern->SetValue(value)) ? 0 : 3;
+            result = checkedMutation(check, context, [&] { return pattern->SetValue(value); });
         } else {
             ComPtr<IUIAutomationRangeValuePattern> range;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_RangeValuePatternId, __uuidof(IUIAutomationRangeValuePattern), reinterpret_cast<void**>(range.out()))) && range) {
@@ -1162,7 +1180,7 @@ int lumiere_uia_set_value(const char* runtime_id, const char* value_utf8) {
                 char* endPtr = nullptr;
                 double parsed = std::strtod(text, &endPtr);
                 // Unparseable input must not silently set the range to 0.
-                result = endPtr == text ? 2 : (SUCCEEDED(range->SetValue(parsed)) ? 0 : 3);
+                result = endPtr == text ? 2 : (checkedMutation(check, context, [&] { return range->SetValue(parsed); }));
             }
             // No WM_SETTEXT fallback: NativeWindowHandle is often the
             // top-level/container HWND, so writing to it could rename the
@@ -1176,11 +1194,15 @@ int lumiere_uia_set_value(const char* runtime_id, const char* value_utf8) {
 }
 
 int lumiere_uia_set_focus(const char* runtime_id) {
+    return lumiere_uia_set_focus_checked(runtime_id, [](void*) -> int { return 1; }, nullptr);
+}
+
+int lumiere_uia_set_focus_checked(const char* runtime_id, lumiere_uia_mutation_check check, void* context) {
     try {
         ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return 1;
-        return SUCCEEDED(element->SetFocus()) ? 0 : 3;
+        return checkedMutation(check, context, [&] { return element->SetFocus(); });
     } catch (...) {
         return 3;
     }

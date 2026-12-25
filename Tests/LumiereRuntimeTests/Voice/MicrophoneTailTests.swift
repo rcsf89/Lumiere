@@ -225,6 +225,33 @@ struct MicrophoneTailTests {
         playing.value = false
     }
 
+    /// The session locked: nothing heard before it is handed to whoever
+    /// listens after an explicit activation, and nobody waits on it.
+    @Test func forgetAllLeavesNothingToHandOn() async {
+        wake(to: 800)
+        tail.begin(at: moment(500))
+        tail.opening(.request)
+        #expect(request(860, 940).isEmpty, "held aside, waiting for the one before")
+        let released = Box(false)
+        let waiting = Task { [tail] in await tail.joined(); released.value = true }
+        time.value = moment(940)
+        tail.forgetAll()
+        await waiting.value
+        #expect(released.value, "whoever waited for the joining microphone may close the one before")
+        #expect(tail.isKept, "the setting is kept; only what was heard is forgotten")
+        #expect(!tail.goesOn(with: .wake))
+        tail.opening(.request)
+        #expect(samples(request(940, 1_020)) == all(940, 1_020), "only what is heard from now on")
+        // Nor does a press from before the lock cut what is said after it.
+        time.value = moment(1_020)
+        tail.beginAtThePress()
+        time.value = moment(1_100)
+        tail.endAtTheRelease()
+        tail.forgetAll()
+        tail.opening(.request)
+        #expect(samples(request(1_100, 1_180)) == all(1_100, 1_180))
+    }
+
     @Test func aReplyIsAnnouncedByTheLoudspeakers() async throws {
         let speakers = AssistantSpeakers(FakeAudioOutput(), tail: tail)
         #expect(!tail.isHearingTheAssistant)
@@ -272,6 +299,39 @@ private final class Ear: @unchecked Sendable {
     }
     var heard: [Int] { samples(chunks.value) }
     var isOver: Bool { over.value }
+}
+
+/// A microphone whose opening the test holds back, to suspend while a start
+/// or an opening ahead is still on its way. It ignores cancellation, like a
+/// device that is already opening.
+private final class GatedMicrophone: AudioInput, @unchecked Sendable {
+    let log = Box<[String]>([])
+    let entered = Box(false)
+    private let gate = Box<CheckedContinuation<Void, Never>?>(nil)
+    private let output = Box<AsyncThrowingStream<AudioChunk, Error>.Continuation?>(nil)
+
+    var level: AsyncStream<Float> { AsyncStream { $0.finish() } }
+    var isWaiting: Bool { gate.value != nil }
+    var opens: [String] { log.value }
+    func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        entered.value = true
+        await withCheckedContinuation { gate.value = $0 }
+        let (stream, output) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
+        self.output.value = output
+        log.update { $0.append("open") }
+        return stream
+    }
+    func release() {
+        let gate = gate.value
+        self.gate.value = nil
+        gate?.resume()
+    }
+    func stop() async {
+        let open = output.value
+        output.value = nil
+        log.update { $0.append("stop") }
+        open?.finish()
+    }
 }
 
 @Suite("Voice: one microphone, and who listens to it")
@@ -564,5 +624,166 @@ struct SharedMicrophoneTests {
         #expect(await !listener.isListening)
         #expect(device.opens == device.opens.filter { $0 == "open" }.flatMap { [$0, "close"] })
         await listener.close()
+    }
+
+    // MARK: Suspended, until an explicit activation
+
+    /// Locking ends it whoever listens; unlocking reopens nothing, and
+    /// resuming only clears the latch. The next opening is explicit.
+    @Test func suspendClosesWhoeverListensAndUnlockingReopensNothing() async throws {
+        let shared = shared()
+        let request = Ear(try await shared.requests.start(configuration))
+        device.hear(0, 80)
+        #expect(await eventually { request.heard == all(0, 80) })
+        await shared.suspend()
+        #expect(await shared.isSuspended)
+        #expect(device.opens == ["open", "close"])
+        #expect(await eventually { request.isOver })
+        // Unlocking: the usual tidying up, and whoever asks next.
+        await shared.closeIfUnused()
+        await shared.closeOrphan()
+        await shared.openAhead(configuration)
+        await shared.commands.openAhead(configuration)
+        #expect(device.opens == ["open", "close"], "unlocking opens nothing")
+        await #expect(throws: LumiereError.self) { try await shared.requests.start(configuration) }
+        await #expect(throws: LumiereError.self) { try await shared.commands.start(configuration) }
+        #expect(device.opens == ["open", "close"])
+        await shared.resumeAfterExplicitActivation()
+        #expect(await shared.isSuspended == false)
+        #expect(device.opens == ["open", "close"], "resuming only clears the latch")
+        let explicit = Ear(try await shared.commands.start(configuration))
+        device.hear(80, 160)
+        #expect(await eventually { explicit.heard == all(80, 160) }, "nothing from before the lock")
+        await shared.commands.stop()
+        #expect(device.opens == ["open", "close", "open", "close"])
+    }
+
+    @Test func suspendWithNothingOpenStillLatches() async throws {
+        let shared = shared()
+        await shared.suspend()
+        await shared.suspend()
+        #expect(device.opens.isEmpty)
+        await shared.openAhead(configuration)
+        await #expect(throws: LumiereError.self) { try await shared.requests.start(configuration) }
+        #expect(device.opens.isEmpty)
+        await shared.resumeAfterExplicitActivation()
+        await shared.resumeAfterExplicitActivation()
+        #expect(device.opens.isEmpty, "resuming opens nothing")
+        _ = Ear(try await shared.requests.start(configuration))
+        await shared.requests.stop()
+        #expect(device.opens == ["open", "close"])
+    }
+
+    /// Left open for the next one, then the session locks: it closes at
+    /// once, the wait is cancelled, and what was heard is not handed on.
+    @Test(arguments: [MicrophoneHandover.nextRequest, MicrophoneHandover.heldAnswer])
+    func suspendClosesAHandover(next: MicrophoneHandover) async throws {
+        tail.keep(true)
+        let shared = shared()
+        let stop = Ear(try await shared.commands.start(configuration))
+        device.hear(0, 80)
+        #expect(await eventually { stop.heard == all(0, 80) })
+        await shared.commands.stop(leavingItFor: next)
+        device.hear(80, 160)
+        #expect(device.opens == ["open"], "left open for the next one")
+        await shared.suspend()
+        #expect(device.opens == ["open", "close"], "closed at the lock, not when the wait runs out")
+        limits.continuation.yield()
+        await shared.openAhead(configuration)
+        await #expect(throws: LumiereError.self) { try await shared.requests.start(configuration) }
+        #expect(device.opens == ["open", "close"], "the cancelled wait and unlocking reopen nothing")
+        await shared.resumeAfterExplicitActivation()
+        #expect(device.opens == ["open", "close"])
+        let explicit = Ear(try await shared.requests.start(configuration))
+        device.hear(160, 240)
+        #expect(await eventually { explicit.heard == all(160, 240) }, "what the handover kept is forgotten")
+        await shared.requests.stop()
+        #expect(device.opens == ["open", "close", "open", "close"])
+    }
+
+    /// Opened ahead, then the session locks: no reuse for the next start,
+    /// and nothing heard ahead of the lock is handed on.
+    @Test func suspendClosesWhatWasOpenedAhead() async throws {
+        let shared = shared()
+        await shared.openAhead(configuration)
+        device.hear(0, 80)
+        #expect(device.opens == ["open"])
+        await shared.suspend()
+        #expect(device.opens == ["open", "close"])
+        limits.continuation.yield()
+        await shared.closeIfUnused()
+        await shared.openAhead(configuration)
+        await #expect(throws: LumiereError.self) { try await shared.requests.start(configuration) }
+        #expect(device.opens == ["open", "close"], "no reuse, no opening ahead, after unlocking")
+        await shared.resumeAfterExplicitActivation()
+        #expect(device.opens == ["open", "close"], "resuming only clears the latch")
+        let explicit = Ear(try await shared.requests.start(configuration))
+        device.hear(80, 160)
+        #expect(await eventually { explicit.heard == all(80, 160) })
+        await shared.requests.stop()
+        #expect(device.opens == ["open", "close", "open", "close"])
+    }
+
+    /// A handover asked for while suspended leaves nothing open either.
+    @Test func aHandoverWhileSuspendedLeavesNothingOpen() async throws {
+        tail.keep(true)
+        let shared = shared()
+        _ = Ear(try await shared.commands.start(configuration))
+        await shared.suspend()
+        await shared.commands.stop(leavingItFor: .nextRequest)
+        await shared.requests.stop(leavingItFor: .heldAnswer)
+        limits.continuation.yield()
+        #expect(device.opens == ["open", "close"])
+        await #expect(throws: LumiereError.self) { try await shared.requests.start(configuration) }
+    }
+
+    /// Suspended while the device is still opening ahead, and a start is
+    /// waiting on that opening: what opens is closed again, the start is
+    /// refused, and only an explicit activation opens it anew.
+    @Test func suspendWhileOpeningAheadClosesWhatOpens() async throws {
+        let device = GatedMicrophone()
+        let shared = SharedMicrophone(device, tail: tail)
+        let ahead = Task { await shared.openAhead(configuration) }
+        #expect(await eventually { device.entered.value })
+        let start = Task { try await shared.requests.start(configuration) }
+        let suspending = Task { await shared.suspend() }
+        #expect(await eventually { await shared.isSuspended })
+        device.release()
+        await suspending.value
+        await ahead.value
+        await #expect(throws: LumiereError.self) { try await start.value }
+        #expect(device.opens == ["open", "stop"], "opened on its way, closed again, handed to nobody")
+        await shared.openAhead(configuration)
+        #expect(device.opens == ["open", "stop"], "unlocking opens nothing ahead")
+        await shared.resumeAfterExplicitActivation()
+        #expect(device.opens == ["open", "stop"], "resuming only clears the latch")
+        let explicit = Task { try await shared.requests.start(configuration) }
+        #expect(await eventually { device.isWaiting })
+        device.release()
+        _ = Ear(try await explicit.value)
+        #expect(device.opens == ["open", "stop", "open"])
+        await shared.requests.stop()
+        #expect(device.opens == ["open", "stop", "open", "stop"])
+    }
+
+    /// Suspended while a start is still opening the device: the start is
+    /// refused and what it opened is closed again.
+    @Test func suspendWhileAStartIsOpeningRefusesIt() async throws {
+        let device = GatedMicrophone()
+        let shared = SharedMicrophone(device, tail: tail)
+        let start = Task { try await shared.requests.start(configuration) }
+        #expect(await eventually { device.entered.value })
+        await shared.suspend()
+        device.release()
+        await #expect(throws: LumiereError.self) { try await start.value }
+        #expect(device.opens == ["stop", "open", "stop"],
+                "stopped at the lock, and again when the opening came back")
+        await shared.resumeAfterExplicitActivation()
+        let explicit = Task { try await shared.requests.start(configuration) }
+        #expect(await eventually { device.isWaiting })
+        device.release()
+        _ = Ear(try await explicit.value)
+        await shared.requests.stop()
+        #expect(device.opens == ["stop", "open", "stop", "open", "stop"])
     }
 }

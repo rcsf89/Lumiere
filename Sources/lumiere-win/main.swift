@@ -359,6 +359,7 @@ func runAgent(_ arguments: [String]) async throws -> Int {
     if useOverlay {
         let host = WindowsUIHost(enableShell: false)
         let cliOverlay = WindowsOverlay(host: host)
+        cliOverlay.sessionAvailabilityChanged(false)
         host.onAction = { action in
             cliOverlay.handleAction(action)
             if case .stopRequested = action {
@@ -689,11 +690,14 @@ func cleanedReply(_ reply: String) -> String {
 func collect(_ generator: OpenAICompatibleGenerator, _ request: GenerationRequest) async throws -> String {
     var text = ""
     for try await event in generator.generate(request) {
-        if case let .textDelta(delta) = event {
-            text += delta
+        switch event {
+        case let .textDelta(delta): text += delta
+        case let .finished(usage):
+            guard usage.wasCut == false else { throw GenerationCutOff() }
+            return text
         }
     }
-    return text
+    throw GenerationCutOff()
 }
 
 func screenPoint(_ point: Point, frame: ScreenFrame) -> Point {
@@ -1049,14 +1053,22 @@ func runRuntime(task: String, flags: [String]) async throws -> Int {
             Task { await box.assembly?.interrupt() }
         })
         uiHost.onAction = { action in
-            cliOverlay.handleAction(action)
+            // WTS availability fences the assembly (which revokes the
+            // overlay's confirmations itself); everything else is the
+            // overlay's. The initial replay arrives before the assembly
+            // exists and is applied by `install`.
+            if case let .sessionAvailabilityChanged(available) = action {
+                box.routeSessionAvailability(available)
+            } else {
+                cliOverlay.handleAction(action)
+            }
         }
         host = uiHost
-        box.assembly = WindowsSessionAssembly(
+        box.install(WindowsSessionAssembly(
             uiHost: uiHost,
             includeConsoleHostsAsOwn: true,
             overlay: cliOverlay
-        )
+        ))
     } else {
         box.assembly = WindowsSessionAssembly(
             uiHost: nil,
@@ -1179,7 +1191,41 @@ func speak(_ arguments: [String]) async throws -> Int {
 /// Forward reference so the overlay's stop callback (wired before the
 /// assembly exists) can reach it; `@unchecked Sendable` like the assembly.
 final class AssemblyBox: @unchecked Sendable {
-    var assembly: WindowsSessionAssembly?
+    private let lock = NSLock()
+    private var stored: WindowsSessionAssembly?
+    private var lastSessionAvailability: Bool?
+
+    var assembly: WindowsSessionAssembly? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+
+    /// Installs the assembly and applies any availability replayed before
+    /// it existed, atomically against a concurrent lock/unlock callback:
+    /// the callback and the install both fence under this lock, so a stale
+    /// replay can never re-open a session that has since locked.
+    func install(_ assembly: WindowsSessionAssembly) {
+        lock.withLock {
+            stored = assembly
+            if lastSessionAvailability == true {
+                assembly.sessionBecameAvailable()
+            } else {
+                // Refuse to start even if native registration or its reply timed out.
+                assembly.sessionBecameUnavailable()
+            }
+        }
+    }
+
+    func routeSessionAvailability(_ available: Bool) {
+        lock.withLock {
+            lastSessionAvailability = available
+            if available {
+                stored?.sessionBecameAvailable()
+            } else {
+                stored?.sessionBecameUnavailable()
+            }
+        }
+    }
 }
 
 /// Set by the Esc×2 watcher or the overlay stop button; polled between steps.

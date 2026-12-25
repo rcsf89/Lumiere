@@ -66,6 +66,18 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     private let lifecycle = DispatchQueue(label: "lumiere.wasapi.capture")
     private let levels = LevelBroadcast()
     private let hookLock = NSLock()
+    /// The suspension latch, set and cleared only on the lifecycle queue (in
+    /// call order with every start), read from any thread. While it is set,
+    /// no start opens the microphone: unlocking, `stop()` and a start that
+    /// was already on its way change nothing. Only
+    /// ``allowExplicitStart()`` clears it, and clearing it opens nothing.
+    private let suspensionLock = NSLock()
+    private var suspended = false
+
+    /// Whether the suspension latch is set. It lags a just-enqueued
+    /// ``suspendAndStop()``/``allowExplicitStart()`` until the lifecycle
+    /// queue reaches it, which is what keeps the order with pending starts.
+    public var isSuspended: Bool { suspensionLock.withLock { suspended } }
     private var echoCanceller: WindowsEchoCanceller?
     // Only the lifecycle queue mutates these fields. The retained context
     // outlives every callback, including on failure or cancellation.
@@ -105,6 +117,15 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         }
         let stream: AsyncThrowingStream<AudioChunk, Error> = try await withCheckedThrowingContinuation { pending in
             lifecycle.async { [self] in
+                // Checked here, on the queue, not at the call: a suspension
+                // enqueued before this start wins over it, and one enqueued
+                // after it stops what this start opened.
+                guard !self.isSuspended else {
+                    pending.resume(throwing: LumiereError.providerUnavailable(
+                        "O microfone está suspenso. Ativa-o explicitamente para voltar a ouvir."
+                    ))
+                    return
+                }
                 self.stopActive()
                 let aec = self.hookLock.withLock { self.echoCanceller }
                 aec?.resetForDeviceOrSessionChange()
@@ -135,6 +156,29 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     public func stop() async {
         await withCheckedContinuation { pending in
             lifecycle.async { self.stopActive(); pending.resume() }
+        }
+    }
+
+    /// Ends the microphone and latches it shut, without waiting: the latch
+    /// and the stop are enqueued together on the lifecycle queue, behind
+    /// any start already on its way (which the stop then closes) and ahead
+    /// of every later start (which the latch then refuses). For the session
+    /// locking or ending; nothing but ``allowExplicitStart()`` undoes it,
+    /// so unlocking alone never reopens the microphone.
+    public func suspendAndStop() {
+        lifecycle.async { [self] in
+            suspensionLock.withLock { suspended = true }
+            stopActive()
+        }
+    }
+
+    /// Lets a later explicit ``start(_:)`` open the microphone again.
+    /// Enqueued like the suspension, so it cannot overtake a stop still on
+    /// its way, and it opens nothing by itself: the next start is whoever
+    /// the person explicitly activates.
+    public func allowExplicitStart() {
+        lifecycle.async { [self] in
+            suspensionLock.withLock { suspended = false }
         }
     }
 

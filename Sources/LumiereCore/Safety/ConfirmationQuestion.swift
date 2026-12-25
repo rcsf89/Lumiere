@@ -18,7 +18,9 @@ public enum ConfirmationQuestion {
     ) -> String {
         let question = localizedText("pt", "en", languages) == "pt"
             ? portuguese(action, context: context) : english(action, context: context)
-        return PrivacyRedactor().redactText(question).text
+        let redacted = PrivacyRedactor().redactText(question).text
+        guard SubscriptionChargeGuard.activatesPaidControl(action, target: context.target) else { return redacted }
+        return localizedText("Esta subscrição pode ter custos. ", "This subscription may incur a charge. ", languages) + redacted
     }
 
     private static func portuguese(_ action: Action, context: SafetyContext) -> String {
@@ -341,7 +343,7 @@ public enum ConfirmationQuestion {
             default: !CharacterSet.controlCharacters.contains(scalar)
             }
         }
-        let clean = String(String.UnicodeScalarView(scalars))
+        let clean = ConfirmationCredentialText.hidden(String(String.UnicodeScalarView(scalars)))
         guard !clean.isEmpty else { return nil }
         guard clean.count > limit else { return clean }
         return String(clean.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"

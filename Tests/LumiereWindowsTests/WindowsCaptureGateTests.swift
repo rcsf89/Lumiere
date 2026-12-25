@@ -58,6 +58,62 @@ struct WindowsCaptureGateTests {
         } catch { #expect(!rendered) }
     }
 
+    @Test func suspendResumeRetiresOldTicketsForTheSameGeneration() throws {
+        let gate = WindowsCaptureGate()
+        gate.open(3)
+        let before = try gate.ticket()
+        try gate.check(before)
+        gate.suspend()
+        #expect(throws: LumiereError.self) { try gate.ticket() }
+        #expect(throws: LumiereError.self) { try gate.check(before) }
+        gate.resume()
+        let after = try gate.ticket()
+        #expect(after != before)
+        try gate.check(after)
+        #expect(throws: LumiereError.self) { try gate.check(before) }
+        // Every suspend retires the then-current ticket, not just the first.
+        gate.suspend()
+        #expect(throws: LumiereError.self) { try gate.check(after) }
+        gate.resume()
+        let fresh = try gate.ticket()
+        #expect(fresh != after)
+        #expect(fresh != before)
+        try gate.check(fresh)
+    }
+
+    @Test func openingWhileSuspendedIssuesNothingUntilResume() throws {
+        let gate = WindowsCaptureGate()
+        gate.suspend()
+        gate.open(3)
+        #expect(throws: LumiereError.self) { try gate.ticket() }
+        gate.resume()
+        let ticket = try gate.ticket()
+        #expect(ticket != 3)
+        try gate.check(ticket)
+        #expect(throws: LumiereError.self) { try gate.check(3) }
+        // Resuming never reopens a generation invalidated while suspended.
+        gate.suspend()
+        gate.invalidate()
+        gate.resume()
+        #expect(throws: LumiereError.self) { try gate.ticket() }
+        #expect(throws: LumiereError.self) { try gate.check(ticket) }
+    }
+
+    @Test func aSuspendResumeWhileRenderingDoesNotYieldTheOldPixels() async throws {
+        let gate = WindowsCaptureGate()
+        gate.open(3)
+        let ticket = try gate.ticket()
+        var reads = 0
+        do {
+            _ = try await gate.verifiedFrame(ticket, readMasks: { reads += 1; return [] }, render: { _ in
+                gate.suspend()
+                gate.resume()
+                return "synthetic-pixels"
+            }, verifyScope: {})
+            Issue.record("A pre-suspend frame was returned after resume")
+        } catch { #expect(reads == 1) }
+    }
+
     @Test func missingIncompleteOrMisboundTreeDoesNotMeanNoSensitiveFields() throws {
         let tree = AccessibilitySnapshot(app: app, elements: [plain], capturedAt: Date())
         #expect(try WindowsCaptureGate.masks(for: tree, covering: obs).isEmpty)

@@ -77,6 +77,8 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     public var maxOutputLines: Int
     /// Maximum UTF-8 bytes accepted in one planner generation, including line delimiters.
     public var maxOutputBytes: Int
+    /// Retain actionable output until a provider confirms completion. Bounded by the parser's limits.
+    var waitsForProviderEnd = false
 
     public init(
         maxConsecutiveInvalidLines: Int = 3,
@@ -160,6 +162,9 @@ public struct StreamingPlanParser: Sendable {
     /// This parser, for the answer to `request`, whose image (if any) covers `frameInPoints`.
     func answering(_ request: GenerationRequest, imageFrameInPoints: Rect?) -> StreamingPlanParser {
         var parser = self
+        #if os(Windows)
+        parser.configuration.waitsForProviderEnd = true
+        #endif
         parser.screenImage = PlannerScreenImage(in: request, frameInPoints: imageFrameInPoints)
         return parser
     }
@@ -268,6 +273,7 @@ public struct StreamingPlanParser: Sendable {
         )
         do {
             var stopAfterFinishedEvent = false
+            var pending: [PlannedStep] = []
             eventLoop: for try await event in events {
                 if Task.isCancelled { break eventLoop }
 
@@ -275,17 +281,34 @@ public struct StreamingPlanParser: Sendable {
                 switch event {
                 case let .textDelta(delta):
                     batch = core.append(delta)
-                case .finished:
+                case let .finished(usage):
+                    if configuration.waitsForProviderEnd && usage.wasCut == true { throw GenerationCutOff() }
                     batch = core.finish()
                     stopAfterFinishedEvent = true
                 }
 
-                yield(batch, to: continuation)
+                if configuration.waitsForProviderEnd {
+                    for step in batch.steps {
+                        if case .answering = step { continuation.yield(step) }
+                        else { pending.append(step) }
+                    }
+                } else {
+                    yield(batch, to: continuation)
+                }
                 if let failure = batch.failure {
                     throw failure
                 }
-                if batch.isTerminal || stopAfterFinishedEvent {
+                if stopAfterFinishedEvent || (batch.isTerminal && !configuration.waitsForProviderEnd) {
                     break eventLoop
+                }
+            }
+
+            if configuration.waitsForProviderEnd {
+                try Task.checkCancellation()
+                guard stopAfterFinishedEvent else { throw GenerationCutOff() }
+                for step in pending {
+                    try Task.checkCancellation()
+                    continuation.yield(step)
                 }
             }
 

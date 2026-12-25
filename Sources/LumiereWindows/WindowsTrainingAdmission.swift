@@ -12,7 +12,7 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
         fileprivate let voiceAtAdmission: Foundation.UUID?
     }
     public enum TrainingCheck: Equatable, Sendable {
-        case check(Foundation.UUID), busy, alreadyPending, closed
+        case check(Foundation.UUID), busy, alreadyPending, closed, unavailable
     }
     public enum Presentation: Equatable, Sendable { case preview, busy }
 
@@ -21,13 +21,35 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     private var voiceReservation: Foundation.UUID?
     private var checking: Foundation.UUID?
     private var closed = false
+    /// WTS session availability, orthogonal to `closed`, active work and the
+    /// voice reservation: locking neither closes the shell nor releases a
+    /// reservation, and unlocking presents nothing by itself.
+    private var sessionAvailable = true
 
     public init() {}
 
+    public var isSessionAvailable: Bool { lock.withLock { sessionAvailable } }
+
+    /// Mirror the Windows session becoming available/unavailable. Becoming
+    /// unavailable kills a pending training check, so it can never present —
+    /// including after a later unlock; becoming available only clears the
+    /// flag and presents nothing. Active work, the voice reservation and
+    /// `closed` are left exactly as they were.
+    public func setSessionAvailable(_ available: Bool) {
+        lock.withLock {
+            sessionAvailable = available
+            if !available { checking = nil }
+        }
+    }
+
     /// Real work has priority; it supersedes a pending training-state check.
+    /// While the Windows session is unavailable only an explicit stop is
+    /// admitted; task, voice, settings and confirmation work is refused
+    /// synchronously, before any assembly could be created for it.
     public func beginReal(_ operation: RealOperation) -> RealTicket? {
         lock.withLock {
             guard !closed else { return nil }
+            guard sessionAvailable || operation == .stop else { return nil }
             checking = nil
             let id = Foundation.UUID()
             let ticket = RealTicket(id: id, operation: operation, voiceAtAdmission: voiceReservation)
@@ -52,6 +74,7 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     public func beginTrainingCheck() -> TrainingCheck {
         lock.withLock {
             guard !closed else { return .closed }
+            guard sessionAvailable else { return .unavailable }
             guard active.isEmpty, voiceReservation == nil else { return .busy }
             guard checking == nil else { return .alreadyPending }
             let id = Foundation.UUID()
@@ -67,6 +90,9 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
         lock.withLock {
             guard !closed, checking == id else { return }
             checking = nil
+            // A check that was pending across a lock fence is dead: neither
+            // a preview nor the busy text is presented, then or on unlock.
+            guard sessionAvailable else { return }
             present(sessionIdle && active.isEmpty && voiceReservation == nil ? .preview : .busy)
         }
     }

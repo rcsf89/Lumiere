@@ -131,7 +131,18 @@ public struct FastPathEngine: Sendable {
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
-        let lastActionLine = FollowUpRequest.isOffered(body(of: transcript).words, by: transcript) ? nil : lastActionLine
+        let utterance = body(of: transcript)
+        // Veto before the router tries alternate readings, repairs or a planner.
+        // Leave an explicit withdrawal ("não faças isso") to the normal Stop path.
+        if utterance.words.contains(where: DeniedOrder.portugueseNegations.contains),
+           let original = utterance.original, DeniedOrder.isExplicitVeto(original),
+           !StopPhrases.isEuropeanPortugueseStop(utterance.words),
+           !config.stopPhrases.contains(utterance.words.joined(separator: " ")) {
+            let addressed = transcript.isDeliberate || sessionOpen || Addressing.stripWake(
+                normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord
+            return FastPathDecision(addressed: addressed, stop: false, route: .ignore, reason: .trivialFragment)
+        }
+        let lastActionLine = FollowUpRequest.isOffered(utterance.words, by: transcript) ? nil : lastActionLine
         if let whole = wholeRequest(transcript, after: lastActionLine) {
             let isCalled = Addressing.stripWake(
                 normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord

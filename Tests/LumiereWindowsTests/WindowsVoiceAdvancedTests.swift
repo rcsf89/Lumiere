@@ -30,6 +30,14 @@ private func applyRoomEcho(reference: [Float], taps: [(delay: Int, gain: Float)]
     return out
 }
 
+private func eventuallyWindows(_ condition: () async -> Bool) async -> Bool {
+    for _ in 0..<1_000 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return await condition()
+}
+
 private func makePCM16Chunk(byteCount: Int, fill: UInt8, hostTimeNanos: UInt64 = 1) -> AudioChunk {
     let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
     return AudioChunk(format: format, data: Data(repeating: fill, count: byteCount), hostTimeNanos: hostTimeNanos)
@@ -311,6 +319,72 @@ struct WindowsWakeAndPreListenTests {
         #expect(!controller.canOpenMicrophone)
         #expect(controller.bufferedByteCount == 0)
         #expect(controller.evaluateTranscript("Olá Lumière", generation: gen) == .rejectedLocale("pt-BR"))
+    }
+
+    /// Locking disarms and latches: unlocking, reloading the configuration,
+    /// disarming again or permission coming back never re-arms. Only an
+    /// explicit activation allows arming again, and allowing arms nothing.
+    @Test func suspendLatchesWakeUntilExplicitActivation() throws {
+        let controller = WindowsWakeAndPreListenController(configuration: .init(isEnabled: true))
+        let first = try controller.arm(hasMicrophonePermission: true).get()
+        #expect(controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 4), generation: first))
+        controller.suspendAndDisarm()
+        #expect(controller.isSuspended)
+        #expect(!controller.isArmed)
+        #expect(!controller.canOpenMicrophone)
+        #expect(controller.bufferedByteCount == 0)
+        #expect(controller.evaluateTranscript("Olá Lumière", generation: first) == .notArmed)
+        #expect(!controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 5), generation: first))
+        #expect(controller.consumePreListenAudio(generation: first).isEmpty)
+        // Unlocking, in every shape it might come in, reopens nothing.
+        if case .success = controller.arm(hasMicrophonePermission: true) {
+            Issue.record("Wake must stay latched after suspending, permission or not")
+        }
+        controller.updateConfiguration(.init(isEnabled: true, preListenMaxBytes: 1024))
+        controller.disarmAndWipe()
+        controller.revokePermissionAndWipe()
+        #expect(controller.isSuspended)
+        if case .success = controller.arm(hasMicrophonePermission: true) {
+            Issue.record("A configuration reload must not clear the suspension latch")
+        }
+        #expect(!controller.canOpenMicrophone)
+        #expect(controller.bufferedByteCount == 0)
+        // Explicit activation only allows arming; it arms and opens nothing.
+        controller.allowExplicitArm()
+        #expect(!controller.isSuspended)
+        #expect(!controller.isArmed)
+        #expect(!controller.canOpenMicrophone)
+        #expect(controller.bufferedByteCount == 0)
+        let next = try controller.arm(hasMicrophonePermission: true).get()
+        #expect(next != first)
+        #expect(controller.canOpenMicrophone)
+        #expect(!controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 6), generation: first),
+                "the generation from before the lock stays stale")
+        #expect(controller.ingestAudio(makePCM16Chunk(byteCount: 512, fill: 6), generation: next))
+        #expect(controller.evaluateTranscript("Lumière", generation: next) == .matched(phrase: "Lumière", request: nil))
+    }
+
+    /// The device latch: a suspended input refuses every start without
+    /// opening the microphone, `stop()` (unlocking) does not clear it, and
+    /// allowing an explicit start opens nothing by itself.
+    @Test func windowsAudioInputSuspensionLatchRefusesStarts() async {
+        let input = WindowsAudioInput()
+        let configuration = AudioInputConfiguration(
+            format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16),
+            voiceProcessing: false
+        )
+        input.suspendAndStop()
+        #expect(await eventuallyWindows { input.isSuspended })
+        await #expect(throws: LumiereError.self) { try await input.start(configuration) }
+        await input.stop()
+        #expect(input.isSuspended, "stopping, like unlocking, does not clear the latch")
+        await #expect(throws: LumiereError.self) { try await input.start(configuration) }
+        input.allowExplicitStart()
+        #expect(await eventuallyWindows { !input.isSuspended },
+                "allowing only clears the latch; no start was made, so nothing opened")
+        input.suspendAndStop()
+        #expect(await eventuallyWindows { input.isSuspended })
+        await #expect(throws: LumiereError.self) { try await input.start(configuration) }
     }
 }
 

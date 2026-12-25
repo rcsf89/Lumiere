@@ -4,6 +4,19 @@ import LumiereCore
 import LumierePlatform
 @testable import LumiereWindows
 
+@Suite("WindowsAccessibilityReader session boundary")
+struct WindowsAccessibilityBoundaryTests {
+    @Test("revoked session refuses every mutation before touching the desktop")
+    func revokedReader() async {
+        let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: false, mutationAllowed: { false })
+        let id = ElementID(rawValue: "999999,888888,777777")
+        await #expect(throws: CancellationError.self) { try await reader.perform("AXPress", on: id) }
+        await #expect(throws: CancellationError.self) { try await reader.setValue("example", on: id) }
+        await #expect(throws: CancellationError.self) { try await reader.select(id) }
+        await #expect(throws: CancellationError.self) { try await reader.focus(id) }
+    }
+}
+
 @Suite("WindowsAccessibilityReader own-process detection")
 struct WindowsAccessibilityOwnProcessTests {
     @Test("console-hosted reader includes the current pid among own processes")

@@ -113,6 +113,8 @@ enum GeneratorSupport {
         if cancelled || error is CancellationError {
             return LumiereError.cancelled
         }
+        // Preserve the terminal cut: recasting it as a network error would permit provider fallback.
+        if error is GenerationCutOff { return GenerationCutOff() }
         if let geminiError = error as? GeminiGeneratorError {
             // Typed generator errors pass through, with the model name scrubbed like any
             // other string-bearing error (it must never carry a secret or a URL).

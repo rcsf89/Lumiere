@@ -199,11 +199,8 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
                 processEvent: { sseEvent, state in
                     try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
                 },
-                finalize: { state in
-                    var events = state.toolCalls.finalizeAll().map { RichGenerationEvent.toolCallCompleted($0) }
-                    events.append(.finished(state.makeUsage()))
-                    return events
-                }
+                // No tool call may be committed by transport EOF.
+                finalize: { state in [.finished(state.makeUsage())] }
             )
         }
     }
@@ -396,7 +393,11 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
         if trimmed == "[DONE]" {
             var events: [RichGenerationEvent] = []
-            if includeToolCalls {
+            if includeToolCalls, state.toolCalls.hasPending {
+                // Both the provider's final choice and the transport terminator are required.
+                guard state.stopReason == "tool_calls" || state.stopReason == "stop" else {
+                    throw GenerationCutOff()
+                }
                 events.append(contentsOf: state.toolCalls.finalizeAll().map { .toolCallCompleted($0) })
             }
             events.append(.finished(state.makeUsage()))
@@ -444,6 +445,9 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
         if let choices = json["choices"] as? [[String: Any]] {
             for choice in choices {
+                if includeToolCalls, (choices.count > 1 || (GeneratorSupport.intValue(choice["index"]) ?? 0) != 0) {
+                    throw GenerationCutOff() // This request asks for a single choice.
+                }
                 if let delta = choice["delta"] as? [String: Any] {
                     if let content = delta["content"] as? String, !content.isEmpty {
                         state.recordFirstTokenIfNeeded()
@@ -451,6 +455,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
                     }
 
                     if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
+                        if includeToolCalls, !toolCalls.isEmpty, state.stopReason != nil { throw GenerationCutOff() }
                         for toolCall in toolCalls {
                             let index = GeneratorSupport.intValue(toolCall["index"]) ?? 0
                             let id = toolCall["id"] as? String
@@ -475,10 +480,8 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
                 }
 
                 if let finishReason = choice["finish_reason"] as? String {
+                    if let previous = state.stopReason, previous != finishReason { throw GenerationCutOff() }
                     state.stopReason = finishReason
-                    if includeToolCalls, finishReason == "tool_calls" || finishReason == "stop" {
-                        events.append(contentsOf: state.toolCalls.finalizeAll().map { .toolCallCompleted($0) })
-                    }
                 }
             }
         }
