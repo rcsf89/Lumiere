@@ -84,3 +84,7 @@
 - [ ] Produce the package with PE parser, dependencies, manifests/hashes and shortcuts; validate install/uninstall/recovery on clean Windows. Sign before distribution. This revision is not a validated candidate.
 
 **Do not begin this list until expressly instructed by Rui.** The VM has full network access by previous choice. Privacy tests require appropriate isolation and must not use existing personal keys or data.
+
+## Syntax-only update (25/12/2026, 16:33 UTC)
+- [x] Parse 90/90 added or modified Swift source files at `e3bdbc4` relative to `655be52`, including Package.swift, using the isolated verified Swift 6.4.4 frontend. All exit 0; no diagnostics.
+- [ ] Complete type checking, native compilation, linking and the authorized regression suite in a suitable isolated QA environment. Syntax analysis does not prove any of these.

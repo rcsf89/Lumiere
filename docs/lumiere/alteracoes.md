@@ -148,3 +148,4 @@ This code round did not build, test, install or run Lumière. Static review does
 - Clarified OpenCode Go catalog and connection-test limits without changing provider routing, endpoints or keys.
 - Windows packaging policy now requires the repository LICENSE, LICENSE-MIT, LICENSING.md and NOTICE in the explicit hashed payload; runtime/ICU/CRT redistribution review is still a gate.
 - Offline source-policy checks passed: 73 packaging, 23 transducer import and 6 Go catalog-copy assertions (102 total); three PowerShell scripts parsed. No installer, runtime, Swift regression suite or application was executed.
+- Swift 6.4.4 frontend syntax-only parse passed for all 90 Swift files added or modified since 655be52 at pinned e3bdbc4 (12 added, 78 modified; no diagnostics, exit 0 for each). No later Swift source change in 0b99c40. This is not a typecheck, complete build, test execution or runtime validation.
