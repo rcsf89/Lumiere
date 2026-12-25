@@ -52,3 +52,35 @@ import Testing
     #expect(line == #"[debug] [route] Olá 👩‍💻 \\u{1b} \u{1b} api_key=<redacted>"# + "\n")
     #expect(!line.contains("synthetic-fixture-key"))
 }
+
+@Test func stderrLogSinkEscapesExactlyTheBidiControlScalars() {
+    // Enumerate the Bidi_Control property independently of the range expression
+    // in the formatter (Unicode Character Database PropList.txt).
+    let values: [UInt32] = [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C,
+                            0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+    for value in values {
+        guard let scalar = Unicode.Scalar(value) else {
+            Issue.record("Invalid synthetic direction-control scalar")
+            continue
+        }
+        let control = String(scalar)
+        let line = StderrLogSink.formattedLine(
+            level: .debug, category: "route" + control,
+            message: "planner call model=" + control + "fixture round=7 outcome=failed-other"
+        )
+        let spelling = "\\u{\(String(value, radix: 16))}"
+        #expect(line == "[debug] [route\(spelling)] planner call model=\(spelling)fixture round=7 outcome=failed-other\n")
+        #expect(!line.unicodeScalars.contains { $0.value == value })
+    }
+}
+
+@Test func stderrLogSinkRetainsOrdinaryRTLTextAndJoinControls() {
+    // Letter characters, normal marks, ZWNJ (U+200C) and ZWJ (U+200D)
+    // are not Bidi_Control.
+    let natural = "Olá \u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} A\u{200C}B \u{1F469}\u{200D}\u{1F4BB}"
+    let message = natural + " " + #"\u{202e}"# + " " + "\u{202e}" + " api_key=synthetic-fixture-key"
+    let line = StderrLogSink.formattedLine(level: .debug, category: "route", message: message)
+    let expected = "[debug] [route] " + natural + " " + #"\\u{202e} \u{202e} api_key=<redacted>"# + "\n"
+    #expect(Array(line.utf8) == Array(expected.utf8))
+    #expect(!line.contains("synthetic-fixture-key"))
+}
