@@ -365,6 +365,22 @@ struct AzureSpeechPortugalTTSProviderTests {
         #expect(transport.requests.count == 2)
     }
 
+    @Test("an incomplete PCM sample at the HTTP segment boundary cannot consume the next segment")
+    func incompleteSegmentDoesNotCarryIntoAnotherRequest() async {
+        let transport = RecordingStreamTransport(chunks: [Data([0x00, 0x01, 0x02])])
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        let text = String(repeating: "Frase longa PT-PT. ", count: 260)
+        #expect(AzureSpeechPortugalTextSegmenter.segments(for: text).count > 1)
+        await #expect(throws: LumiereError.self) {
+            for try await _ in provider.synthesize(text, voice: nil, locale: "pt-PT") {}
+        }
+        // The odd final byte in the first utterance must not trigger another HTTP request.
+        #expect(transport.requests.count == 1)
+    }
+
     @Test("total Azure TTS ceiling accepts 12,000 scalars and rejects excess before transport without truncation")
     func totalCeilingRejectsExcessBeforeTransport() async throws {
         let atLimit = String(repeating: "a", count: AzureSpeechPortugalTextSegmenter.maxTotalScalarCount)

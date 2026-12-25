@@ -791,7 +791,10 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                             emit(merged)
                         }
                         try Task.checkCancellation()
-                        guard segmentBytes > 0 else {
+                        // PCM from distinct synthesis requests is independent. A trailing
+                        // half-sample is a malformed segment, not a byte to carry into the next
+                        // request. Reject it before any later request can be sent.
+                        guard segmentBytes > 0, leftover == nil else {
                             throw LumiereError.providerUnavailable(
                                 "A resposta de voz chegou vazia ou incompleta."
                             )

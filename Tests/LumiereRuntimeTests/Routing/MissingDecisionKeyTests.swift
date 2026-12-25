@@ -101,7 +101,8 @@ struct MissingDecisionKeyTests {
             startedAt: now, updatedAt: now, providerID: FastPathEngine.typedProviderID)
         await harness.coordinator.runTurn(transcript: request)
         let expected = SpokenMessages.noConfiguredConversationModel(preferredLanguages: ["pt-PT"])
-        #expect(await harness.overlay.shownDetails.contains(expected))
+        let shownStates = await harness.overlay.states
+        #expect(shownStates.contains { $0.1 == expected })
         #expect(await harness.coordinator.state == .idle)
         #expect(await harness.executor.executedSteps.isEmpty)
         await harness.coordinator.stop()
