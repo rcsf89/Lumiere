@@ -37,6 +37,18 @@ read probe was attempted, but the owned compiler and frontend became
 suspended before producing an executable. Only those two processes were
 terminated; no cause was established. No application, VM or full build ran.
 
+
+Follow-up on 25 December: the exact LocalStateRead.swift helper compiled with
+Swift 6.4.4 in a separate minimal executable, reusing the original cache
+path of the successful isolated monitor probe. Exit 0: six synthetic
+cases passed. Foundation distinguished a missing file and parent directory
+from a real file held open without sharing and a directory at the file path;
+an existing readable file returned its original bytes and injected empty
+data stayed present. The test only touched its own fixture directory.
+No configuration belonging to a person was accessed. The initial suspended
+probe remains recorded above; the full configuration decoders, repository
+suite and application settings save were not executed by either probe.
+
 Real Windows QA:
 - First run without providers.json: saving the local-only settings creates a
   configuration.
