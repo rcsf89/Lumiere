@@ -2032,6 +2032,21 @@ std::wstring pillStateTitle(UiEngine* e) {
 // Pill (status overlay) rendering — coss floating capsule / AlertDialog
 // ---------------------------------------------------------------------------
 
+// Visible confirmation risk label (PT-PT). The wire value in confirmRisk is
+// never rewritten or shown raw: unknown values read "N\u00c3O INDICADO"
+// instead of leaking an internal/English token onto the card.
+std::wstring visibleRiskLabel(const std::string& wire) {
+    std::wstring value = wideFromUtf8(wire.c_str());
+    for (auto& c : value) c = static_cast<wchar_t>(towlower(c));
+    if (value.empty() || value == L"medium" || value == L"medio" || value == L"m\u00e9dio")
+        return L"M\u00c9DIO";
+    if (value == L"none" || value == L"nenhum") return L"NENHUM";
+    if (value == L"low" || value == L"baixo") return L"BAIXO";
+    if (value == L"high" || value == L"alto") return L"ALTO";
+    if (value == L"blocked" || value == L"bloqueado") return L"BLOQUEADO";
+    return L"N\u00c3O INDICADO";
+}
+
 struct PillLayout {
     int width = 0;
     int height = 0;
@@ -2057,8 +2072,7 @@ PillLayout computePillLayout(UiEngine* e, HWND dpiHwnd, Graphics& measureG) {
     std::wstring title = pillStateTitle(e);
     std::wstring detail = wideFromUtf8(e->pillDetail);
     std::wstring summary = wideFromUtf8(e->confirmSummary.c_str());
-    std::wstring risk = wideFromUtf8(e->confirmRisk.empty() ? "medio" : e->confirmRisk.c_str());
-    for (auto& c : risk) c = static_cast<wchar_t>(towupper(c));
+    std::wstring risk = visibleRiskLabel(e->confirmRisk);
 
     if (confirming) {
         layout.width = static_cast<int>(px(440));
@@ -2303,19 +2317,18 @@ bool renderPill(UiEngine* e) {
                      PointF(card.X + padX, card.Y + padY), &nf, &fgBrush);
         SizeF titleSize = measureText(g, L"Confirma\u00e7\u00e3o necess\u00e1ria", confirmTitleFont, 1000);
 
-        // Risk badge.
-        std::wstring risk = wideFromUtf8(e->confirmRisk.empty() ? "medio" : e->confirmRisk.c_str());
-        for (auto& c : risk) c = static_cast<wchar_t>(towupper(c));
+        // Risk badge: PT-PT label only; confirmRisk (wire) stays untouched.
+        std::wstring risk = visibleRiskLabel(e->confirmRisk);
         COLORREF dotColor = coss::kWarningDot;
         Color badgeFill = coss::kWarningBadgeFill;
         Color badgeBorder = coss::kWarningBadgeBorder;
         Color badgeText = Color(255, GetRValue(coss::kWarningText), GetGValue(coss::kWarningText), GetBValue(coss::kWarningText));
-        if (risk.find(L"ALTO") != std::wstring::npos || risk.find(L"HIGH") != std::wstring::npos) {
+        if (risk == L"ALTO" || risk == L"BLOQUEADO") {
             dotColor = coss::kDestructiveDot;
             badgeFill = coss::kDestructiveBadgeFill;
             badgeBorder = coss::kDestructiveBadgeBorder;
             badgeText = Color(255, GetRValue(coss::kDestructiveText), GetGValue(coss::kDestructiveText), GetBValue(coss::kDestructiveText));
-        } else if (risk.find(L"BAIXO") != std::wstring::npos || risk.find(L"LOW") != std::wstring::npos) {
+        } else if (risk == L"BAIXO" || risk == L"NENHUM") {
             dotColor = coss::kSuccessDot;
             badgeFill = coss::kSuccessBadgeFill;
             badgeBorder = coss::kSuccessBadgeBorder;
@@ -2879,11 +2892,32 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
     if (msg == WM_IME_ENDCOMPOSITION || msg == WM_KILLFOCUS) e->invocationComposing = false;
     if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
         InvalidateRect(e->invocationHwnd, nullptr, FALSE);
-    if (msg == WM_KEYDOWN && wParam == VK_RETURN && !e->invocationComposing) {
-        SendMessageW(e->invocationHwnd, WM_COMMAND, MAKEWPARAM(ID_INV_SEND, BN_CLICKED), 0);
+    // Enter sends; Shift+Enter inserts a newline and never sends. While an
+    // IME composition is active both fall through so Enter can confirm the
+    // candidate instead of submitting. Other modifiers never submit either.
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam == VK_RETURN &&
+        !e->invocationComposing) {
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool other = (GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
+                           (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (shift && !other) {
+            DWORD start=0, end=0;
+            SendMessageW(hwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&start),
+                         reinterpret_cast<LPARAM>(&end));
+            const auto length = static_cast<size_t>(GetWindowTextLengthW(hwnd));
+            // Respect the same hard limit as paste: never truncate silently.
+            if (start <= end && end <= length &&
+                length - (end - start) + 2 <= kInvocationLimit)
+                SendMessageW(hwnd, EM_REPLACESEL, TRUE,
+                             reinterpret_cast<LPARAM>(L"\r\n"));
+        } else if (!shift && !other && msg == WM_KEYDOWN) {
+            SendMessageW(e->invocationHwnd, WM_COMMAND,
+                         MAKEWPARAM(ID_INV_SEND, BN_CLICKED), 0);
+        }
         return 0;
     }
-    if (msg == WM_CHAR && wParam == L'\r' && !e->invocationComposing) return 0;
+    if (msg == WM_CHAR && (wParam == L'\r' || wParam == L'\n') &&
+        !e->invocationComposing) return 0;
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
@@ -2976,7 +3010,7 @@ void drawInvocationChrome(UiEngine* e, HWND hwnd, Graphics& g, const InvocationL
     Font font(&family, S(hwnd, 10.5f), FontStyleRegular, UnitPixel);
     SolidBrush ink(colorFromRgb(barText(e,true)));
     const std::wstring status = e->pasteRefused ? L"Texto n\u00e3o colado. Reduz o texto ou volta a tentar." : e->invocationStatusText.empty()
-        ? L"Enter para enviar \u00b7 Esc para fechar" : wideFromUtf8(e->invocationStatusText);
+        ? L"Enter envia \u00b7 Shift+Enter linha nova \u00b7 Esc fecha" : wideFromUtf8(e->invocationStatusText);
     StringFormat fmt;
     fmt.SetLineAlignment(StringAlignmentCenter);
     fmt.SetFormatFlags(StringFormatFlagsNoWrap);
@@ -3189,6 +3223,22 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             drawLumiereStar(g, S(hwnd, 29.0f), h/2.0f, S(hwnd, 12.0f), contrast,lightTheme);
             // Keyboard hints share the message header.
             if (eng) drawInvocationChrome(eng, hwnd, g, L);
+            // Visible focus outline for the borderless EDIT, painted just
+            // outside its bounds (the child keeps its native caret/text).
+            // Focus changes already invalidate this parent via the subclass.
+            if (eng && eng->invocationEdit && GetFocus() == eng->invocationEdit) {
+                const REAL pad = S(hwnd, 4.0f);
+                RectF focusRect(static_cast<REAL>(L.edit.left) - pad,
+                                static_cast<REAL>(L.edit.top) - pad,
+                                static_cast<REAL>(L.edit.right - L.edit.left) + pad * 2,
+                                static_cast<REAL>(L.edit.bottom - L.edit.top) + pad * 2);
+                GraphicsPath focusPath;
+                roundRectPath(focusPath, focusRect, S(hwnd, 8.0f));
+                Pen focusPen(colorFromRgb(contrast ? GetSysColor(COLOR_HIGHLIGHT)
+                                                   : barText(eng, true)),
+                             S(hwnd, 1.5f));
+                g.DrawPath(&focusPen, &focusPath);
+            }
             g.Flush(FlushIntentionSync);
         }
         EndPaint(hwnd, &ps);
