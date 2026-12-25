@@ -408,6 +408,63 @@ import LumiereTestSupport
         #expect(transport.recordedRequests().map(\.url) == [v1, native, v1, native])
     }
 
+    @Test func renamedOllamaPresetRetainsNativeFallbackWithoutCredentials() async throws {
+        let v1 = try #require(URL(string: "http://127.0.0.1:11434/v1/models"))
+        let native = try #require(URL(string: "http://127.0.0.1:11434/api/tags"))
+        var entry = ConfiguredProvider.ollama(model: "models/demo")
+        entry.id = ProviderID(rawValue: "local-ollama-alias")
+        let transport = MockHTTPTransport()
+        transport.addResponse(HTTPResponse(statusCode: 404), for: v1)
+        transport.addResponse(json(#"{"models":[{"name":"models/demo:latest"}]}"#), for: native)
+        let probe = try await tester(for: entry, key: nil, transport: transport)
+        #expect(loaded(await probe.listModels(for: entry)).map(\.id) == ["models/demo:latest"])
+        let report = await probe.test(entry)
+        #expect(report.isSuccess)
+        #expect(report.checkedEndpoint == "/api/tags" && report.httpStatus == 200)
+        let requests = transport.recordedRequests()
+        #expect(requests.map(\.url) == [v1, native, v1, native])
+        #expect(requests.allSatisfy {
+            $0.method == "GET" && $0.body == nil &&
+            !$0.headers.keys.contains { ["authorization", "proxy-authorization", "cookie", "x-api-key"].contains($0.lowercased()) }
+        })
+
+        let missing = MockHTTPTransport()
+        missing.addResponse(HTTPResponse(statusCode: 404), for: v1)
+        missing.addResponse(HTTPResponse(statusCode: 404), for: native)
+        let missingProbe = try await tester(for: entry, key: nil, transport: missing)
+        let missingReport = await missingProbe.test(entry)
+        #expect(missingReport.failure == .endpointNotFound && missingReport.checkedEndpoint == "/api/tags")
+        #expect(missing.recordedRequests().map(\.url) == [v1, native])
+    }
+
+    @Test func nativeOllamaFallbackDoesNotUseAliasAsServerKindOrRelaxLocalPolicy() async throws {
+        let studioV1 = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
+        let studioTags = try #require(URL(string: "http://127.0.0.1:1234/api/tags"))
+        var studio = ConfiguredProvider.lmStudio(model: "local-chat")
+        studio.id = ProviderID(rawValue: "ollama")
+        let studioTransport = MockHTTPTransport()
+        studioTransport.addResponse(HTTPResponse(statusCode: 404), for: studioV1)
+        studioTransport.addResponse(json(#"{"models":[{"name":"local-chat"}]}"#), for: studioTags)
+        let studioProbe = try await tester(for: studio, key: nil, transport: studioTransport)
+        let studioReport = await studioProbe.test(studio)
+        #expect(studioReport.failure == .endpointNotFound)
+        #expect(studioTransport.recordedRequests().map(\.url) == [studioV1])
+
+        var keyed = ConfiguredProvider.ollama(model: "local-chat")
+        keyed.id = ProviderID(rawValue: "local-ollama-alias")
+        keyed.secretRef = SecretRef(name: "fixture.local.key")
+        var remote = ConfiguredProvider.ollama(model: "local-chat")
+        remote.id = ProviderID(rawValue: "local-ollama-alias")
+        remote.baseURL = try #require(URL(string: "https://synthetic.invalid/v1"))
+        for invalid in [keyed, remote] {
+            let transport = MockHTTPTransport()
+            let probe = try await tester(for: invalid, key: nil, transport: transport)
+            #expect((await probe.test(invalid)).failure == .invalidConfiguration)
+            #expect(unavailable(await probe.catalog(for: invalid))?.failure == .invalidConfiguration)
+            #expect(transport.recordedRequests().isEmpty)
+        }
+    }
+
     @Test func onlyGeminiResourceNamesDropTheModelsPrefix() {
         let bare = Data(#"{"models":["models/demo","demo"]}"#.utf8)
         let pair = Data(#"{"models":[{"name":"models/demo"},{"name":"demo"}]}"#.utf8)

@@ -780,7 +780,12 @@ public struct ProviderConnectionTester: Sendable {
     /// Ollama also serves its native listing at `/api/tags`, used when `/v1/models` is missing
     /// (very old builds).
     private static func ollamaNativeEndpoint(for entry: ConfiguredProvider) -> URL? {
-        guard entry.id.rawValue == "ollama", let base = entry.baseURL,
+        // A saved provider ID is a user-selected alias, not a server kind.
+        // Reconfirm the named keyless loopback preset even on the fallback.
+        guard entry.options["localServer"] == "ollama",
+              ConfigurationValidator.validate(entry) == nil,
+              let local = SessionProviderPolicy.localOnly.select(entry),
+              let base = local.baseURL,
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
         components.path = "/api/tags"
         components.queryItems = nil
