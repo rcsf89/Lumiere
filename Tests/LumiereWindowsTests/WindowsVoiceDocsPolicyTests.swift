@@ -49,5 +49,12 @@ struct WindowsVoiceDocsPolicyTests {
         #expect(ui.contains("Prioridade sobre a voz local PT-PT"))
         #expect(ui.contains("Prioridade sobre o ditado do fornecedor"))
         #expect(ui.contains("guardadas; podes escrever"))
+        #expect(ui.contains("Whisper (modelo inclu"))
+        #expect(ui.contains("(runtime eleg"))
+        #expect(ui.contains("Runtime eleg"))
+        #expect(ui.contains("modelo verificado ao ditar, ainda n"))
+        #expect(ui.contains("Ditado local exige modo local; modelo verificado ao ditar."))
+        #expect(!ui.contains("Outro motor selecionado."))
+        #expect(!ui.contains("Sem ditado local nesta vers"))
     }
 }

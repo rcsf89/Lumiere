@@ -3376,9 +3376,9 @@ void populateLocalEngine(UiEngine* e,const std::string& json) {
     };
     int selected=-1;
     const wchar_t* const labels[]={
-        e->localEngineAvailable[0] ? L"Whisper" : L"Whisper (indispon\u00edvel)",
-        e->localEngineAvailable[1] ? L"Parakeet V3" : L"Parakeet V3 (indispon\u00edvel)",
-        e->localEngineAvailable[2] ? L"Fluid Speech Pro" : L"Fluid Speech Pro (indispon\u00edvel)"};
+        e->localEngineAvailable[0] ? L"Whisper (modelo inclu\u00eddo)" : L"Whisper (indispon\u00edvel)",
+        e->localEngineAvailable[1] ? L"Parakeet V3 (runtime eleg\u00edvel)" : L"Parakeet V3 (indispon\u00edvel)",
+        e->localEngineAvailable[2] ? L"Fluid Speech Pro (runtime eleg\u00edvel)" : L"Fluid Speech Pro (indispon\u00edvel)"};
     for (int i=0;i<(e->localTransducerRuntime ? 3 : 1);++i) {
         int ix=add(labels[i],i);
         if (ix<0) return;
@@ -4015,8 +4015,8 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                : !dictationAvailable
                      ? L"Motor selecionado indispon\u00edvel. Podes escrever."
                      : dictationEngine == 0
-                           ? L"Modelo inclu\u00eddo; verificado ao ditar."
-                           : L"Ditado PT-PT: verifica o modelo ao iniciar.")
+                           ? L"Whisper eleg\u00edvel; modelo inclu\u00eddo verificado ao ditar."
+                           : L"Runtime eleg\u00edvel; modelo verificado ao ditar, ainda n\u00e3o pronto.")
         : azureSttOn ? L"Ditado pelo Azure (prioridade)."
         : isLocalPreset(e->selectedProvider) ? L"Para ditado local, escolhe o modo local."
         : e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled) ? L"Ditado pelo fornecedor configurado."
@@ -4032,12 +4032,15 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                  : azureSttOn ? L"Prioridade sobre o ditado do fornecedor."
                               : L"Usa a mesma regi\u00e3o e chave F0 (5 h/m\u00eas gr\u00e1tis)");
     const auto localEngine=selectedLocalEngine(e);
-    drawRowLabel(L.rowWhisperLocal,L"Whisper local (offline)",
-        !e->localOnly ? L"Sem ditado local nesta vers\u00e3o." :
-        localEngine>0 ? L"Outro motor selecionado." :
-        localEngine==CB_ERR ? L"Motor guardado indispon\u00edvel." :
-        e->localEngineAvailable[0] ? L"Modelo inclu\u00eddo; verificado ao ditar."
-                                             : L"Indispon\u00edvel nesta vers\u00e3o. Prefer\u00eancias guardadas; podes escrever.");
+    const bool localEngineAvailable = localEngine>=0 && localEngine<3 &&
+                                      e->localEngineAvailable[localEngine];
+    const wchar_t* localEngineHint =
+        !e->localOnly ? L"Ditado local exige modo local; modelo verificado ao ditar." :
+        localEngine<0 ? L"Motor guardado indispon\u00edvel. Escolhe um motor ou escreve." :
+        !localEngineAvailable ? L"Motor selecionado indispon\u00edvel. Podes escrever." :
+        localEngine==0 ? L"Whisper eleg\u00edvel; modelo inclu\u00eddo verificado ao ditar." :
+                         L"Runtime eleg\u00edvel; modelo verificado ao ditar, ainda n\u00e3o pronto.";
+    drawRowLabel(L.rowWhisperLocal,L"Ditado local (offline)",localEngineHint);
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico do navegador",
