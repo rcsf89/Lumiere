@@ -48,7 +48,14 @@ struct WindowsVoiceDocsPolicyTests {
         #expect(!ui.contains("whisperModelProfile\\\":"))
         #expect(ui.contains("Prioridade sobre a voz local PT-PT"))
         #expect(ui.contains("Prioridade sobre o ditado do fornecedor"))
-        #expect(ui.contains("guardadas; podes escrever"))
+    }
+
+    @Test func settingsUiExplainsUnavailableEnginesAndEligibility() throws {
+        let ui = try repoText("Sources/CWinNative/win_ui.cpp")
+        // Test the fallback for both an unknown stored engine and a known
+        // engine whose runtime/model is unavailable, rather than a removed label.
+        #expect(ui.contains(#"localEngine<0 ? L"Motor guardado indispon\u00edvel. Escolhe um motor ou escreve.""#))
+        #expect(ui.contains(#"!localEngineAvailable ? L"Motor selecionado indispon\u00edvel. Podes escrever.""#))
         #expect(ui.contains("Whisper (modelo inclu"))
         #expect(ui.contains("(runtime eleg"))
         #expect(ui.contains("Runtime eleg"))
