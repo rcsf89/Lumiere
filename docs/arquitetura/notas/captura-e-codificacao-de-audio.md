@@ -1,19 +1,19 @@
-# Captura e codificação de áudio
+# Audio capture and encoding
 
-## `EngineAudioInput`: parar durante o início
+## `EngineAudioInput`: stopping during startup
 
-O slot de "início em andamento" guarda a geração dona. `stop()` o libera na hora, e um novo `start()` não espera o anterior sair do pedido de permissão (que pode demorar dezenas de segundos). O início antigo nunca limpa a reivindicação do sucessor. A permissão é uma sonda injetável (`PermissionProbe`), o que permite testar o ciclo de vida sem hardware nem TCC.
+The “starting” slot records its owning generation. `stop()` releases it immediately; a new `start()` does not wait for the earlier permission request, which can take tens of seconds. The earlier startup never clears its successor's claim. An injectable `PermissionProbe` makes lifecycle tests possible without hardware or TCC.
 
-## Entradas inválidas
+## Invalid inputs
 
-- `WAVEncoder` confere `blockAlign`, `byteRate` e tamanho do RIFF em `UInt64` antes de converter; o que não cabe devolve vazio ou `nil`, em vez de encerrar o processo (SIGTRAP).
-- Na conversão para PCM16, NaN vira silêncio e ±infinito satura.
+- `WAVEncoder` checks `blockAlign`, `byteRate`, and RIFF size in `UInt64` before converting; out-of-range values return empty output or `nil` instead of terminating the process (SIGTRAP).
+- When converting to PCM16, NaN becomes silence and infinities saturate at the corresponding limit.
 
-## `AVAudioConverter` e `Sendable`
+## `AVAudioConverter` and `Sendable`
 
-No SDK 26.5 o bloco de entrada do conversor é `Sendable`; no 27.3 não. Capturar o buffer e uma variável mutável compila num e falha no outro. `ConverterInputBox` (classe com lock que entrega o buffer uma única vez) resolve nos dois.
+The converter's input block is `Sendable` in SDK 26.5 but not 27.3. Capturing the buffer and a mutable variable compiles on one and fails on the other. `ConverterInputBox` (a locked class that hands out the buffer only once) works on both.
 
-## Testes
+## Tests
 
-- Testes que precisam de microfone ou de um arquivo de áudio local usam `.enabled(if:)` com o motivo: sem a condição aparecem como **pulados**, nunca como aprovados.
-- O microfone real roda pelo LumiereTestHost (ver [`testhost.md`](../testhost.md)).
+- Tests requiring a microphone or local audio file use `.enabled(if:)` with a reason: if the condition is unmet, they are **skipped**, never passed.
+- Real microphone tests run through LumiereTestHost (see [`testhost.md`](../testhost.md)).

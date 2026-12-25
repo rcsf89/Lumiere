@@ -1,96 +1,61 @@
-# Provedores de decisão — estado dos fatos (19/12/2026)
+# Decision providers: state of the evidence (19/12/2026)
 
-Convenções: **[FATO]** = fonte citada; **[INFERÊNCIA]** = minha avaliação. Preços USD por 1M tokens de entrada
-salvo indicação contrária. Todos os preços foram reportados pelos docs/páginas dos provedores em dez/2026.
+Conventions: **[FACT]** = cited source; **[INFERENCE]** = my assessment. Prices are in USD per 1M input tokens unless otherwise specified. All prices are as reported in the providers' documentation or on their websites in December 2026.
 
-## 1. O primitivo comum ("System One")
+## 1. The common primitive (“System One”)
 
-Três APIs independentes convergiram para o mesmo formato **[FATO]**:
-uma requisição com **evidência compartilhada** + **mapa de perguntas tipadas**; resposta tabular com
-probabilidades calibradas e `confidence` por pergunta; **zero tokens de saída** em todas elas.
-Tipos: binário (`noul`/`predicate`), escolha (`choice`), escala (`score`) e, onde suportado, caixa
-(`box`). Perguntas independentes avaliam em paralelo sobre a mesma evidência; latência quase plana
-ao adicionar perguntas (Google AI Studio, Decisions API).
+Three independent APIs converged on the same pattern **[FACT]**: a request with **shared evidence** and a **map of typed questions**; tabular responses with calibrated probabilities and a `confidence` value per question; and **zero output tokens** for all three. Types: binary (`noul`/`predicate`), choice (`choice`), scale (`score`) and, where supported, bounding box (`box`). Independent questions are evaluated in parallel on the same evidence; latency stays nearly flat as more questions are added (Google AI Studio, Decisions API).
 
-## 2. Tabela comparativa
+## 2. Comparison
 
-| Provedor | Endpoint | Modelo(s) | Tipos | Máx. perguntas | Preço in/out | Latência publicada | Auth |
+| Provider | Endpoint | Model(s) | Types | Max. questions | Input/output price | Published latency | Auth |
 |---|---|---|---|---|---|---|---|
-| **TypeSafe Jev** | `POST https://api.typesafe.ai/v1/systemone` | `jev-latest` (texto), `jev-preview` (com imagem/`box`) | noul, choice, score, **box** | — (não publicado) | **$0,042 / $0** (preço no código do Benson `JevClient.swift:44`) | timeout 8–12 s no client | `Authorization: Bearer` + `TypeSafe-Danger-Zone-Images: true` com imagem |
-| **Google Gemini Decisions** | `POST https://generativelanguage.googleapis.com/v1beta/decisions` (Developer API) ou `aiplatform.googleapis.com/v1beta1/.../decisions` (Vertex, header `X-Vertex-AI-LLM-Shared-Request-Type: priority` p/ Priority PayGo) | `gemini-decision-2` / `-1` | noul, choice, score (**sem `box`**) | **1–1.000**, janela 262.144 tokens | **$0,10 / $0** (global; US/EU $0,11) | OpenRouter mede 0,12 s (AI Studio) / 0,27 s (Vertex) | `x-goog-api-key` |
-| **OpenAI Decisions** | `POST https://api.openai.com/v1/decisions` | `gpt-6-luna` (único GA) | `predicate`, `choice`, `score` (**sem `box`**) | **1–400** (subiu de 200) | **$0,10 / $0** (cache com desconto; ZDR/HIPAA elegíveis) | ~10× mais rápido que Responses (OpenAI); OpenRouter mede 0,16–0,19 s | `Bearer` |
-| **OpenRouter Decisions** | `POST https://openrouter.ai/api/v1/decisions` | `google/gemini-decision-2`, `openai/gpt-6-luna-decisions`, `liquid/d1.2`, Cloudflare Clef, Inception Mercury Decide, TypeSafe Jev… | julgamentos (noul/choice/score/box/multi_choice) **+ extrações** (`extract_*`, `multi_extract_*`): 16 tipos num pedido | depende do modelo | vários ($0,10 típico) | quadro de latência por provedor na página do modelo | `Bearer` (chave única OpenRouter) |
+| **TypeSafe Jev** | `POST https://api.typesafe.ai/v1/systemone` | `jev-latest` (text), `jev-preview` (with image/`box`) | noul, choice, score, **box** | — (unpublished) | **$0.042 / $0** (price in Benson's `JevClient.swift:44`) | 8–12 s client timeout | `Authorization: Bearer` + `TypeSafe-Danger-Zone-Images: true` with images |
+| **Google Gemini Decisions** | `POST https://generativelanguage.googleapis.com/v1beta/decisions` (Developer API) or `aiplatform.googleapis.com/v1beta1/.../decisions` (Vertex, `X-Vertex-AI-LLM-Shared-Request-Type: priority` header for Priority PayGo) | `gemini-decision-2` / `-1` | noul, choice, score (**no `box`**) | **1–1,000**, 262,144-token window | **$0.10 / $0** (global; US/EU $0.11) | OpenRouter measured 0.12 s (AI Studio) / 0.27 s (Vertex) | `x-goog-api-key` |
+| **OpenAI Decisions** | `POST https://api.openai.com/v1/decisions` | `gpt-6-luna` (only GA model) | `predicate`, `choice`, `score` (**no `box`**) | **1–400** (up from 200) | **$0.10 / $0** (discounted caching; eligible for ZDR/HIPAA) | ~10× faster than Responses (OpenAI); OpenRouter measured 0.16–0.19 s | `Bearer` |
+| **OpenRouter Decisions** | `POST https://openrouter.ai/api/v1/decisions` | `google/gemini-decision-2`, `openai/gpt-6-luna-decisions`, `liquid/d1.2`, Cloudflare Clef, Inception Mercury Decide, TypeSafe Jev… | Judgments (noul/choice/score/box/multi_choice) **+ extractions** (`extract_*`, `multi_extract_*`): 16 types in one request | Depends on model | Varies (typically $0.10) | Per-provider latency chart on the model page | `Bearer` (one OpenRouter key) |
 
-Fontes: Google AI Studio (`aistudio.google.com/docs/decisions-api`, `learn/getting-started-with-gemini-decisions-api`),
-OpenAI Developers (`/api/docs/guides/decisions`), OpenRouter docs (`/docs/guides/features/decisions`, páginas de modelo),
-Benson (`Sources/Jarvis/Brain/JevClient.swift`).
+Sources: Google AI Studio (`aistudio.google.com/docs/decisions-api`, `learn/getting-started-with-gemini-decisions-api`), OpenAI Developers (`/api/docs/guides/decisions`), OpenRouter docs (`/docs/guides/features/decisions`, model pages), Benson (`Sources/Jarvis/Brain/JevClient.swift`).
 
-## 3. Diferenças que importam
+## 3. Differences that matter
 
-### 3.1 O campo de entrada: `state` × `input` × `input`
+### 3.1 Input field: `state` vs. `input` vs. `input`
 
-- **[FATO] TypeSafe/OpenRouter**: campo **`state`** com o conteúdo (texto/JSON/imagens); perguntas num mapa
-  `{ "key": { "type", "instructions", "criteria" } }`.
-- **[FATO] Google**: campo **`input`** (string ou blocos de conteúdo text/image/audio/video/PDF, schema do
-  Interactions API), mesmas chaves de perguntas. Áudio inline aceito (caso do Benson: WAV 16 kHz real).
-- **[FATO] OpenAI**: campo **`input`** (string ou array de mensagens/tool calls/outputs + `input_json`), mas
-  perguntas como **array ordenado** com `name` — a resposta vem **na mesma ordem**, não por chave.
-- **[INFERÊNCIA]** Para o `DecisionProvider` do Lumiere: normalizar para `state`-map (chaves nomeadas)
-  internamente e traduzir por provedor; `input` é o nome do Google/OpenAI, `state` o do TypeSafe/OpenRouter.
+- **[FACT] TypeSafe/OpenRouter:** content goes in **`state`** (text/JSON/images); questions are a map: `{ "key": { "type", "instructions", "criteria" } }`.
+- **[FACT] Google:** **`input`** takes a string or text/image/audio/video/PDF content blocks (Interactions API schema); questions use the same keys. Inline audio is accepted (Benson's case: actual 16 kHz WAV).
+- **[FACT] OpenAI:** **`input`** takes a string or an array of messages/tool calls/outputs plus `input_json`, but questions are an **ordered array** with a `name`; answers come **in the same order**, not by key.
+- **[INFERENCE]** Lumiere's `DecisionProvider` should normalize to a `state` map with named keys internally and translate for each provider. Google/OpenAI call the field `input`; TypeSafe/OpenRouter call it `state`.
 
-### 3.2 Tipos e caixa
+### 3.2 Types and bounding boxes
 
-- **[FATO] `box`** (rect `[x,y,w,h]` normalizado) só existe no **TypeSafe Jev** (e no OpenRouter para modelos
-  que o servem). O Benson usa `jev-preview` + asset `screen_img` para localizar elemento; sem Jev, a mira
-  cai para OCR+AX (§4 de `benson.md`).
-- **[FATO] Nenhum dos outros três publica `box`** — Google Decision 2 e OpenAI Luna são só noul/choice/score.
-- **[INFERÊNCIA]** `box` não pode ser contrato obrigatório do `DecisionProvider`: é capacidade extra do
-  Jev. O contrato certo é "noul/choice/score sempre; box opcional com fallback OCR/AX".
+- **[FACT] `box`** (normalized `[x,y,w,h]` rectangle) exists only in **TypeSafe Jev** (and on OpenRouter for models that serve it). Benson uses `jev-preview` with a `screen_img` asset to locate an element; without Jev, targeting falls back to OCR+AX (§4 of `benson.md`).
+- **[FACT] None of the other three publishes `box`**; Google Decision 2 and OpenAI Luna only offer noul/choice/score.
+- **[INFERENCE]** `box` cannot be required by the `DecisionProvider` contract; it is an extra Jev capability. The contract should be “always noul/choice/score; optional box with OCR/AX fallback.”
 
-### 3.3 Limites e calibração
+### 3.3 Limits and calibration
 
-- **[FATO]** Google: até **1.000 perguntas**/pedido, janela **262.144 tokens**, 2–255 opções/níveis.
-  Decision 1 devolve noul em [0,01; 0,99]; Decision 2 cobre [0,1] — **não fixe limites [0,01;0,99] no parser**
-  e recalibre limiares ao trocar de versão (doc Google).
-- **[FATO]** OpenAI: até **400 perguntas** (era 200 no beta), 2–255 escolhas, scores 2–10 níveis; qualquer
-  pergunta pode voltar `refusal` sem derrubar as outras.
-- **[FATO]** OpenRouter: rejeita com **400 pré-cobrança** quando o modelo não serve o tipo pedido
-  (capability errors) — falha rápido e de graça.
-- **[FATO]** TypeSafe: `score`/`choice`/`noul` documentados na página pública; preço $0,042/1M no código do
-  Benson; **sem teto público de perguntas** localizado nesta pesquisa.
+- **[FACT]** Google: up to **1,000 questions** per request, **262,144-token** window, 2–255 options/levels. Decision 1 returns noul in [0.01, 0.99]; Decision 2 covers [0, 1]. **Do not hard-code [0.01, 0.99] in the parser**; recalibrate thresholds when changing versions (Google docs).
+- **[FACT]** OpenAI: up to **400 questions** (200 in beta), 2–255 choices, scores with 2–10 levels; any question can return `refusal` without failing the others.
+- **[FACT]** OpenRouter rejects requests with **400 before charging** if the model does not serve the requested type (capability errors): a fast, free failure.
+- **[FACT]** TypeSafe: `score`/`choice`/`noul` are documented on its public page; Benson's code lists $0.042/1M; **no public question limit** was found in this study.
 
-### 3.4 Autenticação, chaves e custo
+### 3.4 Authentication, keys and cost
 
-- **[FATO]** Quatro esquemas: Jev `Bearer` (+ header de imagem), Google `x-goog-api-key` (Developer API) ou
-  IAM Vertex, OpenAI `Bearer`, OpenRouter `Bearer` único para todos os modelos.
-- **[FATO]** No Benson as chaves vivem no Keychain (`jev_api_key`, `gemini_decision_api_key`, …) e a ausência
-  de chave desliga o acelerador silenciosamente (`benson.md §3`).
-- **[INFERÊNCIA]** O Lumiere (BYOK, regra da casa) deve tratar cada chave como opcional e independente:
-  chave ausente → aceleração desligada, nunca erro visível ao usuário. Uma chave OpenRouter pode cobrir
-  vários provedores — vantagem prática para o onboarding.
+- **[FACT]** Four schemes: Jev `Bearer` (+ image header), Google `x-goog-api-key` (Developer API) or Vertex IAM, OpenAI `Bearer`, and one OpenRouter `Bearer` for all models.
+- **[FACT]** Benson keeps keys in Keychain (`jev_api_key`, `gemini_decision_api_key`, …); a missing key silently disables the accelerator (`benson.md §3`).
+- **[INFERENCE]** Lumiere (BYOK by design) should treat keys as optional and independent: a missing key disables acceleration, never presenting a user-visible error. One OpenRouter key can cover several providers, which makes setup easier.
 
-## 4. Quem já usa o quê (evidência)
+## 4. Who already uses what (evidence)
 
-- **[FATO] Benson**: Jev `jev-latest` (triagem/injeção/choice AX) + `jev-preview` (`box`), Gemini Decision 2
-  com áudio nativo como primeira opção, Jev-texto como fallback. Cascata em `JarvisOrchestrator.swift:6073`.
-- **[FATO] Freefall**: backend de decisão configurável (`--decider openai:gpt-6-luna`, TypeSafe, structured
-  output genérico ou heurística offline) + medição de **736 ms (5 julgamentos, OpenAI Decisions) vs 2.619 ms
-  (primeiro texto, Responses API)** no README.
-- **[INFERÊNCIA]** Os dois produtos independentes convergem: decisão tipada rápida como camada separada do
-  planejador gerador — que é exatamente a tese "o modelo grande só planeja" do Plano do Lumiere.
+- **[FACT] Benson:** Jev `jev-latest` (triage/injection/AX choice) + `jev-preview` (`box`); Gemini Decision 2 with native audio is the first choice, Jev text the fallback. See the cascade in `JarvisOrchestrator.swift:6073`.
+- **[FACT] Freefall:** configurable decision backend (`--decider openai:gpt-6-luna`, TypeSafe, generic structured output or offline heuristic). The README reports **736 ms (5 judgments, OpenAI Decisions) vs. 2,619 ms (first text, Responses API)**.
+- **[INFERENCE]** The two independent products converge on fast typed decisions as a layer distinct from the generative planner: precisely the Lumiere Plan's premise that “the large model only plans.”
 
-## 5. Recomendação de desenho para o `DecisionProvider` **[INFERÊNCIA]**
+## 5. Design recommendation for `DecisionProvider` **[INFERENCE]**
 
-1. **Contrato mínimo comum**: `noul`/`choice`/`score` sobre evidência `state` (mapa nomeado), confiança
-   calibrada, zero output. `box` como capacidade opcional (só Jev hoje).
-2. **Ordem de tentativa** (espelhando o Benson, que é o deploy mais completo): Gemini Decision 2
-   (áudio real quando disponível) → Jev (texto/`box`) → OpenAI Luna → heurísticas locais; sem chave,
-   `nil` e o loop principal segue — decisão **acelera**, nunca bloqueia.
-3. **Limiares no código**, não no prompt (Benson: side-chatter <0,25; sleep ≥0,78; injeção ≥0,72) — e
-   recalibrar ao trocar de modelo (doc Google: Decision 1→2 muda o range do noul).
-4. **Contabilidade por turno**: registrar tokens de entrada e custo estimado (Benson já faz em
-   `recordJevUsage`/`recordGeminiDecisionUsage`); cache de prompt quando o provedor suporta (OpenAI).
-5. **Capability check barato**: antes de montar o pedido, confirmar que o modelo escolhido serve os tipos
-   (o fail-fast do OpenRouter é o padrão a copiar; no client, tabela estática de capacidades).
-6. **Offline-first**: heurística local (regras como as do Freefall) como último degrau — decisão nunca
-   depende de rede para o stop/pause.
+1. **Common minimum contract:** `noul`/`choice`/`score` on `state` evidence (named map), calibrated confidence, zero output tokens. `box` is optional (only Jev today).
+2. **Fallback order** (following Benson, the most complete deployment): Gemini Decision 2 (real audio when available) → Jev (text/`box`) → OpenAI Luna → local heuristics. Without a key, return `nil` and let the main loop continue. Decisions **accelerate** it, never block it.
+3. **Thresholds belong in code**, not the prompt (Benson: side chatter <0.25; sleep ≥0.78; injection ≥0.72). Recalibrate when changing models (Google docs: Decision 1→2 changes the noul range).
+4. **Account per turn:** log input tokens and estimated cost (Benson already does this in `recordJevUsage`/`recordGeminiDecisionUsage`); cache prompts when supported (OpenAI).
+5. **Cheap capability check:** before building a request, verify the chosen model serves the types (copy OpenRouter's fail-fast behavior; use a static capabilities table in the client).
+6. **Offline first:** fall back to local rules such as Freefall's. Stop/pause decisions must never depend on the network.

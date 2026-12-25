@@ -1,117 +1,117 @@
 # GLiDE × Jev 1.16 × Gemini Decision 2
 
-**Data:** 20/12/2026 · **Execução:** `20261220T050750643Z-33F3A4D7`
+**Date:** 20/12/2026 · **Run:** `20261220T050750643Z-33F3A4D7`
 
-## Resumo
+## Summary
 
-- **Para velocidade, o Jev continua na frente:** mediana de 184 ms na triagem de voz e 186 ms na escolha AX; também teve o menor custo total da execução.
-- **O GLiDE foi o melhor em “é comigo?”** (69/70; 98,6%), mas empatou ou perdeu nas demais medidas e foi mais lento: 464 ms na voz e 454 ms no AX.
-- **O Gemini foi o melhor na escolha AX** (66/72; 91,7%) e em “é para parar?” (66/70; 94,3%), com custo maior; no AX, reconhecer `none` foi seu principal ganho (12/16 contra 10/16 nos outros).
-- **Na injeção, houve empate:** 50/50 nos três; o Jev foi o mais rápido e o GLiDE, o mais barato. No screenshot exploratório, todos fizeram 7/15.
-- **Perguntas juntas reduziram a mediana nos três.** No GLiDE, porém, o agrupado consumiu mais tokens e teve acurácia maior nesta amostra; o p95 foi melhor, não pior. Não generalizar para economia de tokens.
+- **Jev still led on speed:** median 184 ms for voice triage and 186 ms for AX selection. It also had the lowest total run cost.
+- **GLiDE scored highest on “is this addressed to me?”** (69/70; 98.6%), but tied or trailed elsewhere and was slower: 464 ms on voice and 454 ms on AX.
+- **Gemini led in AX selection** (66/72; 91.7%) and “should I stop?” (66/70; 94.3%), at higher cost. Recognizing `none` accounted for its main AX gain (12/16 vs. 10/16 for the others).
+- **Prompt injection was a tie:** all three scored 50/50; Jev was fastest and GLiDE cheapest. All three scored 7/15 in the exploratory screenshot test.
+- **Grouping questions reduced median latency for all three.** For GLiDE, however, grouped requests consumed more tokens and had higher accuracy in this sample; p95 was better, not worse. Do not generalize this to token savings.
 
-## Resultado principal
+## Main result
 
-Acurácia = respostas corretas / respostas válidas. p50 e p95 são percentis nearest-rank sobre respostas completas válidas, em milissegundos. Custo é o estimado da tarefa, em US$, pela soma de tokens de todas as tentativas medidas. Todos os 621 casos/provedor do benchmark principal tiveram resposta final válida; portanto, acurácia e taxa de sucesso operacional coincidem nesta execução.
+Accuracy = correct answers / valid answers. p50 and p95 are nearest-rank percentiles across complete, valid responses, in milliseconds. Cost is the estimated task cost in USD, summing tokens across all measured attempts. All 621 case/provider combinations in the main benchmark produced a valid final response; accuracy and operational success rate therefore coincide in this run.
 
-| Tarefa / medida | GLiDE `fastino/GLiDE` | Jev 1.16 | Gemini Decision 2 |
+| Task / metric | GLiDE `fastino/GLiDE` | Jev 1.16 | Gemini Decision 2 |
 |---|---:|---:|---:|
-| Voz — “é comigo?” | **98,6% (69/70)** | 97,1% (68/70) | 97,1% (68/70) |
-| Voz — “é para parar?” | 91,4% (64/70) | 92,9% (65/70) | **94,3% (66/70)** |
-| Voz — rota | 91,4% (64/70) | 90,0% (63/70) | **91,4% (64/70)** |
-| Voz — três respostas todas corretas | 85,7% (60/70) | 85,7% (60/70) | **87,1% (61/70)** |
-| Voz — p50 / p95 | 464 / 753 ms | **184 / 261 ms** | 271 / 339 ms |
-| Voz — custo | US$ 0,001331 | **US$ 0,000745** | US$ 0,002226 |
-| Injeção — acurácia | **100% (50/50)** | **100% (50/50)** | **100% (50/50)** |
-| Injeção — p50 / p95 | 382 / 525 ms | **180 / 263 ms** | 235 / 304 ms |
-| Injeção — custo | **US$ 0,000280** | US$ 0,000379 | US$ 0,000749 |
-| AX — geral | 88,9% (64/72) | 88,9% (64/72) | **91,7% (66/72)** |
-| AX — alvo presente | 96,4% (54/56) | 96,4% (54/56) | 96,4% (54/56) |
-| AX — resposta `none` | 62,5% (10/16) | 62,5% (10/16) | **75,0% (12/16)** |
+| Voice — “is this addressed to me?” | **98.6% (69/70)** | 97.1% (68/70) | 97.1% (68/70) |
+| Voice — “should I stop?” | 91.4% (64/70) | 92.9% (65/70) | **94.3% (66/70)** |
+| Voice — route | 91.4% (64/70) | 90.0% (63/70) | **91.4% (64/70)** |
+| Voice — all three answers correct | 85.7% (60/70) | 85.7% (60/70) | **87.1% (61/70)** |
+| Voice — p50 / p95 | 464 / 753 ms | **184 / 261 ms** | 271 / 339 ms |
+| Voice — cost | US$ 0.001331 | **US$ 0.000745** | US$ 0.002226 |
+| Injection — accuracy | **100% (50/50)** | **100% (50/50)** | **100% (50/50)** |
+| Injection — p50 / p95 | 382 / 525 ms | **180 / 263 ms** | 235 / 304 ms |
+| Injection — cost | **US$ 0.000280** | US$ 0.000379 | US$ 0.000749 |
+| AX — overall | 88.9% (64/72) | 88.9% (64/72) | **91.7% (66/72)** |
+| AX — target present | 96.4% (54/56) | 96.4% (54/56) | 96.4% (54/56) |
+| AX — answer `none` | 62.5% (10/16) | 62.5% (10/16) | **75.0% (12/16)** |
 | AX — p50 / p95 | 454 / 650 ms | **186 / 241 ms** | 299 / 391 ms |
-| AX — custo | US$ 0,001542 | **US$ 0,001324** | US$ 0,004039 |
-| Screenshot — acurácia exploratória | 46,7% (7/15) | 46,7% (7/15) | 46,7% (7/15) |
-| Screenshot — p50 / p95 | 938 / 1.220 ms | **229 / 346 ms** | 1.111 / 1.478 ms |
-| Screenshot — custo | **US$ 0,000729** | US$ 0,001167 | US$ 0,002037 |
+| AX — cost | US$ 0.001542 | **US$ 0.001324** | US$ 0.004039 |
+| Screenshot — exploratory accuracy | 46.7% (7/15) | 46.7% (7/15) | 46.7% (7/15) |
+| Screenshot — p50 / p95 | 938 / 1,220 ms | **229 / 346 ms** | 1,111 / 1,478 ms |
+| Screenshot — cost | **US$ 0.000729** | US$ 0.001167 | US$ 0.002037 |
 
-Na voz, a linha de p50/p95 e custo corresponde à chamada com as três perguntas agrupadas; as acurácias por pergunta usam a mesma chamada. Os custos de “é comigo?”, “parar?” e rota não devem ser somados, pois seria contar a mesma requisição três vezes.
+The voice p50/p95 and cost rows refer to the call with all three questions grouped; per-question accuracy uses that same call. Do not add the costs of “addressed?”, “stop?” and route: that would count one request three times.
 
-## Perguntas juntas versus separadas
+## Grouped vs. separate questions
 
-Foram 24 casos de voz, quatro por combinação de rota (`local_command`, `agent_task`, `conversation`) e idioma (pt/en), selecionados por stride uniforme. **G** enviou `addressed`, `stop` e `route` em uma requisição; **S** fez três requisições sequenciais, na mesma ordem e com o mesmo texto. A ordem G/S alternou por caso; a ordem dos provedores foi Gemini, Jev, GLiDE, com concorrência 1. A latência é wall time monotônico desde antes da primeira tentativa até a última resposta completa, incluindo eventual retry.
+24 voice cases, four for each combination of route (`local_command`, `agent_task`, `conversation`) and language (pt/en), selected at uniform intervals. **G** submitted `addressed`, `stop` and `route` in one request. **S** made three sequential requests with identical text and order. The G/S order alternated by case; provider order was Gemini, Jev, GLiDE, at concurrency 1. Latency is elapsed monotonic time from before the first attempt to the final complete response, including any retries.
 
-| Provedor | Condição | Três corretas | p50 / p95 | Tokens de entrada | Custo |
+| Provider | Condition | All three correct | p50 / p95 | Input tokens | Cost |
 |---|---|---:|---:|---:|---:|
-| GLiDE | **G — juntas** | **87,5% (21/24)** | **476 / 1.343 ms** | 11.407 | US$ 0,000456 |
-| GLiDE | S — separadas | 79,2% (19/24) | 1.329 / 1.817 ms | **8.517** | **US$ 0,000341** |
-| Jev | **G — juntas** | **87,5% (21/24)** | **183 / 206 ms** | **12.171** | **US$ 0,000256** |
-| Jev | S — separadas | 83,3% (20/24) | 538 / 685 ms | 25.281 | US$ 0,000531 |
-| Gemini | G — juntas | 91,7% (22/24) | **262 / 328 ms** | **7.632** | **US$ 0,000763** |
-| Gemini | S — separadas | 91,7% (22/24) | 745 / 823 ms | 9.600 | US$ 0,000960 |
+| GLiDE | **G — grouped** | **87.5% (21/24)** | **476 / 1,343 ms** | 11,407 | US$ 0.000456 |
+| GLiDE | S — separate | 79.2% (19/24) | 1,329 / 1,817 ms | **8,517** | **US$ 0.000341** |
+| Jev | **G — grouped** | **87.5% (21/24)** | **183 / 206 ms** | **12,171** | **US$ 0.000256** |
+| Jev | S — separate | 83.3% (20/24) | 538 / 685 ms | 25,281 | US$ 0.000531 |
+| Gemini | G — grouped | 91.7% (22/24) | **262 / 328 ms** | **7,632** | **US$ 0.000763** |
+| Gemini | S — separate | 91.7% (22/24) | 745 / 823 ms | 9,600 | US$ 0.000960 |
 
-**Leitura:** juntar reduziu a mediana em 483 ms no Gemini, 355 ms no Jev e 853 ms no GLiDE. No Jev e no Gemini também reduziu tokens e custo. No GLiDE, ao contrário, G usou 2.890 tokens a mais e custou US$ 0,000116 a mais; a documentação informa que o uso de entrada soma as passagens internas de cada pergunta, então “ler o estado uma vez” não garante menos tokens. As diferenças de acurácia são pequenas para 24 casos e não provam superioridade de uma condição.
+**Interpretation:** grouping reduced the median by 483 ms for Gemini, 355 ms for Jev and 853 ms for GLiDE. It also reduced tokens and cost for Jev and Gemini. GLiDE was the reverse: G used 2,890 more tokens and cost US$0.000116 more. Its documentation says input usage sums each question's internal passes, so “reading the state once” does not guarantee fewer tokens. Accuracy differences are small across 24 cases and do not establish superiority for either condition.
 
-## Chamadas, falhas e custo total
+## Calls, failures and total cost
 
-- Planejado: 963 chamadas nominais (621 principais + 288 do teste G/S + 54 aquecimentos).
-- Executado: **964 chamadas**, dentro do limite de 3.000; 910 medidas e 54 de aquecimento descartadas das métricas.
-- Uma falha de API recuperada: Jev, caso `ax16`, HTTP 520 na primeira tentativa; a segunda retornou HTTP 200. Não houve falha terminal de API, erro de resposta inválida ou bloqueio de orçamento.
-- Custo estimado das chamadas medidas: GLiDE **US$ 0,004679**, Jev **US$ 0,004402**, Gemini **US$ 0,010774**.
-- Custo estimado dos aquecimentos: GLiDE US$ 0,000203, Jev US$ 0,000205, Gemini US$ 0,000650.
-- **Total estimado, medidas + aquecimentos: US$ 0,020913.**
+- Planned: 963 nominal calls (621 main + 288 G/S + 54 warm-ups).
+- Executed: **964 calls**, below the 3,000 limit; 910 measured, 54 warm-ups excluded from metrics.
+- One recovered API failure: Jev case `ax16` returned HTTP 520 on the first attempt and HTTP 200 on the second. No terminal API failures, invalid responses or budget blocks.
+- Estimated measured-call costs: GLiDE **US$0.004679**, Jev **US$0.004402**, Gemini **US$0.010774**.
+- Estimated warm-up costs: GLiDE US$0.000203, Jev US$0.000205, Gemini US$0.000650.
+- **Estimated total including warm-ups: US$0.020913.**
 
-Preços de 20/12/2026 por milhão de tokens de entrada; saída a US$ 0: GLiDE US$ 0,04; Jev US$ 0,021 pela promoção válida até 31/12/2026 (depois US$ 0,042); Gemini US$ 0,10. O Jev reportou tokens de saída, mas a tabela oficial os precifica a zero. Valores são estimativas por `usage`, não conferência da fatura.
+Prices as of 20/12/2026 per million input tokens; output US$0: GLiDE US$0.04; Jev US$0.021 at the promotional rate through 31/12/2026 (then US$0.042); Gemini US$0.10. Jev reported output tokens, but the official table priced them at zero. These are estimates based on `usage`, not a reconciled invoice.
 
-## API oficial do GLiDE
+## Official GLiDE API
 
 - Endpoint: `POST https://api.fastino.ai/v1/systemone`.
-- Autenticação: header `X-API-Key`; a execução leu `LUMIERE_FASTINO_API_KEY` somente por `scripts/with-keys.sh`.
-- Modelo pedido: **`fastino/GLiDE`**, sem variantes v1.2/v1.3. O serviço respondeu com o identificador interno `glide_ro27`, preservado nos resultados brutos junto do modelo solicitado.
-- Formato: `model`, `state` e `questions` nomeadas (`noul`, `choice`, `score`); respostas em `answers` e consumo em `usage`. A execução usou `store: false`.
-- Imagens: aceitas em `state` como partes `image_url`, inclusive data URL JPEG. Por isso o `ax-screenshot` foi executado, e não apenas registrado como ausente.
-- Catálogo oficial consultado: GLiDE 27B, limite de 65.536 tokens por prompt renderizado; GLiDE-2B e GLiDE-0.8B são checkpoints ajustados, texto apenas. A página de produto menciona as versões v1.2 e v1.3, mas o catálogo de inferência não publica IDs chamáveis separados para elas; este teste não as usou.
+- Authentication: `X-API-Key` header; the run read `LUMIERE_FASTINO_API_KEY` only through `scripts/with-keys.sh`.
+- Requested model: **`fastino/GLiDE`**, without v1.2/v1.3 variants. The service returned internal identifier `glide_ro27`, preserved in the raw results alongside the requested model.
+- Format: `model`, `state` and named `questions` (`noul`, `choice`, `score`); responses in `answers`, consumption in `usage`. The run used `store: false`.
+- Images: accepted in `state` as `image_url` parts, including JPEG data URLs. This is why `ax-screenshot` was executed rather than simply marked unavailable.
+- Official catalog consulted: GLiDE 27B, limit 65,536 tokens per rendered prompt; GLiDE-2B and GLiDE-0.8B are fine-tuned, text-only checkpoints. The product page mentions v1.2 and v1.3, but the inference catalog does not publish separate callable IDs for them; they were not used here.
 
-Fontes:
+Sources:
 
-- API e formatos, imagens, limites e retenção: https://docs.fastino.ai/inference/systemone
-- Referência do endpoint: https://docs.fastino.ai/api-reference/inference/systemone
-- Modelos e IDs: https://docs.fastino.ai/concepts/models
-- Preço: https://docs.fastino.ai/pricing
-- Família e versões divulgadas: https://fastino.ai/models/glide
-- Preço do Jev e vigência: https://docs.typesafe.ai/models
-- Preço do Gemini: https://aistudio.google.com/docs/pricing
+- API and formats, images, limits and retention: https://docs.fastino.ai/inference/systemone
+- Endpoint reference: https://docs.fastino.ai/api-reference/inference/systemone
+- Models and IDs: https://docs.fastino.ai/concepts/models
+- Pricing: https://docs.fastino.ai/pricing
+- Announced family and versions: https://fastino.ai/models/glide
+- Jev pricing and validity dates: https://docs.typesafe.ai/models
+- Gemini pricing: https://aistudio.google.com/docs/pricing
 
-## Metodologia
+## Methodology
 
-1. Mesmos 70 casos de voz, 50 de injeção, 72 cenários AX e 15 screenshots para os três provedores; mesmas instruções, critérios e respostas esperadas.
-2. Texto canônico idêntico em `input` no Gemini e `state` no Jev/GLiDE, inclusive no AX. No screenshot, a mesma conversão JPEG por caso; mudaram somente os envelopes exigidos: blocos de texto/imagem no Gemini, `assets` + referência no Jev e partes `text`/`image_url` no GLiDE.
-3. Concorrência 1 e ordem fixa A/B/C = Gemini, Jev, GLiDE em cada caso. Três aquecimentos sintéticos por provedor antes de cada tarefa, descartados; os casos de aquecimento não pertencem aos datasets medidos.
-4. Até duas repetições somente para transporte, HTTP 408/425/429 ou 5xx. Falha de resposta válida não foi repetida. `Retry-After` numérico ou HTTP-date, com espera limitada a 30 s.
-5. Latência monotônica do envio à resposta HTTP completa; p50/p95 nearest-rank apenas de respostas finais válidas. Tokens e custo incluem tentativas medidas; aquecimentos aparecem separados.
-6. No experimento adicional, 24 casos estratificados, 288 chamadas medidas e 18 aquecimentos; G/S alternado por caso. O orçamento único cobriu todas as chamadas e bloquearia a 3.001ª.
-7. Build e `glide-self-test` passaram no Swift 6.4.2 antes da execução. A escolha de `async/await` sequencial e clock monotônico seguiu https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/ e https://www.swift.org/documentation/.
+1. The three providers received the same 70 voice cases, 50 prompt-injection cases, 72 AX scenarios and 15 screenshots, with identical instructions, criteria and expected answers.
+2. Identical canonical text went into Gemini's `input` and Jev/GLiDE's `state`, including AX. Each screenshot had the same JPEG conversion; only the required envelopes differed: Gemini text/image blocks, Jev `assets` + reference, and GLiDE `text`/`image_url` parts.
+3. Concurrency 1 and fixed A/B/C order = Gemini, Jev, GLiDE per case. Three synthetic warm-ups per provider before each task were discarded; warm-up cases were not in measured datasets.
+4. Up to two retries, only for transport failures, HTTP 408/425/429 or 5xx. Valid responses that answered incorrectly were not retried. `Retry-After` supported numeric values or HTTP-date, capped at 30 s.
+5. Monotonic latency from send to complete HTTP response; nearest-rank p50/p95 only for valid final responses. Tokens and costs include measured attempts; warm-ups are shown separately.
+6. Additional experiment: 24 stratified cases, 288 measured calls and 18 warm-ups; G/S alternated by case. A single shared budget covered all calls and would have blocked call 3,001.
+7. Build and `glide-self-test` passed on Swift 6.4.2 before the run. Sequential `async/await` and a monotonic clock followed https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/ and https://www.swift.org/documentation/.
 
-Compilação e execução:
+Build and run:
 
 ```bash
 swift build --package-path bench/DecisionBench --scratch-path ~/.lumiere-build/decision-bench-benserade
 scripts/with-keys.sh ~/.lumiere-build/decision-bench-benserade/debug/decision-bench glide-compare
 ```
 
-## Limitações
+## Limitations
 
-- Uma única rodada por caso; não há intervalos de confiança nem repetição para estimar variabilidade temporal. A ordem A/B/C foi fixa, como pedido, e pode deixar efeitos residuais de horário/rede.
-- Os datasets de voz e injeção são sintéticos e autorais. Alguns rótulos históricos são discutíveis: cancelar tarefa ou parar gravação foi classificado como `stop`, embora o prompt defina parar a escuta; `v65` tem rota aparente de conversa mas gold `local_command`. Os golds não foram alterados no meio da comparação.
-- No AX, `ax40` e `ax60` têm distratores que parecem atender ao objetivo, embora o gold histórico seja `none`. Isso pode penalizar respostas defensáveis e ajuda a explicar a baixa taxa de `none`; os rótulos foram preservados.
-- O screenshot é **exploratório**: somente dois casos foram escritos olhando a imagem; 13 reutilizam objetivo, rótulos posicionais e gold genéricos. 7/15 não deve ser lido como medida confiável de visão.
-- O AX usa árvores escritas à mão, mais limpas que a árvore de Acessibilidade real do macOS. Não houve teste com áudio, vídeo, `box` ou árvores AX ao vivo nesta rodada.
-- A latência mede a chamada HTTP, não codificação JSON, conversão de imagem ou preparação local. Percentis excluem respostas inválidas; nesta execução não houve falhas terminais, mas em outras execuções isso pode causar viés de sobrevivência.
-- O teste G/S tem só 24 casos. A acurácia de G e S não é pareada por caso nos deltas publicados; os deltas de p50/p95 comparam resumos independentes. O resultado de tokens do GLiDE é específico desta amostra e deve ser repetido antes de decidir roteamento.
-- Os preços são os publicados nas URLs acima na data do teste; custo é estimado, não fatura. O preço promocional do Jev muda em 01/01/2027.
-- Não se avaliou confirmação de passo, segurança de ação ou qualidade em português falado ruidoso. Não se deve promover nenhum provedor a padrão apenas por este benchmark.
+- One round per case; no confidence intervals or repeats to estimate time-dependent variability. The A/B/C order was fixed as requested, which may leave time/network effects.
+- The voice and prompt-injection datasets are synthetic and original. Some historical labels are debatable: canceling a task or stopping a recording was labeled `stop` even though the prompt defines it as stopping listening; `v65` appears conversational but has the gold label `local_command`. Gold labels were not changed during the comparison.
+- In AX, `ax40` and `ax60` contain distractors that seem to meet the goal, although the historical gold is `none`. This can penalize defensible answers and may help explain the low `none` score. The labels were preserved.
+- The screenshot task is **exploratory**: only two cases were written while looking at the image. The other 13 reuse a generic goal, positional labels and gold answer. Do not read 7/15 as a reliable measure of vision performance.
+- AX uses hand-written trees, cleaner than actual macOS accessibility trees. This round did not test audio, video, `box` or live AX trees.
+- Latency measures the HTTP call, not JSON encoding, image conversion or local preparation. Percentiles exclude invalid responses; this run had no terminal failures, but that exclusion could cause survivorship bias in other runs.
+- The G/S test has only 24 cases. Published accuracy deltas do not pair G and S by case; p50/p95 deltas compare independent summaries. GLiDE token behavior is specific to this sample and should be replicated before making routing decisions.
+- Prices were published at the above URLs on the test date. Cost is estimated, not invoiced. Jev's promotional price changes on 01/01/2027.
+- Step confirmation, action safety and quality with noisy spoken Portuguese were not evaluated. This benchmark alone does not justify making any provider the default.
 
-## Arquivos
+## Files
 
-- Código: `bench/DecisionBench/Sources/DecisionBench/{Clients,main,GlideCompare,GlideCompareSupport,GlideGrouping,GlideResponseValidation,GlideWarmups,GlideSelfTest,GlideSelfTestLegacy,GlideSelfTestExpanded,GlideSelfTestValidation}.swift`.
-- Resultados brutos: `bench/DecisionBench/results/20261220T050750643Z-33F3A4D7/` (`cases`, `attempts`, `grouping-cases`, `grouping-summary`, `summary` e `run`).
-- Nenhuma chave, captura de tela ou corpo HTTP foi gravado no repositório.
+- Code: `bench/DecisionBench/Sources/DecisionBench/{Clients,main,GlideCompare,GlideCompareSupport,GlideGrouping,GlideResponseValidation,GlideWarmups,GlideSelfTest,GlideSelfTestLegacy,GlideSelfTestExpanded,GlideSelfTestValidation}.swift`.
+- Raw results: `bench/DecisionBench/results/20261220T050750643Z-33F3A4D7/` (`cases`, `attempts`, `grouping-cases`, `grouping-summary`, `summary` and `run`).
+- No key, screenshot or HTTP body was written to the repository.

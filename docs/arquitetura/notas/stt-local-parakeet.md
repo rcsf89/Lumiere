@@ -1,8 +1,8 @@
-# Transcrição local com Parakeet
+# Local transcription with Parakeet
 
-Código em `Sources/LumiereMac/Speech/Parakeet/`. Nada é baixado na inicialização, na consulta de estado ou na criação de sessão: só `download()` usa a rede, após ação explícita da pessoa.
+Code: `Sources/LumiereMac/Speech/Parakeet/`. Nothing downloads at startup, on a state query, or when creating a session: only `download()` accesses the network, after an explicit user action.
 
-## Uso
+## Usage
 
 ```swift
 let manager = ParakeetModelManager()
@@ -14,69 +14,69 @@ let provider = ParakeetSpeechToTextProvider(modelManager: manager)  // id "parak
 try await provider.warmUp()           // carrega os modelos; cancelável
 ```
 
-- O modelo fica em `~/Library/Application Support/Lumiere/Models/parakeet-ultra-coreml/`.
-- O download usa `Range` e `.partial`; arquivo com SHA-256 errado é recusado. Caminhos do manifesto com `..`, absolutos ou com link simbólico são rejeitados antes de qualquer escrita.
-- `state` calcula o SHA uma vez por processo e depois só compara tamanho, mtime e inode. Uma alteração que preserve os três não é vista até a verificação completa seguinte.
-- O TDT é em lote, sem parciais: `finishInput()` transcreve o enunciado inteiro e emite um final. Sem áudio, não emite nada.
-- Os modelos carregam sob demanda e são descarregados após 60 s ociosos. A preferência é CPU e Neural Engine, com alternativa para todas as unidades se a carga falhar.
-- Cancelar durante a carga devolve o controle na hora; o `MLModel.load` em andamento termina em segundo plano e a chamada seguinte o reaproveita, sem carga dupla.
+- Models live under `~/Library/Application Support/Lumiere/Models/parakeet-ultra-coreml/`.
+- Downloads use `Range` and `.partial`. Files with the wrong SHA-256 are rejected. Absolute manifest paths, paths containing `..`, and paths with symlinks are rejected before any write.
+- `state` computes the SHA once per process, then compares only size, mtime, and inode. A change preserving all three goes unnoticed until the next full verification.
+- TDT works in batches without partials: `finishInput()` transcribes the entire utterance and emits one final result. With no audio, it emits nothing.
+- Models load on demand and unload after 60 s idle. CPU and Neural Engine are preferred, with all compute units as a fallback if loading fails.
+- Canceling while loading returns control immediately. The in-flight `MLModel.load` finishes in the background and the next call reuses it without loading twice.
 
-## Modelo e licença
+## Model and license
 
-`FluidInference/parakeet-ultra-coreml`, revisão fixa `5656a47892b4a1f6fa2d4234d1f08abc4900a23a`, derivado de `moondream/parakeet-ultra` e `nvidia/parakeet-tdt-0.6b-v3`. Licença CC-BY-4.0; são 632.163.378 bytes. Partes do pipeline adaptam o FluidAudio (Apache-2.0). Atribuições no `NOTICE`.
+`FluidInference/parakeet-ultra-coreml`, pinned revision `5656a47892b4a1f6fa2d4234d1f08abc4900a23a`, derived from `moondream/parakeet-ultra` and `nvidia/parakeet-tdt-0.6b-v3`. CC-BY-4.0; 632,163,378 bytes. Parts of the pipeline adapt FluidAudio (Apache-2.0). See `NOTICE` for attributions.
 
-## Medição em pt-BR (Mac Apple Silicon M1, 8 GB)
+## pt-BR measurements (Apple Silicon M1 Mac, 8 GB)
 
-Amostra pequena e sintética (nove frases curtas e um áudio de 15 s, vozes do `say`): serve para regressão e comparação nos mesmos arquivos, não como estimativa de erro em uso real. WER em palavras, sem caixa nem pontuação; "números" iguala números por extenso e em dígitos.
+A small synthetic sample (nine short sentences and one 15 s recording, voices from `say`). Suitable for regression testing and comparing the same files, not for estimating real-world error. WER is measured in words, ignoring case and punctuation; “numbers” treats spelled-out numbers and digits as equivalent.
 
-| Conjunto | Parakeet Ultra: bruto / números | Apple Speech: bruto / números |
+| Set | Parakeet Ultra: raw / numbers | Apple Speech: raw / numbers |
 |---|---|---|
-| Média das 9 frases curtas | 19,0% / 9,3% | 30,2% / 32,2% |
-| Áudio de 15 s | 3,0% / 3,0% | 9,1% / 9,1% |
+| Mean across 9 short sentences | 19.0% / 9.3% | 30.2% / 32.2% |
+| 15 s recording | 3.0% / 3.0% | 9.1% / 9.1% |
 
-Com o modelo quente, o final saiu entre 0,08 e 0,55 s nas frases curtas.
+With a warm model, the final result took 0.08 to 0.55 s for short sentences.
 
-| Memória, processo só com Parakeet | Primeiro final | Pico de footprint | RSS máximo |
+| Memory, Parakeet-only process | First final result | Peak footprint | Maximum RSS |
 |---|---:|---:|---:|
-| Carga fria | ~19 a 20 s | ~705 MB | 747 a 852 MB |
-| Carga quente | 0,3 a 0,4 s | ~675 MB | ~745 MB |
+| Cold load | ~19 to 20 s | ~705 MB | 747 to 852 MB |
+| Warm load | 0.3 to 0.4 s | ~675 MB | ~745 MB |
 
-Com o Apple Speech no mesmo processo o footprint chegou a 1,31 GB. Em 8 GB, planeje com até cerca de 1,3 GB. Descarregar após o ócio reduz o footprint em ~290 MB, mas o RSS cai pouco.
+With Apple Speech in the same process, the footprint reached 1.31 GB. On an 8 GB system, budget for up to about 1.3 GB. Unloading after idle reduces footprint by ~290 MB but RSS drops little.
 
-## Palavras da pessoa
+## Personal words
 
-O modelo não recebe lista de palavras. `ParakeetWordFixer` pergunta depois: onde o modelo ficou em dúvida e o que ele escreveu soa como uma palavra da lista (`PersonalWords`), ele calcula a chance de o modelo ter escrito essa palavra no mesmo trecho de áudio, já codificado. Só troca quando essa chance é próxima da do texto original. Duas palavras da lista empatadas: nenhuma entra.
+The model does not receive a word list. `ParakeetWordFixer` checks afterward: where the model was uncertain and its output sounds like a listed word (`PersonalWords`), it computes the probability of producing that word over the same already-encoded segment. It replaces the output only if that probability is close to the original text's probability. If two listed words tie, neither is used.
 
-Medição com `bench/WordsBench`, lista de 50 palavras, vozes sintéticas, M1 de 8 GB:
+Measurements with `bench/WordsBench`, a 50-word list, synthetic voices, and an 8 GB M1:
 
-| Gravações | Palavras certas, sem → com | Palavra que ninguém disse |
+| Recordings | Correct words, without → with | Unspoken words inserted |
 |---|---|---|
-| 1.152, usadas para escolher os limites | 491 → 631 de 864 | 0 |
-| 768, com outras 24 palavras | 402 → 544 de 768 | 0 |
-| 1.095 pedidos comuns, quase todos sem palavra da lista | 91 → 102 de 111 | 1 ("Lumierre", a cidade, virou "Lumiere") |
+| 1,152 used to choose thresholds | 491 → 631 of 864 | 0 |
+| 768 with another 24 words | 402 → 544 of 768 | 0 |
+| 1,095 everyday requests, almost all without a listed word | 91 → 102 of 111 | 1 (“Lumierre”, the town, became “Lumiere”) |
 
-Outros caminhos, nas gravações da primeira linha:
+Other approaches using the recordings in the first row:
 
-| Caminho | Certas | Inventadas |
+| Approach | Correct | Invented |
 |---|---|---|
-| Só semelhança do texto, 0,7 / 0,8 / 0,9 | 675 / 608 / 549 de 864 | 52 / 17 / 7 |
-| Pontos durante a leitura, 1 / 2 / 3 (metade das gravações) | 259 → 273 / 290 / 298 de 432 | 0, mas mudou 9 / 25 / 39 frases sem palavra da lista |
+| Text similarity only, 0.7 / 0.8 / 0.9 | 675 / 608 / 549 of 864 | 52 / 17 / 7 |
+| Scoring during decoding, 1 / 2 / 3 (half the recordings) | 259 → 273 / 290 / 298 of 432 | 0, but changed 9 / 25 / 39 sentences without a listed word |
 
-- **Limite mais apertado:** para "Lumierre" não virar "Lumiere", os acertos da primeira linha cairiam de 631 para 533. As duas palavras soam igual.
-- **Custo com 50 palavras:** média de 2 ms por leitura e 15 ms na pior, com carga 5 no Mac. Com carga de 7 a 15, média de 3 a 6 ms, até 25% das leituras acima de 10 ms e pior de 74 ms. O número de perguntas ao modelo tem teto (`mostCalls`).
-- **Primeira leitura com a lista:** prepara as palavras uma vez.
-- **Memória:** cerca de 1,5 MB a mais.
-- **Lista vazia:** nada disso roda, e os textos saem iguais aos de antes.
+- **Tighter threshold:** preventing “Lumierre” from becoming “Lumiere” would reduce correct matches in the first row from 631 to 533. The two words sound the same.
+- **Cost with 50 words:** average 2 ms per read, worst 15 ms at Mac load 5. At loads of 7 to 15, average 3 to 6 ms, up to 25% of reads over 10 ms, worst 74 ms. Model queries are capped (`mostCalls`).
+- **First read with a list:** prepares the words once.
+- **Memory:** about 1.5 MB extra.
+- **Empty list:** none of this runs, and the text is unchanged from before.
 
-## Recomendação de motor de voz
+## Speech engine recommendation
 
-Nada vem pré-selecionado. A recomendação (`SpeechRecommendation`) é:
+Nothing is preselected. `SpeechRecommendation` recommends:
 
-| Situação | Recomendado |
+| Situation | Recommendation |
 |---|---|
-| Apple Silicon com Neural Engine e 16 GB ou mais | Parakeet |
-| Demais Macs com macOS 26+ | Apple Speech |
-| macOS anterior ao 26, Apple Silicon e 8 GB ou mais | Parakeet |
-| Demais casos | Nuvem com chave própria |
+| Apple Silicon with Neural Engine and 16 GB or more | Parakeet |
+| Other Macs running macOS 26+ | Apple Speech |
+| macOS earlier than 26, Apple Silicon, and 8 GB or more | Parakeet |
+| Other cases | Cloud with the user's own key |
 
-O Parakeet só fica disponível em Apple Silicon com Neural Engine e pelo menos 7,5 GiB, e só pode ser escolhido com o modelo baixado e verificado.
+Parakeet is available only on Apple Silicon with a Neural Engine and at least 7.5 GiB, and can be selected only after the model is downloaded and verified.

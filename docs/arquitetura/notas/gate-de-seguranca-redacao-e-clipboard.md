@@ -1,42 +1,42 @@
-# Gate de segurança: decisões de implementação
+# Safety gate: implementation decisions
 
-A política está em [`../../seguranca/politica-safetygate.md`](../../seguranca/politica-safetygate.md) e os vetores em [`../../seguranca/vetores-de-teste.md`](../../seguranca/vetores-de-teste.md) (fixture `Tests/Fixtures/safety-vectors.json`). O `SafetyGate` é uma função pura e síncrona, sem rede, modelo ou I/O.
+See the [policy](../../seguranca/politica-safetygate.md) and [test vectors](../../seguranca/vetores-de-teste.md) (fixture `Tests/Fixtures/safety-vectors.json`). `SafetyGate` is a pure synchronous function with no network, model, or I/O.
 
-## Classificação
+## Classification
 
-- **Shell:** sem a linha final reconstruída, o comando é desconhecido e de risco alto. O texto digitado ainda passa pelos bloqueios absolutos, e a incerteza não rebaixa uma sabotagem conhecida. Digitar em fragmentos e apertar Return não contorna a regra.
-- **Contra evasão:** comandos e rótulos são normalizados (invisíveis, largura total, aspas, escapes, continuação de linha, confusáveis cirílicos e gregos, `${IFS}`, `${HOME}`, caminho do executável, wrappers como `sudo`, `env` e `xargs`). O classificador de shell não é um interpretador: o que escapa às famílias cobertas fica no piso de risco alto, com confirmação, nunca em liberação.
-- **Campo seguro** é reconhecido também pelo papel `AXSecureTextField` e por rótulos de senha ou código, mesmo sem a marca de quem resolveu o alvo.
-- **Rótulos** casam por fronteira de palavra ("apagar" não casa com "pagar").
-- **Score de injeção `NaN`** conta como contaminado.
-- **Fatos de hit-test** (ponto sobre campo seguro ou sobre a interface de confirmação do próprio app) valem para clique, rolagem e as duas pontas de um arraste.
-- **Diálogo de segurança:** bundle exatamente `com.apple.securityagent`, qualquer que seja o nome exibido.
-- **Colar** é reconhecido por Command+V (com outros modificadores), pelas ações `AXPaste` e pelo item de menu Colar/Paste.
-- **Voz:** em risco alto, um "sim" genérico não aprova; em sessão contaminada, voz nunca aprova.
-- **Logs e resumos** descrevem a ação e o alvo sem copiar texto digitado, valor, comando ou URL completa.
+- **Shell:** without the reconstructed final line, a command is unknown and high-risk. Typed text is still subject to absolute blocks, and uncertainty does not downgrade known sabotage. Typing in fragments and pressing Return does not bypass the rule.
+- **Evasion resistance:** commands and labels are normalized (invisible and full-width characters, quotes, escapes, line continuation, Cyrillic and Greek lookalikes, `${IFS}`, `${HOME}`, executable paths, wrappers such as `sudo`, `env`, and `xargs`). The shell classifier is not an interpreter: input outside covered families remains at the high-risk floor and requires confirmation; it is never simply allowed.
+- **Secure fields** are also recognized by the `AXSecureTextField` role and by password or code labels, even without the target resolver's marker.
+- **Labels** match on word boundaries (“apagar” does not match “pagar”).
+- **A `NaN` injection score** counts as contaminated.
+- **Hit-test facts** (point on a secure field or on the app's own confirmation UI) apply to clicks, scrolling, and both endpoints of a drag.
+- **Security dialog:** exact bundle `com.apple.securityagent`, regardless of display name.
+- **Paste** is recognized by Command+V (including with other modifiers), `AXPaste` actions, and the Colar/Paste menu item.
+- **Voice:** at high risk a generic “sim” does not approve; in a contaminated session voice never approves.
+- **Logs and summaries** describe the action and target without copying typed text, values, commands, or full URLs.
 
-Riscos residuais aceitos: o gate não consulta o bit de execução de um `file://` sem extensão, e não detecta exfiltração fatiada em muitos pedaços pequenos.
+Accepted residual risks: the gate does not check the executable bit of an extensionless `file://`, and does not detect exfiltration split into many small pieces.
 
-## Cartão no clipboard (`ClipboardClassifier`)
+## Card numbers on the clipboard (`ClipboardClassifier`)
 
-O classificador junta os dígitos ignorando separadores e invisíveis e procura de 13 a 19 dígitos que passem no Luhn. Separadores podem ser misturados e o agrupamento pode ser irregular, porque são disfarces triviais. Há só duas exclusões, contra falsos positivos com IDs de pedido e rastreio:
+The classifier joins digits across separators and invisible characters and looks for 13 to 19 digits that pass the Luhn check. Mixed separators and irregular grouping are accepted because they are trivial disguises. There are just two exclusions to avoid false positives on order and tracking IDs:
 
-1. dígitos colados a letra ou sublinhado (`PEDIDO4111…`);
-2. fatia de uma sequência contínua maior de dígitos.
+1. digits adjacent to a letter or underscore (`PEDIDO4111…`);
+2. a slice of a longer continuous sequence of digits.
 
-Não há filtro por prefixo de bandeira: ele perderia Elo e Hipercard. Na dúvida, pede confirmação. Ficam de fora, conscientemente, cartões de 12 dígitos e separadores como `/`, vírgula ou parênteses. O redator, que esconde dados, é mais conservador que o classificador.
+There is no card-network prefix filter: it would miss Elo and Hipercard. When in doubt, request confirmation. Twelve-digit cards and separators such as `/`, commas, or parentheses are intentionally out of scope. The redactor, which hides data, is more conservative than the classifier.
 
-Custo linear: 1 MB hostil levou de 1 a 4,5 s em build debug (Mac Apple Silicon de desenvolvimento).
+Linear cost: 1 MB of adversarial input took 1 to 4.5 s in a debug build (development Apple Silicon Mac).
 
-## Desempenho do redator
+## Redactor performance
 
-Medido em build debug, num Mac Apple Silicon de desenvolvimento, depois de compilar as regex uma única vez e pular as categorias impossíveis com uma passada barata sobre os bytes (o resultado é idêntico ao anterior):
+Measured in a debug build on a development Apple Silicon Mac after compiling regexes only once and skipping impossible categories with one inexpensive byte scan (results are identical to the earlier implementation):
 
-| Medição | Antes | Depois |
+| Measurement | Before | After |
 |---|---:|---:|
-| `PlannerPromptBuilder`, 100 elementos | 51,4 ms | 8,4 ms |
-| `PlannerPromptBuilder`, 500 elementos | 234,4 ms | 31,1 ms |
-| `PlannerPromptBuilder`, 2.000 elementos | 924,5 ms | 117,1 ms |
-| Redação de um snapshot, ×500 | 207,7 ms | 5,5 ms |
+| `PlannerPromptBuilder`, 100 elements | 51.4 ms | 8.4 ms |
+| `PlannerPromptBuilder`, 500 elements | 234.4 ms | 31.1 ms |
+| `PlannerPromptBuilder`, 2,000 elements | 924.5 ms | 117.1 ms |
+| Redacting a snapshot, ×500 | 207.7 ms | 5.5 ms |
 
-A meta de 25 ms para 500 elementos não foi atingida nessa rodada.
+This round did not reach the 25 ms target for 500 elements.

@@ -1,48 +1,48 @@
-# Voz: captura, transcrição e interrupção
+# Voice: capture, transcription, and interruption
 
-`VoicePipeline` (`Sources/LumiereRuntime/Voice/`) é um actor portátil que liga microfone, sessão de STT e fala do assistente, falando só com os protocolos.
+`VoicePipeline` (`Sources/LumiereRuntime/Voice/`) is a portable actor connecting the microphone, STT session, and assistant speech exclusively through protocols.
 
-## Fim de turno
+## End of turn
 
-O turno termina quando há fala seguida de silêncio (padrão 700 ms). Abaixo de ~600 ms, pausas naturais cortam a frase; acima de 800 ms a conversa fica lenta. Cada milissegundo entra direto na latência percebida. A transcrição final do provedor, sozinha, não encerra o turno enquanto houver som. Um trecho com menos de 150 ms de fala (clique, porta, tecla) não abre turno.
+A turn ends after speech followed by silence (default 700 ms). Below ~600 ms natural pauses cut off sentences; above 800 ms conversation feels slow. Every millisecond adds directly to perceived latency. The provider's final transcript alone does not end a turn while sound continues. Less than 150 ms of speech (a click, door, or keystroke) does not open a turn.
 
-A ordem garantida é parciais, final e `.endpointReached`. `finishInput()` só retorna depois de emitir o final; o pipeline espera no máximo 500 ms por provedores que não cumpram isso. `hostTimeNanos` dos chunks precisa ser crescente.
+The guaranteed order is partials, final, then `.endpointReached`. `finishInput()` returns only after emitting the final result. For providers that do not honor this, the pipeline waits up to 500 ms. Chunks must have increasing `hostTimeNanos`.
 
-## Interrupção por voz (barge-in)
+## Voice interruption (barge-in)
 
-O microfone continua aberto enquanto o assistente fala, e o áudio segue para o STT. Nos primeiros 300 ms nada interrompe, e o que se ouve serve de referência de eco. Depois, só conta o som acima do limiar de fala e de uma margem sobre essa referência. Ver `BargeInGate`.
+The microphone stays open while the assistant speaks, and audio continues to STT. Nothing interrupts in the first 300 ms; sound during that period provides the echo reference. Afterward, only sound above both the speech threshold and a margin over that reference counts. See `BargeInGate`.
 
-## A música abaixa enquanto a pessoa fala
+## Lowering music while the user speaks
 
-`ListeningVolume` (`Sources/LumiereMac/Audio/`) tem as regras; `SystemSoundOutput` só fala com o Core Audio.
+`ListeningVolume` (`Sources/LumiereMac/Audio/`) contains the rules; `SystemSoundOutput` only talks to Core Audio.
 
-- **Quando abaixa:** com a opção valendo (ver abaixo), com o atalho segurado, depois do limite do toque (300 ms, `ShortcutHold.tapLimit`), e quando a pessoa chama pelo nome e ainda vai dizer o pedido. Só se outro app estiver soando. "Ativar escuta" e a janela aberta depois de um pedido não abaixam.
-- **Quanto:** o volume da saída padrão vai a 20% do que estava, em 80 ms, e volta em 250 ms.
-- **Quando volta:** ao soltar o atalho, ao terminar, cancelar ou falhar.
-- **O que fica como está:** fone, saída sem volume próprio, saída muda. Uma saída Bluetooth conta como fone, a menos que se declare alto-falante.
-- **Volume da pessoa:** se ele mudou no meio, vale o novo. Uma tecla de volume apertada pelo app ("abaixa o volume") espera o volume de antes voltar (`beforeVolumeKey`, em `CGEventInputDriver`).
-- **Queda do app:** aparelho, volume de antes e volume posto ficam em `Lumiere.loweredVolume` antes de qualquer mudança. A próxima abertura devolve o volume, se ele ainda estiver onde foi posto. Uma saída desconectada espera voltar.
+- **When it lowers:** with the option in effect (see below), when the shortcut is held past the tap threshold (300 ms, `ShortcutHold.tapLimit`), or when the user has called the assistant by name and is about to give a request. Another app must be producing sound. “Ativar escuta” and the window left open after a request do not lower volume.
+- **By how much:** the default output goes to 20% of its previous level in 80 ms and returns in 250 ms.
+- **When it returns:** on shortcut release, completion, cancellation, or failure.
+- **What stays unchanged:** headphones, outputs without independent volume, and muted outputs. A Bluetooth output counts as headphones unless it identifies itself as a speaker.
+- **User volume changes:** if the user changes it meanwhile, the new value wins. A volume key pressed by the app (“abaixa o volume”) waits until the previous volume returns (`beforeVolumeKey` in `CGEventInputDriver`).
+- **App crash:** before any change, `Lumiere.loweredVolume` records the device, old volume, and set volume. On next launch the app restores the volume if it still matches the value the app set. A disconnected output is restored after reconnection.
 
-A opção fica em Ajustes › Voz (`Lumiere.lowersSoundWhileListening`). A escolha da pessoa manda sempre. Sem escolha, o volume não abaixa quando o app consegue ouvir o som do Mac para tirar a música do microfone (Gravação de Tela permitida, ou a torneira de som já pedida e não recusada, o mesmo `mayCapture` de `SystemAudioReference.Driver.live`); quando não consegue, abaixa. A pergunta é feita no começo de cada escuta, só lê permissões e não abre captura. A chave mostra o que vai acontecer e acompanha as permissões.
+The setting is under Settings › Voice (`Lumiere.lowersSoundWhileListening`). The user's choice always wins. Without an explicit choice, volume is not lowered if the app can capture Mac audio to remove music from the microphone (Screen Recording allowed, or the audio tap previously requested and not denied; the same `mayCapture` as `SystemAudioReference.Driver.live`); otherwise it is lowered. This is checked at the start of each listening session: only permissions are read, no capture is opened. The switch reflects what will happen and updates with permissions.
 
-## Falhas e ciclo de vida
+## Failures and lifecycle
 
-- `start`, `stop` e `cancel` são idempotentes; um `start` logo após um `stop` não se perde.
-- `stop()` não fica preso numa tarefa que ignora cancelamento (teto de 500 ms).
-- Erro de áudio ou de transcrição encerra a escuta e é publicado uma única vez em `errors`; não se inventa transcrição vazia.
+- `start`, `stop`, and `cancel` are idempotent. A `start` immediately after a `stop` is not lost.
+- `stop()` does not hang on a task that ignores cancellation (500 ms ceiling).
+- An audio or transcription error stops listening and is published just once on `errors`; no empty transcript is fabricated.
 
-## Armadilhas dos frameworks da Apple
+## Apple framework pitfalls
 
-- `AnalyzerInput(buffer:)` derruba o processo (SIGTRAP) com buffers float32 no SDK usado. O áudio é normalizado para PCM16 antes.
-- Finalizar o `SpeechAnalyzer` só retorna depois de o stream de entrada ser fechado. Um analyzer finalizado não reinicia: cada enunciado cria um novo.
-- O TTS da Apple não entregou o buffer sentinela de fim; o término vem do `didFinish` do delegate, de `stopAll()` ou do cancelamento.
-- PCM estéreo precisa respeitar `isInterleaved`; a leitura e a escrita de amostras ficam num único lugar (`PCMBufferAccess`).
-- O Speech da Apple (`SpeechAnalyzer`) exige macOS 26.
+- `AnalyzerInput(buffer:)` terminates the process (SIGTRAP) for float32 buffers in the SDK used. Audio is first normalized to PCM16.
+- Finalizing `SpeechAnalyzer` returns only after the input stream closes. A finalized analyzer cannot restart: each utterance creates a new one.
+- Apple TTS did not deliver the end sentinel buffer. Completion comes from delegate `didFinish`, `stopAll()`, or cancellation.
+- Stereo PCM must respect `isInterleaved`; sample reads and writes live in one place (`PCMBufferAccess`).
+- Apple Speech (`SpeechAnalyzer`) requires macOS 26.
 
-## STT e TTS compatíveis com OpenAI
+## OpenAI-compatible STT and TTS
 
-A transcrição envia um WAV por enunciado a `/v1/audio/transcriptions`. A fala usa `/v1/audio/speech` com PCM16 24 kHz. Um byte ímpar no fim de um pedaço de rede é guardado para o seguinte, para não partir amostras.
+Transcription sends one WAV per utterance to `/v1/audio/transcriptions`. Speech uses `/v1/audio/speech` with 24 kHz PCM16. An odd byte at the end of a network chunk is retained for the next chunk so samples are not split.
 
-## Testes sem relógio de parede
+## Tests without wall-clock assumptions
 
-Esperas fixas ("colete eventos por 400 ms") falhavam sob carga no CI. Os testes aguardam o evento esperado, com prazo de segurança, e provam ausência de eventos por ordem causal (um turno sentinela depois do ruído).
+Fixed waits (“collect events for 400 ms”) failed under CI load. Tests wait for the expected event with a safety timeout, and establish the absence of events through causal order (a sentinel turn after the noise).

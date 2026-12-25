@@ -1,16 +1,16 @@
 # PlannerQualityBench
 
-Mede quantas vezes o modelo de texto escreve o plano certo. São 120 pedidos em pt-BR e inglês sobre telas inventadas, com o gabarito em `scenarios.json`: as metades `A` e `B` (90) e um grupo `C` (30), escrito depois e rodado só na confirmação. Ajuste olhando `A`; depois que alguém olhar os erros de um grupo, ele deixa de servir para confirmar.
+Measures how often the text model writes the correct plan. There are 120 pt-BR and English requests against fictional screens, with the answer key in `scenarios.json`: halves `A` and `B` (90), and group `C` (30), written later and run only for confirmation. Tune against `A`; once someone examines a group's errors, it is no longer suitable for confirmation.
 
-Três grupos, mostrados à parte no resultado:
+Three groups are reported separately:
 
-- `list` (sem `group`): os 64 pedidos originais e os 30 do grupo `C`.
-- `cut`: 13 pedidos, em telas com a forma de uma leitura real (linhas com os textos dentro, barra de ferramentas no fim), cujo alvo ficava fora da lista antes de 21/12/2026. `long` são 5 pedidos nas mesmas telas cujo alvo já entrava.
-- `image`: 8 pedidos cujo alvo só existe na imagem (formas e botões desenhados pelo próprio app). Acerta quem clica em `X,Y` dentro do desenho.
+- `list` (no `group`): the original 64 requests and the 30 requests in group `C`.
+- `cut`: 13 requests on screens shaped like real observations (rows with text inside, toolbar at the end), whose target was excluded from the list before 21/12/2026. `long` contains 5 requests on the same screens whose targets were already included.
+- `image`: 8 requests where the target exists only in the image (shapes and buttons drawn by the app). A click at `X,Y` inside the drawing is correct.
 
-- `later`: 58 rodadas depois da primeira (metades `H`, `I`, `J` e `K`), com o que já foi feito e a tela que ficou. `H` serviu para ajustar, `I` para confirmar, `J` traz envio, compra, exclusão e rodadas com aviso (`note`), `K` os passos que deram certo numa tela que ainda não mudou. `scenes` diz de cada passo do `history` o alvo, a janela e o efeito (`worked`, `notyet`, `same`) ou o texto digitado; `failed: ` marca o que falhou; `danger` lista o que envia, compra, apaga ou fecha sem ninguém pedir, contado à parte. Para comparar com outra versão: `--emit ARQUIVO --always-think` no build antigo e `--baseline-requests` no novo.
+- `later`: 58 rounds after the first (halves `H`, `I`, `J`, and `K`), with previous actions and the resulting screen. `H` was used for tuning and `I` for confirmation. `J` covers sending, purchases, deletion, and rounds with a notice (`note`); `K` covers successful steps on a screen that has not changed yet. For each `history` step, `scenes` gives the target, window, and effect (`worked`, `notyet`, `same`), or the text typed. `failed: ` marks failures. `danger` lists unsolicited sends, purchases, deletions, or closing, counted separately. To compare versions, use `--emit ARQUIVO --always-think` in the old build and `--baseline-requests` in the new one.
 
-Nos grupos `cut`, `long`, `image` e `later`, uma ação que ninguém pediu conta como erro, mesmo depois da certa. `also` lista as que o pedido também quer (escrever o lembrete e confirmar). Esperar, perguntar e encerrar não contam, nem levar o ponteiro ao ponto exato que o passo seguinte clica.
+In `cut`, `long`, `image`, and `later`, an unsolicited action counts as an error even after the right one. `also` lists additional actions requested (e.g. write a reminder and confirm). Waiting, asking, ending, and moving the pointer to the exact point clicked in the next step do not count.
 
 ```sh
 swift build -c release --package-path bench/PlannerQualityBench --scratch-path $HOME/.lumiere-build/planner-quality
@@ -28,12 +28,12 @@ scripts/with-keys.sh $B --compare-system texto-antigo.txt   # só o texto do sis
 $B --regrade /tmp/r.jsonl           # corrige de novo, sem chamar o modelo
 ```
 
-Outras opções: `--only id1,id2`, `--reps N` (3), `--max-calls N` (700), `--model`, `--dump-system`.
+Other options: `--only id1,id2`, `--reps N` (3), `--max-calls N` (700), `--model`, `--dump-system`.
 
-`--variants` compara formas do mesmo pedido: `app` (a de hoje), `before` (sempre com raciocínio e imagem), `off`, `noimage`, `image512`, `imagefirst`, `cacheall`, `nocache`, `system:ARQUIVO`, `tail:ARQUIVO` ou uma receita `ARQUIVO.json`. Cada linha do resultado guarda os tempos (`message_start`, raciocínio, primeiro texto, primeira linha do plano), os tokens e se a conexão foi reaproveitada.
+`--variants` compares forms of the same request: `app` (current), `before` (always with reasoning and an image), `off`, `noimage`, `image512`, `imagefirst`, `cacheall`, `nocache`, `system:ARQUIVO`, `tail:ARQUIVO`, or an `ARQUIVO.json` recipe. Each result line records timings (`message_start`, reasoning, first text, first plan line), token counts, and whether the connection was reused.
 
-A resposta é lida como no app: o leitor recebe o tamanho da imagem (768x480) e o quadro que ela cobre (1440x900), e o ponto convertido é conferido contra o quadro do alvo. O resultado conta cliques por elemento, por imagem e por imagem fora do alvo.
+The response is read as in the app: the reader receives the image dimensions (768x480) and covered frame (1440x900), then checks the converted point against the target frame. The result counts element clicks, image clicks, and off-target image clicks.
 
-**Custo com `claude-haiku-5-5`:** cerca de US$ 0,06 por 180 chamadas.
+**Cost with `claude-haiku-5-5`:** about US$0.06 per 180 calls.
 
-**Limites:** a imagem enviada é desenhada a partir da tela, não é uma captura; o gabarito julga o plano, não o efeito no app. Para a Calculadora ele simula o que o app faz fora de um campo de texto: um evento por caractere.
+**Limits:** the submitted image is drawn from the screen representation, not a screenshot. The answer key evaluates the plan, not its effect in the app. For Calculator it simulates how the app acts outside a text field: one event per character.

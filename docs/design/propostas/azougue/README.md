@@ -1,7 +1,7 @@
 # Azougue
 
-Abra [index.html](index.html) no Safari ou Chrome, sem servidor ou rede. Escolha Fio, Colisão ou Precessão para iniciar. Use **⌥ Espaço** para repetir e **Esc** para recolher.
+Open [index.html](index.html) in Safari or Chrome, without a server or network. Choose Thread, Collision, or Precession to start. Press **⌥ Space** to replay and **Esc** to collapse.
 
-O roteiro para em Permissão. Enviar e Cancelar são simulações locais. Clique em qualquer estado para mantê-lo em loop. Compare os fundos pelo botão Fundo claro. A pílula simula Liquid Glass com CSS.
+The sequence pauses for permission. Send and Cancel are local simulations. Click any state to loop it. Compare backgrounds with the Light background button. The pill simulates Liquid Glass with CSS.
 
-Para inspecionar a separação do metal, ative **0.25x** e desmarque **Reduzir movimento**. A preferência inicial vem do sistema.
+To inspect the metal separating, enable **0.25x** and disable **Reduce motion**. The initial setting comes from the system.

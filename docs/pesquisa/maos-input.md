@@ -1,40 +1,40 @@
-# Mãos e input no macOS — permissões, `CGEvent` e kill switch
+# Hands and input on macOS: permissions, `CGEvent` and the kill switch
 
-**Data:** 19/12/2026 · **Máquina:** Mac Apple Silicon, macOS 27.3 (`26C62`), Swift 6.4 · **Código:** `spikes/HandsSpike/` (pacote SwiftPM separado)
+**Date:** 19/12/2026 · **Machine:** Apple Silicon Mac, macOS 27.3 (`26C62`), Swift 6.4 · **Code:** `spikes/HandsSpike/` (separate SwiftPM package)
 
-## Resumo
+## Summary
 
-Numa sessão remota, a sondagem ficou bloqueada: o spike compila e está pronto, mas **não há medições de clique, digitação ou kill switch** neste estudo. O que ele ensina é por que elas não rodam ali.
+The remote session blocked the probe. The spike builds and is ready, but this study has **no measurements for clicks, typing or the kill switch**. What it does show is why they cannot run there.
 
-1. **Sessão fora do Aqua** (`launchctl managername` = `Background`), mesmo com um usuário logado no console (`kCGSSessionOnConsoleKey` e `kCGSessionLoginDoneKey` = `true`).
-2. **Nenhuma permissão TCC** no processo responsável: `AXIsProcessTrusted()`, `CGPreflightPostEventAccess()` e `CGPreflightListenEventAccess()` devolvem `false`, e `CGEvent.tapCreate` em modo `.listenOnly` devolve `nil`, tanto em `.cgSessionEventTap` quanto em `.cghidEventTap`.
+1. **The session is outside Aqua** (`launchctl managername` = `Background`), even though a user is logged in at the console (`kCGSSessionOnConsoleKey` and `kCGSessionLoginDoneKey` = `true`).
+2. **The responsible process has no TCC permissions:** `AXIsProcessTrusted()`, `CGPreflightPostEventAccess()` and `CGPreflightListenEventAccess()` return `false`. In `.listenOnly` mode, `CGEvent.tapCreate` returns `nil` with both `.cgSessionEventTap` and `.cghidEventTap`.
 
-A sondagem usou só APIs de leitura, sem `CGRequest*`, `tccutil` ou `TCC.db`.
+The probe used read-only APIs, without `CGRequest*`, `tccutil` or `TCC.db`.
 
-## Quem recebe a permissão
+## Which process gets permission?
 
-- **Sessão remota:** a raiz não-sistema da árvore de processos (no teste, um `node` do Homebrew com assinatura ad-hoc e caminho versionado). Liberar esse binário não é recomendado: qualquer atualização muda a identidade, qualquer script Node herdaria o controle de teclado e mouse, e a sessão continuaria `Background`.
-- **Terminal gráfico:** o app de terminal que lança o `swift run`.
-- **Produto:** o próprio `Lumiere.app`, assinado com identidade estável. É o menor privilégio possível.
+- **Remote session:** the non-system root of the process tree (in this test, a Homebrew `node` binary with an ad hoc signature and a versioned path). Granting access to this binary is not recommended: updates change its identity, any Node script would inherit keyboard and mouse control, and the session would still be `Background`.
+- **Graphical terminal:** the terminal app that launches `swift run`.
+- **Product:** `Lumiere.app` itself, signed with a stable identity. This grants the least privilege.
 
-**Acessibilidade** cobre `AXIsProcessTrusted()` e a postagem de `CGEvent`. **Monitoramento de Entrada** é necessário para o `CGEvent.tapCreate` de escuta, que separa eventos marcados dos da pessoa e detecta o kill switch.
+**Accessibility** covers `AXIsProcessTrusted()` and posting a `CGEvent`. **Input Monitoring** is required for the listening `CGEvent.tapCreate` tap that distinguishes tagged events from user input and detects the kill switch.
 
-## O que o spike mede quando há permissão
+## What the spike measures when permission is available
 
-Travas de segurança: abre só uma janela própria (`Lumiere HandsSpike`); confere antes de cada evento que ela está na frente e é a *key window*; para depois de 60 s; não envia atalhos globais (só `Cmd+A` no próprio campo); converte coordenadas AppKit para as do `CGEvent` (`cgY = primaryScreen.frame.maxY - appKitY`) e confere que o ponto está dentro da janela.
+Safety checks: it opens only its own window (`Lumiere HandsSpike`); before every event it checks that the window is frontmost and is the *key window*; it stops after 60 s; it sends no global shortcuts (only `Cmd+A` in its own field); and it converts AppKit coordinates to `CGEvent` coordinates (`cgY = primaryScreen.frame.maxY - appKitY`) and checks that the point is inside the window.
 
-| Experimento | Parâmetros | Métricas |
+| Experiment | Parameters | Metrics |
 |---|---|---|
-| Mover e clicar | 5 repetições | `move→action`, `down→action`, `up→action` |
-| Digitação Unicode | 3 repetições de `"Olá, Lumiere — ação 123"` | duração, caracteres/s, igualdade byte a byte |
-| `Cmd+A` | 3 repetições | taxa de sucesso e latência até a seleção |
-| Marca de origem | tap de escuta | eventos do agente marcados × `Esc` sem marca vistos como da pessoa |
-| Kill switch (`Esc × 2` em 1 s) | 2 negativos e 1 positivo | rejeições, disparo e latência |
-| Abrir a Calculadora (opcional) | até virar o app da frente | `launch→frontmost` |
+| Move and click | 5 repetitions | `move→action`, `down→action`, `up→action` |
+| Unicode typing | 3 repetitions of `"Olá, Lumiere — ação 123"` | Duration, characters/s, byte-for-byte equality |
+| `Cmd+A` | 3 repetitions | Success rate and time to selection |
+| Origin tag | Listening tap | Tagged agent events vs. untagged `Esc` events identified as user input |
+| Kill switch (`Esc × 2` within 1 s) | 2 negative cases and 1 positive | Rejections, activation and latency |
+| Open Calculator (optional) | Until the app is frontmost | `launch→frontmost` |
 
-## Para rodar
+## How to run it
 
-Num terminal gráfico, com **Acessibilidade** e **Monitoramento de Entrada** liberados para ele (ou pelo [`LumiereTestHost`](../arquitetura/testhost.md)). Não mexa no mouse nem no teclado durante a execução, para não disparar a guarda de foco.
+Use a graphical terminal with **Accessibility** and **Input Monitoring** enabled for it (or use [`LumiereTestHost`](../arquitetura/testhost.md)). Do not touch the mouse or keyboard during the run, to avoid triggering the focus guard.
 
 ```bash
 swift build --package-path spikes/HandsSpike
@@ -43,12 +43,12 @@ swift run --package-path spikes/HandsSpike hands-spike all          # medições
 swift run --package-path spikes/HandsSpike hands-spike all --skip-calculator
 ```
 
-Também há os subcomandos `window` e `calculator`, e a flag `--json <arquivo>`.
+The `window` and `calculator` subcommands and the `--json <arquivo>` flag are also available.
 
-## Lições para o `InputDriver`
+## Lessons for `InputDriver`
 
-1. **Executar e escutar são permissões diferentes.** `execute(_:)` exige Acessibilidade; `userActivity` (kill switch e detecção de mouse/teclado da pessoa) exige Monitoramento de Entrada. Se faltar só a segunda, o driver deve dizer qual falta (`LumiereError.permissionDenied(.inputMonitoring)`).
-2. **Sessão `Background` engana:** o sistema pode informar `onConsole = true`. Vale tentar criar o event tap, em vez de confiar só nos preflights.
-3. **Identidade estável para o TCC:** o produto não pode depender de um terminal ou interpretador com permissão.
-4. **Marcar os próprios eventos:** `eventSourceUserData` com uma constante de 64 bits (`0x5645_5253_0000_0001` no spike) em `CGEventSource(stateID: .privateState)`, e ignorar autorepetição no detector de `Esc × 2`.
-5. **Reativar o tap:** o macOS pode desativá-lo (`.tapDisabledByTimeout` ou `.tapDisabledByUserInput`); o callback reabilita na hora e nunca bloqueia.
+1. **Executing and listening require different permissions.** `execute(_:)` requires Accessibility; `userActivity` (the kill switch and detection of the user's mouse/keyboard activity) requires Input Monitoring. If only the latter is missing, the driver should identify it (`LumiereError.permissionDenied(.inputMonitoring)`).
+2. **A `Background` session can be misleading:** the system may report `onConsole = true`. Try creating the event tap rather than relying solely on preflight checks.
+3. **Use a stable identity for TCC:** the product must not depend on a privileged terminal or interpreter.
+4. **Tag the driver's own events:** set `eventSourceUserData` to a 64-bit constant (`0x5645_5253_0000_0001` in the spike) in `CGEventSource(stateID: .privateState)` and ignore key repeat in the `Esc × 2` detector.
+5. **Re-enable the tap:** macOS can disable it (`.tapDisabledByTimeout` or `.tapDisabledByUserInput`); the callback immediately re-enables it and never blocks.

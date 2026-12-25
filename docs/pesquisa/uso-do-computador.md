@@ -1,240 +1,240 @@
-# Uso do computador: como dois projetos fazem e o que recomendamos para o Lumiere
+# Computer use: how two projects do it and what we recommend for Lumiere
 
-## Resumo
+## Summary
 
-1. Estudamos dois projetos abertos que controlam o Mac: agent-desktop (Vercel) e cua (trycua). Só lemos o código.
-2. O jeito mais rápido e seguro de "clicar" quase nunca usa o mouse: o app pede ao macOS "aperte este botão".
-3. Assim, o cursor da pessoa não sai do lugar e o botão certo é apertado mesmo que a janela tenha mudado de posição.
-4. Para escrever, dá para inserir o texto inteiro de uma vez, com acentos, em vez de tecla por tecla.
-5. Arrastar, passar o mouse por cima e clicar em desenhos (Figma, jogos) ainda exigem o mouse de verdade.
-6. Nesses casos, o Lumiere deve avisar, agir rápido, devolver o cursor ao lugar e parar se a pessoa mexer no mouse.
-7. Há truques não oficiais da Apple que fazem mais coisas em segundo plano. Eles quebram quando o macOS muda; a recomendação é não usar.
+1. We studied two open-source projects that control the Mac: agent-desktop (Vercel) and cua (trycua). We only read their code.
+2. The fastest, safest way to “click” seldom involves the mouse: the app asks macOS to press a particular button.
+3. The user's pointer stays in place, and the correct button is pressed even if the window has moved.
+4. For typing, the whole text, including accents, can be inserted at once rather than key by key.
+5. Dragging, hovering and clicking graphics (Figma, games) still require the real mouse.
+6. In those cases, Lumiere should notify the user, act quickly, restore the pointer and stop if the user moves the mouse.
+7. Unofficial Apple techniques allow more background actions. They break when macOS changes; we recommend against them.
 
-## 1. O que cada projeto faz
+## 1. What each project does
 
-### 1.1 Como enxergam a tela
+### 1.1 How they see the screen
 
 | | agent-desktop | cua |
 |---|---|---|
-| Fonte principal | Árvore de acessibilidade (AX), em JSON com referências | Árvore AX **e** captura juntas, por padrão (`CUA-docs:rust/Skills/cua-driver/MACOS.md:176-220`) |
-| Captura | Comando separado, com `/usr/sbin/screencapture` e arquivo temporário (`AD:system/screenshot.rs:16-64`) | ScreenCaptureKit em memória, com plano de captura reaproveitado por 2 s (`CUA:capture.rs:4-24`) |
-| Limite da árvore | Esqueleto primeiro, depois só um ramo (`--root`) | 250 nós por padrão, 2.000 na árvore completa, e só as diferenças com `since` (`MACOS.md:176-220`) |
-| Leitura AX | Em lote | Em lote: 17 atributos por ida e volta (`CUA:ax/batch.rs:6-12,41-75`) |
+| Primary source | Accessibility (AX) tree in JSON with references | AX tree **and** capture together by default (`CUA-docs:rust/Skills/cua-driver/MACOS.md:176-220`) |
+| Capture | Separate command using `/usr/sbin/screencapture` and a temporary file (`AD:system/screenshot.rs:16-64`) | In-memory ScreenCaptureKit, reusing the capture plan for 2 s (`CUA:capture.rs:4-24`) |
+| Tree limit | Skeleton first, then just one branch (`--root`) | 250 nodes by default, 2,000 for the full tree; changes only with `since` (`MACOS.md:176-220`) |
+| AX reads | Batched | Batched: 17 attributes per round trip (`CUA:ax/batch.rs:6-12,41-75`) |
 
-**Chromium e Electron** só montam a árvore completa quando alguém pede, e os dois projetos pedem:
+**Chromium and Electron** build the full tree only on request; both projects request it:
 
-- O CUA espera 0,5 s de acomodação e até 4 s para a árvore aparecer (`CUA:ax/enablement.rs:4-42`).
-- O AD registra uma armadilha: a árvore pode estar legível sem que as *ações* funcionem, porque o Chromium espera cerca de 2 s depois do pedido (`docs/solutions/runtime-errors/chromium-readable-tree-with-inactive-ax-actions.md:14-35`).
+- CUA waits 0.5 s for settling and up to 4 s for the tree to appear (`CUA:ax/enablement.rs:4-42`).
+- AD documents a trap: the tree can be readable before *actions* work, since Chromium waits about 2 s after the request (`docs/solutions/runtime-errors/chromium-readable-tree-with-inactive-ax-actions.md:14-35`).
 
-**Canvas** (Figma, WebGL, Monaco, terminais xterm) tem árvore inútil. Só resta a imagem (`MACOS.md:221-236`).
+**Canvas surfaces** (Figma, WebGL, Monaco, xterm terminals) have no useful tree; only the image remains (`MACOS.md:221-236`).
 
-### 1.2 Como agem em segundo plano
+### 1.2 How they act in the background
 
-| Técnica | Pública? | Onde funciona, segundo eles | Referência |
+| Technique | Public? | Where it works, according to the projects | Reference |
 |---|---|---|---|
-| Ação AX (`AXPress`, `AXOpen`, `AXShowMenu`) | Sim | Nativos e a maior parte dos controles web expostos | `AD:actions/window_click.rs:205-270`; `CUA:tools/click.rs:693` |
-| Escrever `AXSelectedText` ou `AXValue` | Sim | Campos Cocoa e WebKit; não serve para Chromium/Electron nem terminais | `CUA:tools/type_text.rs:4-24`; `AD:actions/type_text.rs:108-131` |
-| Teclas com `CGEvent.postToPid` | Sim | Apps em geral, se o foco interno estiver no campo certo | `blog/inside-macos-window-internals.md:71-73`; `AD:actions/background_keyboard.rs:1-60` |
-| Mouse com `CGEvent.postToPid` | Sim, mas os dois projetos completam o evento com dados privados | O conteúdo do Chromium descarta o evento simples | `blog/inside-macos-window-internals.md:41`; `AD:input/mouse/window_click_pid.rs:81-139` |
-| Mouse com `SLEventPostToPid` (SkyLight) | **Não** | Também Chromium e Catalyst | `CUA:input/mouse.rs:4-62`; `CUA:input/skylight.rs:8-20` |
-| Foco sem trazer a janela (`SLPSPostEventRecordTo`) | **Não** | Prepara a janela para receber o evento | `CUA:input/skylight.rs:1134-1207` |
+| AX action (`AXPress`, `AXOpen`, `AXShowMenu`) | Yes | Native and most exposed web controls | `AD:actions/window_click.rs:205-270`; `CUA:tools/click.rs:693` |
+| Write `AXSelectedText` or `AXValue` | Yes | Cocoa/WebKit fields; not Chromium/Electron or terminals | `CUA:tools/type_text.rs:4-24`; `AD:actions/type_text.rs:108-131` |
+| Keys via `CGEvent.postToPid` | Yes | Apps generally, if the right field has internal focus | `blog/inside-macos-window-internals.md:71-73`; `AD:actions/background_keyboard.rs:1-60` |
+| Mouse via `CGEvent.postToPid` | Yes, but both projects add private event data | Chromium content drops the plain event | `blog/inside-macos-window-internals.md:41`; `AD:input/mouse/window_click_pid.rs:81-139` |
+| Mouse via `SLEventPostToPid` (SkyLight) | **No** | Also Chromium and Catalyst | `CUA:input/mouse.rs:4-62`; `CUA:input/skylight.rs:8-20` |
+| Focus without raising the window (`SLPSPostEventRecordTo`) | **No** | Prepares the window to receive the event | `CUA:input/skylight.rs:1134-1207` |
 
-Detalhes úteis:
+Useful details:
 
-- **O AD nunca troca de modo em silêncio.** Se o caminho de fundo falha, ele devolve erro e não usa o mouse (`AD-docs:guides/headed-mode.mdx:9-13,78-86`).
-- **O clique de fundo do AD tem duas etapas:** primeiro `AXPress` no elemento sob o ponto, depois o evento ao processo. Ele recusa um ponto coberto por outra janela, uma janela que se moveu ou que está fora da tela (`AD:actions/window_click.rs:1-8,102-151`). Se faltar o símbolo privado, não envia nada.
-- **A receita do CUA para o Chromium** inclui um clique falso fora da tela em (-1,-1), uma espera de 100 ms e campos internos do evento (`CUA:input/mouse.rs:647-795`).
+- **AD never switches modes silently.** If the background path fails it returns an error, not a physical mouse action (`AD-docs:guides/headed-mode.mdx:9-13,78-86`).
+- **AD's background click has two stages:** first `AXPress` on the element at the point, then the event to the process. It rejects a point covered by another window and windows that have moved or are offscreen (`AD:actions/window_click.rs:1-8,102-151`). If the private symbol is absent it sends nothing.
+- **CUA's Chromium procedure** includes a synthetic offscreen click at (-1,-1), a 100 ms delay and internal event fields (`CUA:input/mouse.rs:647-795`).
 
-Cobertura declarada pelo CUA no macOS, em segundo plano (`CUA-docs:docs/action-support.md:35-37,67-69`):
+CUA's stated background coverage on macOS (`CUA-docs:docs/action-support.md:35-37,67-69`):
 
-| Tipo de app | Entregue | Recusado ou sem prova |
+| App type | Delivered | Refused or unproven |
 |---|---|---|
-| AppKit | Clique esquerdo, direito e duplo, valor, texto, rolagem e arraste de slider | Arrastar e soltar itens |
-| SwiftUI | Clique esquerdo, valor e botão de menu | O restante não foi provado |
-| WKWebView e Tauri | Cliques, texto, teclas e rolagem | Arrastar (no Tauri; no WKWebView os documentos divergem) |
-| Electron | Cliques, texto e teclas; arrastar só com o inspetor ligado | Rolagem |
+| AppKit | Left, right and double click, value, text, scrolling and slider drag | Drag and drop of items |
+| SwiftUI | Left click, value and menu button | The rest is unproven |
+| WKWebView and Tauri | Clicks, text, keys and scrolling | Dragging (Tauri; WKWebView documents disagree) |
+| Electron | Clicks, text and keys; dragging only with inspector enabled | Scrolling |
 
-**Ressalva:** a descrição da ferramenta de digitação do CUA diz que o conteúdo web do Electron *recusa* entrega em segundo plano (`CUA:tools/type_text.rs`, descrição da ferramenta), enquanto a tabela diz que entrega. Uma leitura possível é que depende de foco confirmado. Trate o Electron como "testar app por app".
+**Caveat:** CUA's typing tool description says Electron web content *refuses* background delivery (`CUA:tools/type_text.rs`), while the table says it works. One interpretation is that it depends on confirmed focus. Treat Electron as “test each app”.
 
-### 1.3 Quando precisam tomar a tela
+### 1.3 When the physical screen is needed
 
-| Situação | Motivo |
+| Situation | Reason |
 |---|---|
-| Passar o mouse por cima | O AppKit usa a posição do ponteiro real (`CUA:input/hover.rs:4-18`) |
-| Arrastar e soltar | O AD só faz no modo físico; o CUA falhou em 5 de 5 no benchmark |
-| Menus e pop-ups | Abrir o menu pode trazer a janela para a frente por alguns quadros e tomar o teclado (`CUA:tools/menu_raise.rs:4-22`) |
-| Canvas, jogos, Blender | Só aceitam o evento global (`blog/inside-macos-window-internals.md:129`) |
+| Hover | AppKit uses the real pointer position (`CUA:input/hover.rs:4-18`) |
+| Drag and drop | AD only supports it in physical mode; CUA failed 5 out of 5 benchmark attempts |
+| Menus and popups | Opening a menu can briefly raise the window and take keyboard focus (`CUA:tools/menu_raise.rs:4-22`) |
+| Canvas, games, Blender | Only accept the global event (`blog/inside-macos-window-internals.md:129`) |
 
-Sequência do CUA (`CUA:input/mouse.rs:148-309`):
+CUA sequence (`CUA:input/mouse.rs:148-309`):
 
-1. guarda a posição do cursor;
-2. move o cursor, com teto de 40 ms para confirmar a chegada;
-3. envia um movimento e espera 12 ms;
-4. aperta, espera 28 ms e solta;
-5. espera 40 ms e devolve o cursor.
+1. Save the pointer position.
+2. Move the pointer and allow up to 40 ms to confirm arrival.
+3. Post a move event and wait 12 ms.
+4. Press, wait 28 ms, release.
+5. Wait 40 ms and restore the pointer.
 
-O CUA só usa o evento global depois de confirmar o app da frente **e** a janela exata (`CUA:input/skylight.rs:1668-1676`). O AD confere o alvo antes de apertar e tem uma trava que sempre solta o botão (`AD:actions/physical_click.rs:14-62`; `AD:input/mouse/mod.rs:130-185`).
+CUA sends the global event only after confirming the foreground app **and** the exact window (`CUA:input/skylight.rs:1668-1676`). AD verifies the target before pressing and has a guard that always releases the button (`AD:actions/physical_click.rs:14-62`; `AD:input/mouse/mod.rs:130-185`).
 
-**Devolver o foco.** Os dois devolvem, e os dois param se foi a pessoa que mudou de janela. O CUA não desfaz nada se houve clique ou tecla modificadora no último segundo (`CUA:focus_arbiter.rs:4-25,152-176`). O AD tenta no máximo 3 vezes (`AD-core:system/front_guard_machine.rs:1-23,86-90`).
+**Restoring focus.** Both restore it and both stop if the user changed windows. CUA leaves things as they are if there was a click or modifier key within the last second (`CUA:focus_arbiter.rs:4-25,152-176`). AD tries at most 3 times (`AD-core:system/front_guard_machine.rs:1-23,86-90`).
 
-### 1.4 Como digitam
-
-| | agent-desktop | cua |
-|---|---|---|
-| Primeira opção | Inserir via `AXSelectedText` | Inserir via `AXSelectedText` |
-| Alternativa | Texto Unicode em blocos de até 32 unidades UTF-16, só para o processo (`AD:input/keyboard/keyboard_event.rs:8-11,41-70`) | Blocos de até 16 unidades, 8 ms entre teclas, Return e Tab como teclas reais (`CUA:input/keyboard.rs:25-26,164-206`) |
-| Conferência | Verifica o foco antes de **cada** bloco | Recusa se não confirmar o foco; relê o valor quando pode |
-| Terminais | Sem caso especial visto | Pula o AX: o terminal aceita a escrita, mas o shell não vê o texto (`CUA:tools/type_text.rs:16-24`) |
-
-- **Acentos.** O Unicode vai dentro do evento, sem depender do layout do teclado. Exceção: o Chrome em segundo plano ignora o Unicode na tecla 0, e o CUA passa a usar códigos reais de tecla, deixando o Unicode só para caracteres sem tecla (`CUA:input/keyboard.rs:262-314`). **Inferência:** acentos são o ponto frágil do Chrome em segundo plano. Testar "ação", "você" e "às".
-- **Colar.** Nenhum dos dois usa a área de transferência para digitar. O CUA só sugere `Cmd+V` quando o app não aceita outra coisa e recusa colar se o foco estiver na barra do navegador (`CUA:tools/hotkey.rs:68-72,353-374`). O benchmark deles conta mudança na área de transferência como incômodo.
-- **Senhas.** Os dois aceitam escrever em campo seguro. O AD não lê o valor (`AD:tree/properties/echo_readback.rs:29-34`). O CUA grava `AXValue` sem mandar teclas e não trata a releitura mascarada como prova de falha (`CUA:tools/set_value.rs:61,1431-1433`). **O Lumiere bloqueia campos seguros, e deve continuar assim** (`Sources/LumiereCore/Safety/AbsoluteBlockDetector.swift:95-117`).
-
-### 1.5 Como mostram o que estão fazendo
+### 1.4 How they type
 
 | | agent-desktop | cua |
 |---|---|---|
-| Visual | Cursor próprio, onda no clique, contorno do elemento e etiqueta | Cursor próprio com temas, rastro e onda |
-| Duração do trajeto | 90 a 320 ms, conforme a distância (`AD-core:cursor_overlay/motion_profile.rs:5-6`; `hand_path.rs:61-76`) | Mínimo de 450 ms no padrão (`crates/cua-cursor-motion/README.md:64-72`) |
-| A ação espera? | Sim, com teto de 900 ms (`AD-core:cursor_overlay/timing.rs:1-7`) | **Não:** "Cursor motion never stalls an interaction" (`CUA-core:step_pacing.rs:27-29,82-86`) |
-| Janela | Transparente a cliques, acima dos menus (`AD:system/cursor_overlay/cursor_overlay_chrome_bridge.m:92-95`) | Transparente a cliques, nível normal, logo acima da janela-alvo (`CUA:cursor/overlay.rs:990-1011`) |
+| First choice | Insert using `AXSelectedText` | Insert using `AXSelectedText` |
+| Alternative | Unicode text in blocks of up to 32 UTF-16 units, to the target process only (`AD:input/keyboard/keyboard_event.rs:8-11,41-70`) | Blocks of up to 16 units, 8 ms between keys, Return and Tab as actual keys (`CUA:input/keyboard.rs:25-26,164-206`) |
+| Check | Checks focus before **every** block | Refuses if focus cannot be confirmed; reads the value back when possible |
+| Terminals | No special case found | Skips AX: the terminal accepts the write but the shell does not receive the text (`CUA:tools/type_text.rs:16-24`) |
 
-O README da biblioteca de movimento do CUA ainda diz que o clique acontece na chegada; o código atual não espera. Seguimos o código.
+- **Accents.** Unicode is included in the event and does not depend on the keyboard layout. Exception: background Chrome ignores Unicode on keycode 0, so CUA uses actual keycodes, reserving Unicode for characters with no key (`CUA:input/keyboard.rs:262-314`). **Inference:** accents are the weak spot for background Chrome. Test “ação”, “você” and “às”.
+- **Paste.** Neither project types via the clipboard. CUA suggests `Cmd+V` only when an app accepts nothing else; it refuses to paste if the browser address bar has focus (`CUA:tools/hotkey.rs:68-72,353-374`). Their benchmark counts changing the clipboard as a disturbance.
+- **Passwords.** Both allow writing into secure fields. AD does not read the value (`AD:tree/properties/echo_readback.rs:29-34`). CUA writes `AXValue` without sending keys and does not treat masked readback as proof of failure (`CUA:tools/set_value.rs:61,1431-1433`). **Lumiere blocks secure fields and should keep doing so** (`Sources/LumiereCore/Safety/AbsoluteBlockDetector.swift:95-117`).
 
-### 1.6 Quando a pessoa mexe no mouse ou no teclado
+### 1.5 How they show what they are doing
 
-- **AD:** não encontramos detecção de mouse ou teclado da pessoa durante a ação. Há só uma trava entre agentes e a guarda de foco.
-- **CUA:** antes de uma ação que pode piscar uma janela, espera 3 s sem teclas nem botões e 0,5 s sem movimento, por no máximo 8 s. Depois devolve `user_busy` (`CUA-core:user_activity.rs:41-62`). Não vimos interrupção no meio de uma ação de fundo.
-- **Lumiere:** já é mais cuidadoso, porque mouse, clique e tecla interrompem a ação em curso.
-
-### 1.7 Velocidade
-
-| O quê | Valor | Origem |
+| | agent-desktop | cua |
 |---|---|---|
-| Apertar via AX | cerca de 80 ms | Citado: `CUA:step_latency_bench.rs:22-23` |
-| Ler o Xcode, elementos interativos | 262 ms (p50) | Citado: `docs/solutions/runtime-errors/2026-09-20-xcode-project-disclosure.md` (AD) |
-| Ler o Xcode, só o esqueleto | 175 ms (p50) | Mesma fonte |
-| Ler o SF Symbols, interativo e esqueleto | 3.064 ms e 306 ms (p50) | Citado: `.../2026-09-20-shared-clipping-state.md` (AD) |
-| 185 caracteres por teclas | cerca de 3.650 ms no padrão, 980 ms no modo rápido | Citado: `CUA-docs:rust/Skills/cua-driver/EMBEDDING.md:306-308` |
-| Clique de fundo em app nativo (CUA) | cerca de 40 ms, mais 50 ms de preparo | **Estimado** pelas esperas |
-| Clique de fundo no Chromium (CUA) | cerca de 120 ms, mais 50 ms de preparo | **Estimado** |
-| Clique físico (CUA) | 80 a 120 ms, sem contar a troca de app | **Estimado** |
+| Visual | Custom pointer, click ripple, element outline and label | Themed custom pointer, trail and ripple |
+| Travel time | 90 to 320 ms depending on distance (`AD-core:cursor_overlay/motion_profile.rs:5-6`; `hand_path.rs:61-76`) | Minimum 450 ms by default (`crates/cua-cursor-motion/README.md:64-72`) |
+| Does action wait? | Yes, up to 900 ms (`AD-core:cursor_overlay/timing.rs:1-7`) | **No:** “Cursor motion never stalls an interaction” (`CUA-core:step_pacing.rs:27-29,82-86`) |
+| Window | Click-through, above menus (`AD:system/cursor_overlay/cursor_overlay_chrome_bridge.m:92-95`) | Click-through, normal level just above target window (`CUA:cursor/overlay.rs:990-1011`) |
 
-As medidas do AD têm só três rodadas, e o próprio projeto avisa que não são conclusão estatística.
+CUA's motion library README still says the click happens on arrival; the current code does not wait. We follow the code.
 
-**Cua Driver Bench, macOS em segundo plano** (40 tentativas por ferramenta). "Passe completo" é tarefa feita sem incomodar a pessoa (`blog/cua-driver-bench.md`, seção 2):
+### 1.6 When the user moves the mouse or uses the keyboard
 
-| Ferramenta | Passes completos | Quem rodou |
+- **AD:** we found no detection of user mouse/keyboard activity during an action. There is only an inter-agent lock and the focus guard.
+- **CUA:** before an action that could make a window flash, it waits for 3 s without keys or buttons and 0.5 s without pointer movement, up to 8 s total. Then it returns `user_busy` (`CUA-core:user_activity.rs:41-62`). We did not see interruption in the middle of a background action.
+- **Lumiere:** already more cautious: pointer movement, clicks and keystrokes interrupt the current action.
+
+### 1.7 Speed
+
+| Operation | Value | Source |
+|---|---|---|
+| AX press | About 80 ms | Cited: `CUA:step_latency_bench.rs:22-23` |
+| Read Xcode interactive elements | 262 ms (p50) | Cited: `docs/solutions/runtime-errors/2026-09-20-xcode-project-disclosure.md` (AD) |
+| Read Xcode skeleton only | 175 ms (p50) | Same source |
+| Read SF Symbols, interactive and skeleton | 3,064 ms and 306 ms (p50) | Cited: `.../2026-09-20-shared-clipping-state.md` (AD) |
+| Type 185 characters as keystrokes | ~3,650 ms by default, 980 ms in fast mode | Cited: `CUA-docs:rust/Skills/cua-driver/EMBEDDING.md:306-308` |
+| Background click in a native app (CUA) | ~40 ms plus 50 ms preparation | **Estimated** from waits |
+| Background click in Chromium (CUA) | ~120 ms plus 50 ms preparation | **Estimated** |
+| Physical click (CUA) | 80–120 ms excluding app switch | **Estimated** |
+
+AD's measurements cover only three rounds; the project explicitly says these are not statistical conclusions.
+
+**Cua Driver Bench, background on macOS** (40 attempts per tool). A “full pass” means completing the task without disturbing the user (`blog/cua-driver-bench.md`, section 2):
+
+| Tool | Full passes | Run by |
 |---|---|---|
 | cua-driver | 23 (58%) | Scale AI |
 | Codex Computer Use | 13 (33%) | Cua |
 | agent-desktop | 8 (20%) | Scale AI |
 | browser-use | 1 (3%) | Scale AI |
 
-A Cua criou as tarefas e concorre no teste, e os intervalos são largos. Ainda assim, há uma lição: mesmo com APIs privadas, o melhor resultado falhou em 4 de cada 10 tentativas.
+Cua created the tasks and is a competitor in the test; the intervals are wide. Still, even the best tool, using private APIs, failed in 4 out of 10 attempts.
 
-### 1.8 Permissões do macOS
+### 1.8 macOS permissions
 
-| Permissão | AD | CUA | Lumiere |
+| Permission | AD | CUA | Lumiere |
 |---|---|---|---|
-| Acessibilidade | Obrigatória | Obrigatória | Obrigatória (AX e envio de eventos) |
-| Gravação de Tela | Só para captura | Pedida por padrão | Para captura |
-| Monitoramento de Entrada | Não listada | Não listada | Para perceber a pessoa |
-| Automação | Opcional | Para scripts | Não é necessária para este desenho |
+| Accessibility | Required | Required | Required (AX and posting events) |
+| Screen Recording | Only for capture | Requested by default | For capture |
+| Input Monitoring | Not listed | Not listed | To detect user activity |
+| Automation | Optional | For scripts | Not needed for this design |
 
-Fontes: `AD-docs:platforms/macos.mdx:9-13,37`, `MACOS.md:120-134,284-316` e `docs/pesquisa/maos-input.md`. O desenho recomendado **não pede permissão nova**.
+Sources: `AD-docs:platforms/macos.mdx:9-13,37`, `MACOS.md:120-134,284-316` and `docs/pesquisa/maos-input.md`. The recommended design **requests no new permissions**.
 
-## 2. Diferença de contexto
+## 2. Difference in context
 
-**Inferência.** AD e CUA foram feitos para um agente que trabalha *atrás* da janela da pessoa. No Lumiere, a pessoa fala sobre o app que está *na frente*, quase sempre. O foco já está certo, e a parte mais difícil e frágil dos dois projetos deixa de ser necessária. Para nós, "segundo plano" significa sobretudo **não mexer no cursor**.
+**Inference.** AD and CUA were designed for agents working *behind* the user's window. With Lumiere, the user usually speaks about the *foreground* app. The focus is already correct; the hardest, most fragile part of those projects is unnecessary. For us, “background” primarily means **not moving the pointer**.
 
-## 3. Desenho recomendado
+## 3. Recommended design
 
-### 3.1 Ordem de preferência
+### 3.1 Order of preference
 
-| Nível | Meio | Mexe no cursor? | Uso |
+| Level | Mechanism | Moves pointer? | Use |
 |---|---|---|---|
-| 1 | **Ação AX** | Não | Clique (`AXPress`), menu de contexto (`AXShowMenu`), abrir (`AXOpen`) |
-| 2 | **Texto via AX** (`AXSelectedText`; `AXValue` para trocar tudo) | Não | Campos nativos e WebKit, com releitura |
-| 3 | **Teclas para o processo** (`CGEvent.postToPid`, pública) | Não | Chromium, Electron, terminais e atalhos, com foco confirmado |
-| 4 | **Tomar a tela** (evento global) | Sim | Hover, arrastar, canvas e o que os níveis 1 a 3 não cobrem |
-| — | APIs privadas (SkyLight) | Não | **Não adotar agora** (seção 3.5) |
+| 1 | **AX action** | No | Click (`AXPress`), context menu (`AXShowMenu`), open (`AXOpen`) |
+| 2 | **AX text** (`AXSelectedText`; `AXValue` for full replacement) | No | Native and WebKit fields, with readback |
+| 3 | **Keys to process** (public `CGEvent.postToPid`) | No | Chromium, Electron, terminals and shortcuts, with confirmed focus |
+| 4 | **Use the physical screen** (global event) | Yes | Hover, drag, canvas and anything levels 1–3 do not cover |
+| — | Private APIs (SkyLight) | No | **Do not adopt now** (section 3.5) |
 
-Regras:
+Rules:
 
-- **Nunca descer para o nível 4 em silêncio.** O resultado do passo diz qual nível foi usado e por quê.
-- **Não repetir uma ação que talvez tenha acontecido.** Se o `AXPress` expirou, o botão pode ter sido apertado. Primeiro reler a tela; só trocar de nível se for certo que nada ocorreu.
-- **`AXShowMenu` pede cuidado.** O AD relata que a chamada pode ficar presa enquanto o menu está aberto e manda não repetir (`AD-docs:platforms/macos.mdx:117`).
-- **Clique por `postToPid` fica como experimento.** Os dois projetos completam esse evento com dados privados, então não há prova de que a versão só pública baste.
+- **Never silently drop to level 4.** The step result states the level used and why.
+- **Do not repeat an action that may have happened.** If `AXPress` timed out, the button might already have been pressed. Reread the screen first; switch levels only when certain nothing happened.
+- **Treat `AXShowMenu` carefully.** AD reports that it can block while the menu is open and says not to retry (`AD-docs:platforms/macos.mdx:117`).
+- **Keep `postToPid` clicking experimental.** Both projects supplement the event with private data; there is no evidence that the public-only version suffices.
 
-### 3.2 Como tomar a tela
+### 3.2 Using the physical screen
 
-1. O app-alvo está na frente? Se não, ativar e confirmar, com prazo.
-2. Conferir que o elemento no ponto ainda é o esperado e que nada o cobre (`element(at:in:)` já existe).
-3. Guardar a posição do cursor e o app da frente.
-4. Mostrar o cursor do Lumiere chegando ao ponto.
-5. Mover, apertar, esperar de 10 a 28 ms e soltar. Garantir que o botão sempre seja solto.
-6. Devolver o cursor e o foco, **a menos que** a pessoa tenha mexido ou que a ação devesse mudar de app.
+1. Is the target app frontmost? If not, activate and verify it, with a deadline.
+2. Check that the expected element is still at the point and nothing covers it (`element(at:in:)` already exists).
+3. Save the pointer position and foreground app.
+4. Show the Lumiere pointer moving to the point.
+5. Move, press, wait 10–28 ms and release. Guarantee that the button is always released.
+6. Restore pointer and focus **unless** the user intervened or the action was supposed to change apps.
 
-No arraste: pontos intermediários com `leftMouseDragged`, não um salto.
+For a drag, send intermediate `leftMouseDragged` points rather than jumping.
 
-### 3.3 Interrupção
+### 3.3 Interruption
 
-A decisão de produto (issue #59) vale e combina com este desenho: ouvindo ou pensando, o mouse não interrompe; **agindo**, mouse ou teclado reais param tudo. Não propomos mudar isso.
+The product decision in issue #59 remains and fits this design: mouse movement does not interrupt listening or thinking; **while acting**, real mouse or keyboard input stops everything. We propose no change.
 
-Pergunta para depois: quando a ação for toda por AX e não usar o mouse, um simples *movimento* do mouse ainda deve cancelá-la? Para o nível 4, a resposta deve continuar sendo sim.
+An open question: if an action uses only AX and not the mouse, should simply *moving* the pointer still cancel it? At level 4 the answer should remain yes.
 
-### 3.4 O cursor animado
+### 3.4 Animated pointer
 
-Ele cabe na janela que já existe, atrás de `Overlay.showPointerIntent(at:)`: transparente a cliques, acima de tudo e já fora das nossas capturas (`OverlayPanel.swift:11-23`; `ScreenCaptureKitSource.swift:225-242`).
+It fits the existing window behind `Overlay.showPointerIntent(at:)`: click-through, above everything and already excluded from our own captures (`OverlayPanel.swift:11-23`; `ScreenCaptureKitSource.swift:225-242`).
 
-| Ponto | Hoje | Proposta |
+| Aspect | Today | Proposal |
 |---|---|---|
-| Duração | 1,13 s | 90 a 200 ms, conforme a distância |
-| Origem | Sempre a pílula | Última posição do cursor do Lumiere; a pílula só na primeira vez |
-| Ação por AX | Só contorno | O cursor viaja **junto** com a ação, sem atrasá-la |
-| Ação com mouse real | Não espera | Espera a chegada, com teto de 150 ms |
-| Reduzir Movimento | Aparece direto no ponto | Manter |
+| Duration | 1.13 s | 90–200 ms depending on distance |
+| Origin | Always the pill | Previous Lumiere pointer position; pill only on first use |
+| AX action | Outline only | Pointer travels **alongside** the action without delaying it |
+| Real mouse action | Does not wait | Wait for arrival, capped at 150 ms |
+| Reduce Motion | Appears directly at the point | Keep |
 
-**Armadilha encontrada.** A segurança trata qualquer ponto coberto por uma janela nossa como "interface do próprio Lumiere", mesmo se ela for transparente a cliques (`OwnProcessAccessibility.swift:28-38`). Consequências:
+**Pitfall found:** safety treats any point covered by one of our windows as Lumiere's own UI, even if click-through (`OwnProcessAccessibility.swift:28-38`). Consequences:
 
-- **não** usar uma janela do tamanho da tela para o cursor, como faz o CUA: todo clique por ponto cairia em "interface própria";
-- antes de testar o ponto seguinte, esconder o cursor ou usar `element(at:in:)`, que pergunta só ao app-alvo.
+- **Do not** use a screen-sized pointer window as CUA does: every point click would land in “own interface”.
+- Before testing the next point, hide the pointer or use `element(at:in:)`, which queries only the target app.
 
-Qualquer exceção nessa regra precisa de revisão de segurança.
+Any exception to this rule requires a security review.
 
-### 3.5 APIs privadas: o custo
+### 3.5 Private APIs: the cost
 
-O que dariam: clique em segundo plano dentro do Chromium e foco sem trazer a janela. O que custam:
+What they add: background clicks inside Chromium and focus without raising windows. What they cost:
 
-- **Quebram entre versões.** O CUA registra mudança na mensagem de autenticação entre o macOS 14 e o 15 (`CUA:input/skylight.rs:752-789`) e na posição da janela no macOS 27 (`CUA:input/mouse.rs:691-702`).
-- **Dependem de detalhes internos,** como a posição de um campo numa estrutura privada (`CUA:input/skylight.rs:713-728`).
-- **Podem atrapalhar a pessoa.** Um dos registros de foco fazia a digitação dela se perder, e o CUA deixou de enviá-lo (`CUA:input/mouse.rs:623-645`).
-- **Exigem manutenção permanente:** testar a cada atualização do macOS, detectar símbolo ausente e ter plano B.
-- **Não passam na Mac App Store,** que só aceita APIs públicas. Pesa pouco se a distribuição for fora da loja.
+- **They break between releases.** CUA records a change in the authentication message between macOS 14 and 15 (`CUA:input/skylight.rs:752-789`) and in window position on macOS 27 (`CUA:input/mouse.rs:691-702`).
+- **They depend on internal details** such as the position of a field in a private structure (`CUA:input/skylight.rs:713-728`).
+- **They can disturb the user.** One focus record caused the user's keystrokes to be lost, so CUA stopped sending it (`CUA:input/mouse.rs:623-645`).
+- **They require ongoing maintenance:** test every macOS update, detect missing symbols and have a fallback.
+- **They are not accepted in the Mac App Store**, which permits only public APIs. This matters less for off-store distribution.
 
-**Recomendação:** não adotar. Reavaliar só se os testes mostrarem um caso frequente que os níveis 1 a 4 não resolvem, e então atrás de uma chave desligada por padrão.
+**Recommendation:** do not adopt. Reassess only if tests show a common case not covered by levels 1–4, then put it behind an off-by-default switch.
 
-## 4. Regras que passaram ao contrato
+## 4. Rules adopted into the contract
 
-- **Agir só sobre o elemento aprovado** pelo portão de segurança: um identificador como `e12` é só a ordem de leitura e pode nomear outro controle na leitura seguinte.
-- **Um `AXPress` que talvez tenha acontecido não vira clique físico.**
+- **Act only on the element approved** by the safety gate. An identifier such as `e12` is just the read order and can refer to a different control on the next read.
+- **An `AXPress` that may have succeeded must not turn into a physical click.**
 
-O detalhe está em [`contratos.md`](../arquitetura/contratos.md) §6.
+See [`contratos.md`](../arquitetura/contratos.md) §6 for details.
 
-## 5. Licenças
+## 5. Licenses
 
-**Nenhum código foi copiado**, e este documento recomenda técnicas, não trechos. Se um dia quisermos usar código (não é aconselhamento jurídico):
+**No code was copied**; this document recommends techniques, not snippets. If we ever want to reuse code (not legal advice):
 
-| Projeto | O que a licença pede |
+| Project | License requirements |
 |---|---|
-| agent-desktop, Apache 2.0 | Incluir a licença, manter os avisos de autoria, marcar os arquivos alterados e repassar o conteúdo do `NOTICE`, **se houver**. Neste commit não há `NOTICE` na raiz; mesmo assim, registraríamos a origem no nosso |
-| cua, MIT | Manter o aviso de copyright e o texto da licença |
+| agent-desktop, Apache 2.0 | Include the license, retain attribution notices, mark modified files, and pass on `NOTICE` contents **if present**. At this commit there is no root `NOTICE`; we would still record the source in ours |
+| cua, MIT | Keep the copyright notice and license text |
 
-Ideias muito específicas, que pedem crédito e cuidado extra:
+Specific ideas that merit credit and additional care:
 
-- **CUA:** o clique falso em (-1,-1) para o Chromium e a lista de campos internos do evento.
-- **yabai, via CUA:** focar sem trazer a janela. O CUA credita o [yabai](https://github.com/koekeishiya/yabai) (MIT) em `rust/THIRD_PARTY_NOTICES.md:20`; usar esse trecho exigiria creditar os dois.
-- **AD:** a fórmula exata da duração do cursor. A nossa faixa de 90 a 200 ms é uma meta própria, a ser ajustada por teste.
+- **CUA:** synthetic click at (-1,-1) for Chromium and the list of internal event fields.
+- **yabai, via CUA:** focusing without raising a window. CUA credits [yabai](https://github.com/koekeishiya/yabai) (MIT) in `rust/THIRD_PARTY_NOTICES.md:20`; using this snippet would require crediting both.
+- **AD:** the exact formula for pointer travel duration. Our 90–200 ms range is our own target, to be tuned by testing.
 
-**Evitar:** a extensão opcional de percepção visual do CUA traz componentes **AGPL-3.0** (`README.md:306-318`), que pode obrigar a abrir o código de quem a incorpora.
+**Avoid:** CUA's optional visual-perception extension brings in **AGPL-3.0** components (`README.md:306-318`), which may require adopters to release their source code.

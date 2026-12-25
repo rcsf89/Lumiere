@@ -1,62 +1,62 @@
-# Lumiere: objetivo, decisões, arquitetura e fases
+# Lumiere: goal, decisions, architecture, and phases
 
-## Objetivo
+## Goal
 
-Um agente de computer use em tempo real, de código aberto. A pessoa fala ou digita; ele vê a tela, age e pode ser interrompido a qualquer momento. Começa no macOS. Windows e Linux vêm depois.
+An open-source, real-time computer-use agent. The user speaks or types; it sees the screen, acts, and can be interrupted at any time. macOS comes first, with Windows and Linux to follow.
 
-## Decisões
+## Decisions
 
-- **Linguagem:** Swift 6, com um núcleo portátil e adaptadores por plataforma.
-- **Licença:** Apache 2.0.
-- **BYOK:** a pessoa usa as próprias chaves e escolhe os modelos. Nada fica preso a uma configuração do projeto.
-- **Modelos de decisão:** entendem o pedido, filtram a conversa que não é com o agente, detectam injeção de prompt, escolhem o elemento na tela e confirmam o passo. Sem um provedor de decisão, só os comandos locais funcionam.
-- **Roteamento por capacidade:** cada provedor declara o que sabe fazer (`noul`, `choice`, `score`, `box`, entrada de áudio ou imagem, geração de texto, voz). O app usa o que estiver configurado.
-- **Segurança fora do modelo:** todo passo passa pelo SafetyGate, que é código local. Ver [`seguranca/politica-safetygate.md`](seguranca/politica-safetygate.md).
-- **Transcrição sem chave:** Apple Speech (`SpeechAnalyzer`) no macOS 26 ou mais novo, ou Parakeet Ultra local no Apple Silicon. Também dá para usar uma API com chave própria.
-- **Planejador sem tool calling:** o modelo de texto escreve linhas canônicas, uma ação por linha, e cada uma pode ser executada assim que fecha.
+- **Language:** Swift 6 with a portable core and platform adapters.
+- **License:** Apache 2.0.
+- **BYOK:** users bring their own keys and choose their models. Nothing is tied to one project configuration.
+- **Decision models:** interpret requests, filter out conversation not addressed to the agent, detect prompt injection, select screen elements, and confirm steps. Without a decision provider, only local commands work.
+- **Capability-based routing:** each provider declares its capabilities (`noul`, `choice`, `score`, `box`, audio or image input, text generation, speech). The app uses what is configured.
+- **Safety outside the model:** each step passes through the local SafetyGate code. See [`seguranca/politica-safetygate.md`](seguranca/politica-safetygate.md).
+- **Keyless transcription:** Apple Speech (`SpeechAnalyzer`) on macOS 26 or newer, or local Parakeet Ultra on Apple Silicon. An API with the user's own key is also supported.
+- **Planner without tool calling:** the text model writes canonical lines, one action per line, and each can execute as soon as the line is complete.
 
-## Arquitetura (alvos do SwiftPM)
+## Architecture (SwiftPM targets)
 
-| Alvo | Portátil? | Conteúdo |
+| Target | Portable? | Contents |
 |---|---|---|
-| `LumiereCore` | sim | modelo, eventos, camada local sem modelo (FastPath), diário de ações e undo, política de segurança |
-| `LumiereProviders` | sim | contratos e conectores de decisão, geração de texto, fala para texto e texto para fala |
-| `LumierePlatform` | sim (só protocolos) | tela, acessibilidade, entrada, áudio, overlay, segredos e perfil de hardware |
-| `LumiereRuntime` | sim | roteador, planejador, ciclo do agente, observação, execução, voz, configuração e onboarding |
-| `LumiereTestSupport` | sim | fakes dos protocolos, usados pelos testes |
-| `LumiereMac` | não | ScreenCaptureKit, AX, CGEvent, áudio, Parakeet, Keychain e AppKit |
-| `LumiereApp` | não | app de barra de menus |
-| `lumiere-mcp` | sim | servidor MCP (Fase 3; por enquanto, só um marcador de lugar) |
+| `LumiereCore` | Yes | Model, events, model-free local layer (FastPath), action journal and undo, safety policy |
+| `LumiereProviders` | Yes | Contracts and connectors for decisions, text generation, speech to text, and text to speech |
+| `LumierePlatform` | Yes (protocols only) | Screen, accessibility, input, audio, overlay, secrets, and hardware profile |
+| `LumiereRuntime` | Yes | Router, planner, agent loop, observation, execution, voice, configuration, and onboarding |
+| `LumiereTestSupport` | Yes | Protocol fakes used in tests |
+| `LumiereMac` | No | ScreenCaptureKit, AX, CGEvent, audio, Parakeet, Keychain, and AppKit |
+| `LumiereApp` | No | Menu bar app |
+| `lumiere-mcp` | Yes | MCP server (Phase 3; currently a placeholder) |
 
-Os alvos portáteis nunca importam frameworks da Apple. O `scripts/check-portable.sh` confere isso, e o CI compila e testa esses alvos também no Linux.
+Portable targets never import Apple frameworks. `scripts/check-portable.sh` checks this, and CI also builds and tests those targets on Linux.
 
-## Fases
+## Phases
 
-| Fase | Entrega | Situação em 19/12/2026 |
+| Phase | Deliverable | Status on 19/12/2026 |
 |---|---|---|
-| 0, fundação | repositório, CI, estudos e primeiros benchmarks | concluída |
-| 1, contratos e módulos | tipos, protocolos, fakes e implementações de cada área | concluída |
-| 2, ciclo em tempo real | ouvir, decidir, agir, verificar e interromper | integrada na `main`, com CI verde no macOS e no Linux |
-| 3 | MCP, modos Padrão e Rápido e avaliação com tarefas no estilo OSWorld | planejada |
+| 0, foundation | Repository, CI, studies, and first benchmarks | Complete |
+| 1, contracts and modules | Types, protocols, fakes, and implementations for each area | Complete |
+| 2, real-time loop | Listen, decide, act, verify, and interrupt | Integrated into `main`; macOS and Linux CI passing |
+| 3 | MCP, Standard and Fast modes, and evaluation with OSWorld-style tasks | Planned |
 
-Windows e Linux entram depois, como novos adaptadores de `LumierePlatform`. O levantamento está em [`pesquisa/plataformas.md`](pesquisa/plataformas.md).
+Windows and Linux follow as new `LumierePlatform` adapters. See the [platform survey](pesquisa/plataformas.md).
 
-## Futuro
+## Future
 
-Ideias registradas em 19/12/2026; nada a fazer agora.
+Ideas recorded on 19/12/2026; no action required now.
 
-- **Lumiere Cloud:** serviço hospedado e pago por mês, entrando como mais um provedor na configuração. Leva modelos de decisão melhores (candidatos: Gemini Decision 2 e GLiDE v1.3, ambos com 79 no ranking do Artificial Analysis) e transcrição de ponta (candidatos em 19/12/2026: MAI-Transcribe-2.5, Scribe v3, Fun-Realtime-ASR; de pesos abertos, SOV-Transcribe-1), sem a pessoa precisar de chave própria. O app continua aberto (Apache 2.0); o servidor do serviço pode ser próprio e fechado. Com contribuidores de fora, usar acordo de contribuição (CLA).
-- **Modo conversa (voz para voz):** a pessoa conversa e o Lumiere responde falando, como o modo voz do ChatGPT e do Gemini (candidatos: Gemini Live, Phonic 1.1, Gemini 4 Live). O controle do Mac continua no modelo de decisão; o voz para voz cuida da conversa e das respostas faladas.
-- Antes de escolher qualquer modelo de voz, testar em pt-BR: o ranking não tem dados em português.
+- **Lumiere Cloud:** a hosted service billed monthly, available as another configured provider. It would offer better decision models (candidates: Gemini Decision 2 and GLiDE v1.3, both scoring 79 in the Artificial Analysis ranking) and leading transcription (candidates on 19/12/2026: MAI-Transcribe-2.5, Scribe v3, Fun-Realtime-ASR; open weights: SOV-Transcribe-1), without requiring the user's own key. The app remains open (Apache 2.0); the service backend can be proprietary and closed. Use a contributor license agreement (CLA) with outside contributors.
+- **Conversation mode (speech to speech):** the user talks and Lumiere responds aloud, like ChatGPT or Gemini voice mode (candidates: Gemini Live, Phonic 1.1, Gemini 4 Live). Mac control stays with the decision model; speech to speech handles conversation and spoken responses.
+- Before choosing any speech model, test it in pt-BR: the ranking has no Portuguese data.
 
-## Onde ler mais
+## Further reading
 
-- Desenho: [`contratos.md`](arquitetura/contratos.md), [`ciclo.md`](arquitetura/ciclo.md), [`fastpath.md`](arquitetura/fastpath.md), [`planner.md`](arquitetura/planner.md).
-- Segurança: [`modelo-de-ameacas.md`](seguranca/modelo-de-ameacas.md).
-- Medições: [`pesquisa/`](pesquisa/).
+- Design: [`contratos.md`](arquitetura/contratos.md), [`ciclo.md`](arquitetura/ciclo.md), [`fastpath.md`](arquitetura/fastpath.md), [`planner.md`](arquitetura/planner.md).
+- Safety: [`modelo-de-ameacas.md`](seguranca/modelo-de-ameacas.md).
+- Measurements: [`pesquisa/`](pesquisa/).
 
-## Trabalhando no código
+## Working on the code
 
-- Compile fora da pasta do repositório: `swift build --scratch-path ~/.lumiere-build/<pacote>` (o mesmo vale para `swift test` e `swift run`). Spikes e benchmarks são pacotes separados, em `spikes/<nome>/` e `bench/<nome>/`.
-- Chaves ficam só em `~/.config/lumiere/keys.env`, fora do repositório (modelo em [`keys.env.exemplo`](keys.env.exemplo)). Carregue-as por comando, com `scripts/with-keys.sh <comando...>`.
-- Capturas, áudios e outros dados pessoais não entram no repositório.
+- Build outside the repository: `swift build --scratch-path ~/.lumiere-build/<pacote>` (likewise for `swift test` and `swift run`). Spikes and benchmarks are separate packages in `spikes/<nome>/` and `bench/<nome>/`.
+- Keys live only in `~/.config/lumiere/keys.env`, outside the repository (template: [`keys.env.exemplo`](keys.env.exemplo)). Load them per command with `scripts/with-keys.sh <comando...>`.
+- Do not add screenshots, audio recordings, or other personal data to the repository.

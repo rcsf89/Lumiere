@@ -1,70 +1,70 @@
-# Lumière — Lista do que falta fazer (actualizada)
+# Lumière — remaining work (updated)
 
-**23 de Dezembro de 2026, 22h56 UTC** — continuação sobre a revisão [`946ba55`](https://github.com/rcsf89/Lumiere/commit/946ba55) na branch `main`. Equipa de agentes paralelos + coordenador (Antigravity, Google Gemini) compilou todos os alvos de produção e testes (Swift 6.4.4 + MSVC 14.44, `--scratch-path` fora do repositório: **0 erros**), executou a regressão automática completa (**4.037 testes em 515 suites — 100% aprovados** após correcção de 3 bugs reais de produção em PT-PT e tratamento de *symlinks* sem privilégios no Windows). Nenhuma instalação ou alteração de VM foi realizada.
+**23 December 2026, 22:56 UTC** — follow-up to revision [`946ba55`](https://github.com/rcsf89/Lumiere/commit/946ba55) on `main`. The parallel agent team and coordinator (Antigravity, Google Gemini) built all production and test targets (Swift 6.4.4 + MSVC 14.44, `--scratch-path` outside the repository: **0 errors**) and ran the full automated regression suite (**4,037 tests in 515 suites — 100% passed** after fixing 3 actual PT-PT production bugs and handling symlinks on Windows without privileges). No installation or VM changes were made.
 
-## Estado comprovado
+## Verified status
 
-- QA3 (`9190bb3`): aplicação compilada na VM Windows; Rui obteve uma resposta escrita depois de configurar um modelo OpenCode Go compatível.
-- QA3 não comprova voz, controlo de aplicações, privacidade ou funcionamento do instalador. Os testes automáticos não chegaram a executar devido a erros ao compilar o alvo dos testes.
-- A revisão actual é código-fonte, não um produto compilado ou instalador. A VM tem rede completa por escolha anterior; não há prova de isolamento por rede.
+- QA3 (`9190bb3`): application built in the Windows VM; Rui received a written response after configuring a compatible OpenCode Go model.
+- QA3 does not establish speech, application control, privacy or installer operation. The automated tests did not run at that stage because the test target failed to compile.
+- The current revision is source code, not a built product or installer. The VM has full network access by previous choice; network isolation is unproven.
 
-Legenda: **[Código]** implementado/revisto estaticamente, ainda não validado em execução; **[Falta]** implementação ou preparação ainda necessária; **[Validar]** ensaio a realizar posteriormente. Não confundir código integrado com produto pronto.
+Key: **[Code]** implemented/reviewed statically, not yet validated at runtime; **[Missing]** implementation or preparation still needed; **[Validate]** a trial to perform later. Integrated code is not a finished product.
 
-## P0 — Voz, interface e fornecedores
+## P0 — speech, UI and providers
 
-### 1. Voz em português de Portugal
-- **[Código]** Síntese WinRT/SAPI com vozes instaladas exclusivamente PT-PT, selecção exacta, leitura de respostas, preservação da resposta escrita em caso de falha e cancelamento. Não há fallback PT-BR ou cloud sem escolha explícita.
-- **[Código]** Entrada WASAPI, indicador «A ouvir» só após abertura real, transcrição remota com formato/limites correctos e descarte de transcrições tardias. Mecanismo local Whisper ligado a recursos verificados.
-- **[Código]** Pré-escuta integrada em ring buffer com âmbito por geração e limpeza imediata, palavra de activação facultativa PT-PT desligada por omissão (`WindowsWakeAndPreListen.swift`), cancelamento acústico de eco NLMS com detecção de dupla-fala e guarda de divergência ligado aos canais WASAPI (`WindowsEchoCanceller.swift`, `WindowsAudio.swift`, `WindowsSessionAssembly.swift`), e pausa/retoma de síntese no deslocamento exacto de frase/carácter mantendo resposta escrita e restrição PT-PT (`WindowsSpeechResumeState.swift`). Testes unitários em `WindowsVoiceAdvancedTests.swift`. Ainda não validado em hardware/VM.
-- **[Código]** Configuração de voz e ditado nas **Definições → Voz** expandida para suportar **Ouvir com Azure (STT)** (5 horas/mês no plano gratuito F0 usando a mesma chave e região do TTS Neural, desactivado em Modo Local `.localOnly`) e **Whisper Local (Offline)** com selecção dos 3 perfis GGML (`ggml-base.bin`, `ggml-small-q5_1.bin`, `ggml-large-v3-turbo-q5_0.bin`) e pasta local configurável pelo utilizador (sem binários ou pesos no repositório Git). Documentação completa em [Voz e ditado](voz-e-ditado.md).
-- [ ] **[Falta]** Motor e pesos Whisper locais obtidos/aprovados pelo utilizador na pasta configurada (ou incluídos num empacotamento futuro verificado). Sem eles, o ditado local offline não está disponível em execução. Preparar voz PT-PT instalada e áudio na VM, quando autorizado.
-- [ ] **[Validar]** Voz audível PT-PT, pronúncia, reconhecimento, ruído, silêncio, música, AEC em hardware real, pausa/retoma audível, pré-escuta/palavra de activação, interrupção, latência e falhas/remoção da voz; nunca recorrer silenciosamente a outra variante.
+### 1. European Portuguese speech
+- **[Code]** WinRT/SAPI synthesis with exclusively PT-PT installed voices, exact selection, reading responses aloud, retaining written responses on failure and cancellation. No PT-BR or cloud fallback without explicit choice.
+- **[Code]** WASAPI input; “A ouvir” (listening) only after the device opens; remote transcription with correct format/limits and stale transcripts discarded. The local Whisper mechanism is connected to verified resources.
+- **[Code]** Prelisten ring buffer scoped by generation and cleared immediately, optional PT-PT wake word off by default (`WindowsWakeAndPreListen.swift`), NLMS acoustic echo cancellation with double-talk detection and divergence guard connected to WASAPI channels (`WindowsEchoCanceller.swift`, `WindowsAudio.swift`, `WindowsSessionAssembly.swift`), plus synthesis pause/resume at the exact sentence/character offset while retaining written responses and the PT-PT restriction (`WindowsSpeechResumeState.swift`). Unit tests in `WindowsVoiceAdvancedTests.swift`. Not yet validated on hardware/in a VM.
+- **[Code]** Speech and dictation configuration under **“Definições → Voz”** expanded to support **“Ouvir com Azure (STT)”** (5 hours/month on Free F0 using the same key and region as neural TTS; disabled in local mode, `.localOnly`) and **“Whisper Local (Offline)”**, with 3 selectable GGML profiles (`ggml-base.bin`, `ggml-small-q5_1.bin`, `ggml-large-v3-turbo-q5_0.bin`) and a user-configurable local directory (no binaries or weights in Git). Full documentation: [Speech and dictation](voz-e-ditado.md).
+- [ ] **[Missing]** Local Whisper engine and weights obtained/approved by the user in the configured directory (or bundled in a future verified package). Without them, offline local dictation is unavailable at runtime. Prepare an installed PT-PT voice and VM audio when authorized.
+- [ ] **[Validate]** Audible PT-PT speech, pronunciation, recognition, noise, silence, music, AEC on real hardware, audible pause/resume, prelisten/wake word, interruption, latency and voice failure/removal. Never silently fall back to another variety.
 
-### 2. Interface e experiência
-- **[Código]** Caixa de escrita integrada na cápsula de vidro, foco/teclado/IME, estados de voz, indicação de chave guardada, selector Go por clique e atalhos configuráveis; estrela 07 dourada e estética aprovada preservadas no código.
-- [ ] **[Validar]** Transparência e reflexos reais sobre fundos diferentes, animações em tamanho compacto, estrela imóvel e apenas ondas em escuta, estados de erro/resposta/trabalho e conclusão apenas após efeito comprovado.
-- [ ] **[Validar]** Consistência das definições, alto contraste, diferentes escalas/DPI, acessibilidade, teclado/rato e focos de janela. Ajustar o acabamento após observação autorizada.
+### 2. Interface and experience
+- **[Code]** Text entry integrated in the glass capsule; focus/keyboard/IME support, speech states, saved-key indication, click-based Go selector and configurable shortcuts. Gold star 07 and the approved look are preserved in code.
+- [ ] **[Validate]** Actual transparency and reflections over different backgrounds, animations at compact sizes, a stationary star with only the waves moving while listening, error/response/work states and completion only after a verified effect.
+- [ ] **[Validate]** Consistent settings, high contrast, different scales/DPI, accessibility, keyboard/mouse and window focus. Refine the finish after authorized observation.
 
-### 3. Fornecedores e modelos
-- **[Código]** Catálogo OpenCode Go explicitamente solicitado, validação do modelo/rota e chave guardada, sem inferência durante o teste do catálogo nem mudança automática para saldo/gerador alternativo.
-- **[Código]** Ollama e LM Studio em loopback, verificação do modelo anunciado; visão local opcional e consentimento separado para captura de imagens enviada a fornecedor remoto. Mudanças de chave/URL/modelo revogam o consentimento anterior.
-- **[Código]** Fornecedor opcional (*opt-in*) **Azure AI Speech** (`AzureSpeechPortugalTTSProvider.swift` + `AzureSpeechPortugalTTSProviderTests.swift`, compatível com o plano gratuito permanente F0: **500 000 caracteres/mês** de Voz Neural TTS + **5 horas/mês** de Reconhecimento de Voz STT com a mesma chave e região, desactivado em Modo Local `.localOnly`) com catálogo explícito de **16 vozes neurais** em `pt-PT` (`Raquel`, `Duarte`, `Fernanda`), `en-GB` (`Sonia`, `Ryan`), `en-US` (`Ava Multilingual`, `Andrew Multilingual`, `Aria`, `Guy`), `es-ES` (`Elvira`, `Álvaro`, `Abril`) e `fr-FR` (`Denise`, `Henri`, `Vivienne Multilingual`, `Rémy Multilingual`), saída PCM 24 kHz mono, SSML seguro contra injecção XML, validação de região anti-SSRF, coerência estrita voz/idioma e recusa de `pt-BR` sem fallback silencioso. Ver [Fornecedores e modelos](fornecedores-e-modelos.md) e [Voz e ditado](voz-e-ditado.md).
-- **[Código]** Política explícita de capacidades de voz e visão (`VoiceAndVisionCapabilityPolicy.swift` + `VoiceAndVisionCapabilityPolicyTests.swift`) separando `.text`, `.vision`, `.speechToText` e `.textToSpeech`: uma subscrição de texto nunca implica STT/TTS ou visão, exigindo opt-in, endpoint/modelo validado e diagnósticos claros em PT-PT/EN sem fallback silencioso.
-- [ ] **[Validar]** Go real com modelo compatível e ausência de fallback, erros de configuração/serviço, escolha de modelo de visão, política de capacidades de voz/visão e fornecedores locais. Testar egress/isolamento: servidor local pode ele próprio encaminhar dados; texto de acessibilidade tem âmbito distinto de imagens.
+### 3. Providers and models
+- **[Code]** Explicitly requested OpenCode Go catalog, model/route and saved key validation, no inference during catalog checks and no automatic switch to balance or another generator.
+- **[Code]** Ollama and LM Studio over loopback, checking the advertised model; optional local vision and separate consent to send captured images to a remote provider. Key/URL/model changes revoke previous consent.
+- **[Code]** Optional **Azure AI Speech** provider (`AzureSpeechPortugalTTSProvider.swift` + `AzureSpeechPortugalTTSProviderTests.swift`, compatible with ongoing free tier F0: **500,000 characters/month** neural TTS + **5 hours/month** STT with the same key and region; disabled in local mode, `.localOnly`). Explicit catalog of **16 neural voices** in `pt-PT` (`Raquel`, `Duarte`, `Fernanda`), `en-GB` (`Sonia`, `Ryan`), `en-US` (`Ava Multilingual`, `Andrew Multilingual`, `Aria`, `Guy`), `es-ES` (`Elvira`, `Álvaro`, `Abril`) and `fr-FR` (`Denise`, `Henri`, `Vivienne Multilingual`, `Rémy Multilingual`). Mono 24 kHz PCM, XML-injection-safe SSML, SSRF-resistant region validation, strict voice/language matching and refusal of `pt-BR` without silent fallback. See [Providers and models](fornecedores-e-modelos.md) and [Speech and dictation](voz-e-ditado.md).
+- **[Code]** Explicit speech/vision capability policy (`VoiceAndVisionCapabilityPolicy.swift` + `VoiceAndVisionCapabilityPolicyTests.swift`) separates `.text`, `.vision`, `.speechToText` and `.textToSpeech`: a text subscription never implies STT/TTS or vision. Requires opt-in, a validated endpoint/model and clear PT-PT/EN diagnostics without silent fallback.
+- [ ] **[Validate]** Real Go with a compatible model and no fallback, configuration/service errors, vision model choice, speech/vision capability policy and local providers. Test egress/isolation: a local server can forward data itself; accessibility text has a different scope from images.
 
-## P1 — Superar o Lumiere
+## P1 — improve on Lumiere
 
-### 4. Controlo nativo de Windows
-- **[Código]** Menus UIA visíveis de primeiro nível, comandos PT-PT de ecrã inteiro e selecção real e confirmada de separadores. Mantidos verificação de identidade/escopo, paragem, consentimento e treino sem efeitos reais.
-- **[Código]** Adaptadores Windows equivalentes aos do macOS implementados e ligados em `WindowsSessionAssembly.swift`: pesquisa segura de menus fechados com recolha garantida (`WindowsMenuCommand.swift`), pesquisa nativa de separadores Chromium (`WindowsTabSearchSurface.swift`) e sondagem read-only de criação de itens por menu (`WindowsNewItemMenuProbe.swift`), todos com verificação de identidade, âmbito de janela, foco, cancelamento e recusa em ambiguidade.
-- **[Código]** Resumo local agregado de acções sem fuga de payloads sensíveis, política explícita de selecção de leitor multimédia (sem sequestro cego de teclas multimédia) e auxiliares de selecção de janela/monitor e recuperação de sessão (`WindowsActionSummaryAndMedia.swift`). Testes unitários em `WindowsUIANavigationAdaptersTests.swift`.
-- [ ] **[Validar]** Aplicações e janelas distintas, menus fechados/ambíguos, pesquisa Chromium real, foco perdido, mudança de monitor, selecção de leitor multimédia, recuperação de sessão, paragem de emergência, treino sem efeitos, captura e recusa de acções sensíveis. Reforçar funcionalidades Mac ainda em falta apenas com evidência e sem merge cego.
+### 4. Native Windows control
+- **[Code]** Visible first-level UIA menus, PT-PT full-screen commands and actual, confirmed tab selection. Identity/scope checks, Stop, consent and training without real effects are retained.
+- **[Code]** Windows equivalents to the macOS adapters implemented and wired in `WindowsSessionAssembly.swift`: safe search of closed menus with guaranteed cleanup (`WindowsMenuCommand.swift`), native Chromium tab search (`WindowsTabSearchSurface.swift`) and read-only probing for menu-based item creation (`WindowsNewItemMenuProbe.swift`). Each verifies identity, window scope and focus, handles cancellation and refuses ambiguous matches.
+- **[Code]** Aggregated local action summary with no sensitive payload leakage, explicit media player selection (no blind hijacking of media keys), window/monitor selection helpers and session recovery (`WindowsActionSummaryAndMedia.swift`). Unit tests in `WindowsUIANavigationAdaptersTests.swift`.
+- [ ] **[Validate]** Distinct applications/windows, closed/ambiguous menus, real Chromium search, lost focus, monitor changes, media player selection, session recovery, emergency stop, harmless training, capture and refusal of sensitive actions. Improve missing Mac features only with evidence, not blind merges.
 
-### 5. Empacotamento e distribuição
-- **[Código]** Empacotador com análise PE normal/diferida, runtime Swift e CRT coerente, `swiftCore.dll` obrigatório, manifesto SHA-256, verificação do payload, atalhos, desinstalação conservadora e recuperação QA documentada. Scripts verificam o SDK C++/WinRT.
-- **[Código]** Mecanismo de actualização automática segura no Windows (`WindowsUpdateManifest.swift`, `WindowsUpdateEngine.swift`, `WindowsAutoUpdateTests.swift`): versões SemVer anti-downgrade, política HTTPS-only com validação de redireccionamentos, SHA-256 em Swift puro, exigência fail-closed de assinatura Authenticode, staging isolado com recusa de destinos existentes/reparse points e checkpoint de recuperação preservando dados e credenciais sem arranque automático imposto.
-- [ ] **[Falta]** Produzir instalador x64, actualização e desinstalação verificadas em Windows limpo; assinatura Authenticode real antes da distribuição.
-- [ ] **[Validar]** Integridade, versão, recuperação e preservação de dados/credenciais; nenhum arranque automático imposto, acesso inesperado ou eliminação de dados de terceiros.
+### 5. Packaging and distribution
+- **[Code]** Packager with normal/delay-load PE analysis, coherent Swift runtime and CRT, required `swiftCore.dll`, SHA-256 manifest, payload checks, shortcuts, conservative uninstall and documented QA recovery. Scripts verify the C++/WinRT SDK.
+- **[Code]** Secure Windows update mechanism (`WindowsUpdateManifest.swift`, `WindowsUpdateEngine.swift`, `WindowsAutoUpdateTests.swift`): SemVer downgrade prevention, HTTPS-only policy with redirect validation, pure-Swift SHA-256, fail-closed Authenticode requirement, isolated staging that rejects existing destinations/reparse points, and recovery checkpoint retaining data and credentials without forced auto-start.
+- [ ] **[Missing]** Produce an x64 installer, verify upgrade/uninstall on clean Windows and obtain a real Authenticode signature before distribution.
+- [ ] **[Validate]** Integrity, version, recovery and data/credential preservation; no forced auto-start, unexpected access or deletion of third-party data.
 
-## P2 — Validação final (suspensa por Rui)
+## P2 — final validation (suspended by Rui)
 
-- [x] Compilar a revisão integrada; corrigir erros reais de compilação da aplicação e suite (verificado em 23/12/2026, 22h28 UTC com Swift 6.4.4 + MSVC 14.44, `--scratch-path` fora do repositório: **0 erros** em todos os alvos de produção e testes).
-- [x] Executar a regressão automática unitária (4.037 testes em 515 suites aprovados a 100% em 23/12/2026, 22h56 UTC, a partir de `--scratch-path` fora do projeto; 2 testes de loopback HTTP que sofreram *socket reset* sob paralelismo extremo passaram imediatamente em reexecução directa).
-- [ ] Executar os ensaios manuais/integrados de interface, voz real, fornecedores, segurança e acções reais apenas num ambiente adequado (VM isolada) e com dados fictícios.
-- [ ] Verificar estabilidade, acessibilidade, desempenho, Windows 11 x64 e compatibilidade separada para Windows 10/ARM64.
-- [ ] Validar instalador e assinatura, e preparar lançamento apenas depois da aprovação.
+- [x] Build the integrated revision; fix actual app and suite compilation errors (verified 23/12/2026 at 22:28 UTC with Swift 6.4.4 + MSVC 14.44 and an external `--scratch-path`: **0 errors** across all production and test targets).
+- [x] Run automated unit regression (4,037 tests in 515 suites passed, 100%, on 23/12/2026 at 22:56 UTC, using `--scratch-path` outside the project. Two HTTP loopback tests hit *socket reset* under extreme parallelism and immediately passed on direct rerun).
+- [ ] Run manual/integrated UI, real speech, provider, security and actual action trials only in a suitable isolated VM with synthetic data.
+- [ ] Check stability, accessibility, performance and Windows 11 x64; assess Windows 10/ARM64 compatibility separately.
+- [ ] Validate the installer and signature; prepare a release only after approval.
 
-**Limites:** não iniciar testes, compilação, instalações, alterações da VM ou CI nesta fase. A última autorização foi para guardar código e documentação no GitHub privado, não para executar o produto.
+**Limits:** do not start tests, builds, installations, VM changes or CI in this phase. The most recent authorization allowed saving code and documentation to private GitHub, not running the product.
 
-## Recibo de desenvolvimento e assinatura de autoria
+## Development record and authorship
 
-- **Ronda anterior (`a381f06` / `d655763`):** 6 agentes lançados e concluídos; 0 falhas de agentes; máximo de 6 activos simultaneamente; Astra 6.2 Ultra. 39 ficheiros integrados.
-- **Ronda actual (23 de Dezembro de 2026, 22h15 UTC — `/teamwork`):** 4 agentes especializados paralelos + coordenador; 0 falhas de agentes; máximo de 4 activos simultaneamente.
-  - **Autoria:** Antigravity (Google Gemini — equipa de 4 agentes paralelos: Voz & Áudio PT-PT, UIA & Controlo Nativo Windows, Actualização Automática Segura Windows, Fornecedores Voz/Visão & Auditoria Estática).
-  - **Entregas:** 14 ficheiros novos (10 fontes + 4 suites de testes) e 5 ficheiros actualizados (`Package.swift`, `WindowsAudio.swift`, `WindowsSessionAssembly.swift`, `WindowsSharedSupport.swift`, `WindowsOverlayAndSessionTests.swift`), incluindo 3 correcções estáticas de compilação/testes detectadas na ronda anterior (`import Dispatch`, `.linkedLibrary("windowsapp")` e actualização do teste Go `catalogRequestID`).
-  - **Estado:** Compilação completa verificada com sucesso (`Build complete!`, 0 erros em todos os alvos de produção e `LumierePackageTests.xctest`, fora da pasta do projeto). A execução da suite automática, ensaios em VM, instalação e assinatura continuam suspensos a aguardar autorização de Rui.
-- **Actualização de voz, ditado e documentação (23 de Dezembro de 2026):**
-  - **Autoria:** Antigravity (Google Gemini).
-  - **Entregas:** Guia completo de utilizador e programador [Voz e ditado](voz-e-ditado.md) (TTS/STT, Azure AI Speech Free F0, Whisper Local Offline `whisper.cpp` com 3 perfis GGML, e fornecedores compatíveis com OpenAI `/audio/transcriptions`), actualização de [Fornecedores e modelos](fornecedores-e-modelos.md), [Histórico de alterações](alteracoes.md), `README.md` e desta lista de progresso.
+- **Previous round (`a381f06` / `d655763`):** 6 agents launched and completed; 0 agent failures; peak of 6 active concurrently; Astra 6.2 Ultra. 39 files integrated.
+- **Current round (23 December 2026, 22:15 UTC — `/teamwork`):** 4 specialized parallel agents and a coordinator; 0 agent failures; peak of 4 active concurrently.
+  - **Authors:** Antigravity (Google Gemini — team of 4 parallel agents: PT-PT Speech & Audio, UIA & Native Windows Control, Secure Windows Automatic Updates, Speech/Vision Providers & Static Audit).
+  - **Deliverables:** 14 new files (10 source files + 4 test suites) and 5 updated files (`Package.swift`, `WindowsAudio.swift`, `WindowsSessionAssembly.swift`, `WindowsSharedSupport.swift`, `WindowsOverlayAndSessionTests.swift`), including 3 static compilation/test fixes identified in the previous round (`import Dispatch`, `.linkedLibrary("windowsapp")` and the Go `catalogRequestID` test update).
+  - **Status:** full build verified successfully (`Build complete!`, 0 errors across production targets and `LumierePackageTests.xctest`, outside the project directory). At this point automated suite execution, VM trials, installation and signing remained on hold pending Rui's authorization.
+- **Speech, dictation and documentation update (23 December 2026):**
+  - **Author:** Antigravity (Google Gemini).
+  - **Deliverables:** comprehensive user/developer guide [Speech and dictation](voz-e-ditado.md) (TTS/STT, Azure AI Speech Free F0, local offline Whisper `whisper.cpp` with 3 GGML profiles, and OpenAI-compatible `/audio/transcriptions` providers), updates to [Providers and models](fornecedores-e-modelos.md), the [change history](alteracoes.md), `README.md` and this progress list.
 
-[Plano](plano-construcao.md) · [Voz e ditado](voz-e-ditado.md) · [Comparação original Mac/Windows](relatorio-comparacao.md) · [Histórico de alterações](alteracoes.md) · [Lista de testes](testes-que-faltam-fazer.md)
+[Plan](plano-construcao.md) · [Speech and dictation](voz-e-ditado.md) · [Original Mac/Windows comparison](relatorio-comparacao.md) · [Change history](alteracoes.md) · [Test list](testes-que-faltam-fazer.md)

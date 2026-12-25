@@ -1,111 +1,111 @@
-# Contratos: tipos compartilhados e protocolos
+# Contracts: shared types and protocols
 
-Versão 1, de 19/12/2026, com acréscimos datados. Este documento é a especificação dos tipos e protocolos.
+Version 1, dated 19/12/2026, with dated additions. This document specifies the types and protocols.
 
-Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contratos são estáveis: mudanças são aditivas e registradas aqui.
+Each module implements a protocol defined here in its own directory. These contracts are stable: changes are additive and recorded here.
 
-## 1. Princípios
+## 1. Principles
 
-- **Swift 6**, no modo de linguagem 6, com concorrência estrita.
-- **Tipos públicos:**
-  - Todos são `Sendable`.
-  - Valores são `struct` ou `enum` com `Hashable`, e também `Codable` quando forem persistidos, trafegarem pelo MCP ou servirem de fixture.
-- **Operações:**
-  - Assíncronas: `async throws`.
-  - Contínuas: `AsyncStream` ou `AsyncThrowingStream`.
-  - Nada de callback, de `@MainActor` ou de singleton nos alvos portáteis.
-- **Alvos portáteis** (`LumiereCore`, `LumiereProviders`, `LumierePlatform`, `LumiereRuntime`, `LumiereTestSupport` e `lumiere-mcp`):
-  - Importam só `Foundation`, mais `FoundationNetworking` com `#if canImport`.
-  - Proibido: AppKit, CoreGraphics, ScreenCaptureKit, AVFoundation, Speech, Security, ApplicationServices, Cocoa, os e Combine.
-  - O `scripts/check-portable.sh` falha o CI se aparecer um desses imports.
-- **Sem dependências externas.** Uma dependência nova precisa de justificativa explícita.
-- **Idioma:** código, identificadores e comentários em inglês; os documentos em `docs/` ficam em português.
-- **Testes:** com o swift-testing (`import Testing`).
-- **Segredos:**
-  - Nunca são `String` solta, e sim o tipo `Secret`, cuja `description` é `<redacted>`.
-  - Nenhum log imprime segredo nem corpo HTTP inteiro: o corpo é truncado em 300 caracteres e redigido.
-- **Coordenadas:**
-  - Em pontos globais de tela, com a origem no canto superior esquerdo da tela principal (a mesma convenção do AX e do CGEvent no macOS).
-  - Quem converte coordenadas de imagem (pixels, ou 0–1 normalizado) para pontos é dono dessa conversão e precisa documentá-la.
+- **Swift 6**, language mode 6, with strict concurrency.
+- **Public types:**
+  - All are `Sendable`.
+  - Values are `struct` or `enum` with `Hashable`, and also `Codable` when persisted, sent over MCP or used as fixtures.
+- **Operations:**
+  - Asynchronous: `async throws`.
+  - Continuous: `AsyncStream` or `AsyncThrowingStream`.
+  - No callbacks, `@MainActor` or singletons in portable targets.
+- **Portable targets** (`LumiereCore`, `LumiereProviders`, `LumierePlatform`, `LumiereRuntime`, `LumiereTestSupport` and `lumiere-mcp`):
+  - Import only `Foundation`, plus `FoundationNetworking` guarded by `#if canImport`.
+  - Forbidden: AppKit, CoreGraphics, ScreenCaptureKit, AVFoundation, Speech, Security, ApplicationServices, Cocoa, os and Combine.
+  - `scripts/check-portable.sh` fails CI if any of these imports appear.
+- **No external dependencies.** A new dependency requires an explicit justification.
+- **Language:** code, identifiers and comments are in English. The original specification called for Portuguese documentation in `docs/`; the repository documentation is now in English.
+- **Tests:** use swift-testing (`import Testing`).
+- **Secrets:**
+  - Never use a bare `String`; use `Secret`, whose `description` is `<redacted>`.
+  - Logs never print a secret or an entire HTTP body: bodies are truncated to 300 characters and redacted.
+- **Coordinates:**
+  - Global screen points, with the origin at the top left of the primary screen (the same convention as AX and CGEvent on macOS).
+  - Whoever converts image coordinates (pixels or normalized 0–1) into points owns the conversion and must document it.
 
-## 2. Mapa de diretórios
+## 2. Directory map
 
-| Diretório | Conteúdo |
+| Directory | Contents |
 |---|---|
-| `Sources/LumiereCore/Model/` | tipos do modelo |
-| `Sources/LumiereCore/Events/` | eventos |
-| `Sources/LumiereCore/Logging/` | log e redação |
-| `Sources/LumiereCore/Safety/` | política de segurança |
-| `Sources/LumiereCore/Journal/` | diário e undo |
+| `Sources/LumiereCore/Model/` | Model types |
+| `Sources/LumiereCore/Events/` | Events |
+| `Sources/LumiereCore/Logging/` | Logging and redaction |
+| `Sources/LumiereCore/Safety/` | Safety policy |
+| `Sources/LumiereCore/Journal/` | Journal and undo |
 | `Sources/LumiereRuntime/Execution/` | `ActionExecutor` |
-| `Sources/LumiereCore/FastPath/` | camada local sem modelo |
-| `Sources/LumiereRuntime/Loop/` | coordenador do ciclo em tempo real (`ciclo.md`) |
-| `Sources/LumiereRuntime/Planner/` | prompt e parser em streaming |
-| `Sources/LumiereRuntime/Routing/` | roteador e especulação |
-| `Sources/LumiereRuntime/Voice/` | pipeline de voz, barge-in, TTS |
-| `Sources/LumiereRuntime/Observation/` | snapshot, diff, pré-busca |
-| `Sources/LumiereProviders/Contracts/` | contratos dos provedores |
-| `Sources/LumiereProviders/Decision/` | provedores de decisão |
-| `Sources/LumiereProviders/Generators/` | geradores de texto |
-| `Sources/LumiereProviders/Speech/` | STT e TTS em nuvem |
-| `Sources/LumierePlatform/` | protocolos e `EnvironmentSecretStore` |
-| `Sources/LumiereTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
-| `Sources/LumiereMac/Screen/` e `Sources/LumiereMac/Accessibility/` | tela e acessibilidade |
-| `Sources/LumiereMac/Input/` e `Sources/LumiereMac/Apps/` | entrada e apps |
-| `Sources/LumiereMac/Audio/` e `Sources/LumiereMac/Speech/` | áudio e fala |
-| `Sources/LumiereMac/System/` | Keychain, permissões, perfil de hardware |
-| `Sources/LumiereMac/Overlay/` e `Sources/LumiereApp/` | overlay e app |
+| `Sources/LumiereCore/FastPath/` | Local layer without a model |
+| `Sources/LumiereRuntime/Loop/` | Real-time loop coordinator (`ciclo.md`) |
+| `Sources/LumiereRuntime/Planner/` | Prompt and streaming parser |
+| `Sources/LumiereRuntime/Routing/` | Router and speculation |
+| `Sources/LumiereRuntime/Voice/` | Voice pipeline, barge-in, TTS |
+| `Sources/LumiereRuntime/Observation/` | Snapshot, diff, prefetch |
+| `Sources/LumiereProviders/Contracts/` | Provider contracts |
+| `Sources/LumiereProviders/Decision/` | Decision providers |
+| `Sources/LumiereProviders/Generators/` | Text generators |
+| `Sources/LumiereProviders/Speech/` | Cloud STT and TTS |
+| `Sources/LumierePlatform/` | Protocols and `EnvironmentSecretStore` |
+| `Sources/LumiereTestSupport/` | Protocol fakes, in `Fakes/<Area>/` |
+| `Sources/LumiereMac/Screen/` and `Sources/LumiereMac/Accessibility/` | Screen and accessibility |
+| `Sources/LumiereMac/Input/` and `Sources/LumiereMac/Apps/` | Input and apps |
+| `Sources/LumiereMac/Audio/` and `Sources/LumiereMac/Speech/` | Audio and speech |
+| `Sources/LumiereMac/System/` | Keychain, permissions, hardware profile |
+| `Sources/LumiereMac/Overlay/` and `Sources/LumiereApp/` | Overlay and app |
 
-Os testes de cada área ficam em `Tests/<Alvo>Tests/<Area>/`.
+Tests for each area live in `Tests/<Alvo>Tests/<Area>/`.
 
-> Decisão de 19/12/2026: o Core não depende do Platform. Por isso, a composição que usa os protocolos de plataforma (executor e ciclo) fica no alvo portátil `LumiereRuntime`, acima de Core, Platform e Providers. Nada de protocolos espelhados no Core.
+> Decision, 19/12/2026: Core does not depend on Platform. Composition using platform protocols (executor and loop) therefore belongs in the portable `LumiereRuntime` target above Core, Platform and Providers. Do not mirror platform protocols in Core.
 
-## 3. LumiereCore, tipos do modelo (`Model/`)
+## 3. LumiereCore model types (`Model/`)
 
-Geometria, sem CGRect:
-- `Point`: `x` e `y`, ambos `Double`.
-- `Size`: `width` e `height`.
-- `Rect`: `origin` e `size`, mais as derivadas `center`, `minX`, `maxX`, `minY`, `maxY`, `contains(_:)` e `intersection(_:)`.
+Geometry, without CGRect:
+- `Point`: `x` and `y`, both `Double`.
+- `Size`: `width` and `height`.
+- `Rect`: `origin` and `size`, plus derived `center`, `minX`, `maxX`, `minY`, `maxY`, `contains(_:)` and `intersection(_:)`.
 
-Telas e apps:
+Displays and apps:
 - `DisplayID(rawValue: UInt32)`.
 - `DisplayInfo`: `id`, `frame: Rect`, `scale: Double`, `isMain`.
 - `AppRef`: `bundleID: String?`, `name: String`, `pid: Int32`.
 
-Elementos de interface:
-- `ElementID(rawValue: String)`: estável dentro de um `AccessibilitySnapshot`. O leitor mantém o mapa do ID para o handle vivo.
-- `ElementRole`, um enum normalizado com `rawRole` preservado à parte: `button`, `link`, `textField`, `textArea`, `checkbox`, `radio`, `menuItem`, `menu`, `menuBar`, `tab`, `list`, `row`, `cell`, `image`, `staticText`, `window`, `group`, `toolbar`, `scrollArea`, `popUpButton`, `comboBox`, `slider`, `other`.
+Interface elements:
+- `ElementID(rawValue: String)`: stable within an `AccessibilitySnapshot`. The reader maintains the mapping from ID to live handle.
+- `ElementRole`, a normalized enum with `rawRole` preserved separately: `button`, `link`, `textField`, `textArea`, `checkbox`, `radio`, `menuItem`, `menu`, `menuBar`, `tab`, `list`, `row`, `cell`, `image`, `staticText`, `window`, `group`, `toolbar`, `scrollArea`, `popUpButton`, `comboBox`, `slider`, `other`.
 - `ScreenElement`:
   - `id`, `role`, `rawRole`, `subrole?`;
-  - `title?`, `label?` (descrição de acessibilidade), `value?`, `placeholder?`, `help?`;
+  - `title?`, `label?` (accessibility description), `value?`, `placeholder?`, `help?`;
   - `frame: Rect?`, `isEnabled`, `isFocused`, `isSelected`;
-  - `actions: [String]` (ex.: `AXPress`);
+  - `actions: [String]` (e.g. `AXPress`);
   - `parent: ElementID?`, `depth: Int`, `app: AppRef?`.
-- `AccessibilitySnapshot`: `app: AppRef`, `windowTitle: String?`, `elements: [ScreenElement]`, `capturedAt: Date`, `truncated: Bool`, `focusedElement: ElementID?`, `pageFingerprint: UInt64?` (código do endereço da página web, para saber se é outra; o endereço não é guardado).
+- `AccessibilitySnapshot`: `app: AppRef`, `windowTitle: String?`, `elements: [ScreenElement]`, `capturedAt: Date`, `truncated: Bool`, `focusedElement: ElementID?`, `pageFingerprint: UInt64?` (a code derived from the web page address to detect a page change; the address is not stored).
 
-Mídia:
+Media:
 - `ImagePayload`: `data: Data`, `mimeType: String`, `pixelWidth: Int`, `pixelHeight: Int`.
 - `AudioFormat`: `sampleRate: Double`, `channelCount: Int`, `encoding: .pcmFloat32 | .pcmInt16`.
 - `AudioChunk`: `format`, `data: Data`, `hostTimeNanos: UInt64`.
-- `AudioPayload`: `data: Data` e `mimeType: String`, para áudio inteiro (wav, mp3) como evidência.
+- `AudioPayload`: `data: Data` and `mimeType: String`, for a complete audio recording (wav, mp3) as evidence.
 - `ScreenFrame`:
   - `id: UInt64`, `display: DisplayID`, `capturedAt: Date`;
   - `frameInPoints: Rect`, `scale: Double`, `image: ImagePayload`;
-  - `changeRatio: Double?` (0–1 em relação ao quadro anterior, quando o produtor calcula).
+  - `changeRatio: Double?` (0–1 relative to the preceding frame, when calculated by the producer).
 
-Entrada e ações:
+Input and actions:
 - `MouseButton`: `left`, `right`, `middle`.
 - `Modifier`: `command`, `option`, `control`, `shift`, `function`.
-- `KeyCombo`: `key: String` (nome canônico: `"return"`, `"escape"`, `"tab"`, `"space"`, `"a"`, `"f5"`, `"left"` etc., documentado num enum de nomes válidos) e `modifiers: Set<Modifier>`. `init(key:modifiers:) throws` normaliza um nome conhecido e lança `LumiereError.invalidInput` para nome desconhecido.
-- `ActionTarget`: `.element(ElementID)`, `.point(Point)` ou `.focused`.
-- `Action`, um enum `Codable`. Cada caso tem uma linha canônica de texto, para o planejador e o diário (ver 3.1):
+- `KeyCombo`: `key: String` (canonical name: `"return"`, `"escape"`, `"tab"`, `"space"`, `"a"`, `"f5"`, `"left"`, etc., documented in an enum of valid names) and `modifiers: Set<Modifier>`. `init(key:modifiers:) throws` normalizes a known name and throws `LumiereError.invalidInput` for an unknown one.
+- `ActionTarget`: `.element(ElementID)`, `.point(Point)` or `.focused`.
+- `Action`, a `Codable` enum. Each case has a canonical text line for the planner and journal (see 3.1):
   - `click(target, button, count)`
   - `moveMouse(to)`
   - `drag(from, to)`
-  - `scroll(target, dx, dy)`, em pontos
+  - `scroll(target, dx, dy)`, in points
   - `typeText(text, into: ActionTarget?)`
   - `press(KeyCombo)`
-  - `openApplication(name)`, que aceita nome ou bundle ID
+  - `openApplication(name)`, accepting a name or bundle ID
   - `openURL(URL)`
   - `activate(AppRef)`
   - `performElementAction(ElementID, name)`
@@ -113,45 +113,45 @@ Entrada e ações:
   - `wait(milliseconds)`
 - `RiskLevel`, `Comparable`: `none < low < medium < high < blocked`.
 - `ActionStep`: `id: UUID`, `action`, `rationale: String?`, `risk: RiskLevel?`, `origin: .user | .planner | .fastPath | .untrusted`, `provenance: StepProvenance?`.
-- `StepProvenance` (decisão de 20/12/2026): `referencedElementIDs: [ElementID]` ordenados por valor bruto e sem duplicatas, `textFromScreen: Bool`, `snapshotGeneration: UInt64`. Vale para **toda** origem: quem produz um passo a partir de um snapshot (planejador; roteador local/decision quando usa o snapshot) preenche a proveniência; `snapshotGeneration == 0` significa produtor sem consciência de geração. Em `ActionStep`, o campo é opcional com padrão `nil` no `init` e o `Codable` sintetizado aceita JSON antigo sem a chave `provenance`. O coordenador do ciclo valida o par `(ElementID, snapshotGeneration)` a partir de `step.provenance` **antes** de chamar o gate, e deriva dele a proveniência entregue ao `StepGateContext` (inclusive `textFromScreen`, sinal de possível injeção pela tela).
-- `ActionOutcome`: `.success`, `.failed(reason)`, `.skipped(reason)` ou `.cancelled`.
+- `StepProvenance` (decision, 20/12/2026): `referencedElementIDs: [ElementID]` sorted by raw value and deduplicated, `textFromScreen: Bool`, `snapshotGeneration: UInt64`. Applies to **every** origin: anyone producing a step from a snapshot (planner; local/decision router when using the snapshot) fills in provenance; `snapshotGeneration == 0` means the producer is generation-unaware. In `ActionStep` the field is optional and defaults to `nil` in the `init`; synthesized `Codable` accepts older JSON without the `provenance` key. The loop coordinator validates the `(ElementID, snapshotGeneration)` pair from `step.provenance` **before** calling the gate and uses it to derive the provenance delivered to `StepGateContext` (including `textFromScreen`, a signal of possible screen injection).
+- `ActionOutcome`: `.success`, `.failed(reason)`, `.skipped(reason)` or `.cancelled`.
 
-Conversa e estado:
-- `Transcript`: `id: UUID` (do enunciado), `text`, `isFinal`, `locale: String`, `confidence: Double?`, `startedAt: Date`, `updatedAt: Date`, `providerID: String`.
-- `AgentState`: `idle`, `listening`, `thinking`, `acting`, `awaitingConfirmation`, `interrupted`, `error`. São os mesmos estados da pílula da interface.
+Conversation and state:
+- `Transcript`: `id: UUID` (for the utterance), `text`, `isFinal`, `locale: String`, `confidence: Double?`, `startedAt: Date`, `updatedAt: Date`, `providerID: String`.
+- `AgentState`: `idle`, `listening`, `thinking`, `acting`, `awaitingConfirmation`, `interrupted`, `error`. These match the states shown by the interface pill.
 - `InterruptSource`: `voice`, `text`, `escapeKey`, `userMouse`, `userKeyboard`, `ui`, `safety`.
 - `ConfirmationRequest`: `id`, `summary: String`, `risk`, `step: ActionStep`, `expiresAt: Date`.
 - `Permission`: `screenRecording`, `accessibility`, `microphone`, `speechRecognition`, `inputMonitoring`.
 - `PermissionStatus`: `granted`, `denied`, `notDetermined`, `restricted`, `unknown`.
-  - `granted`: a permissão está utilizável.
-  - `denied`: a pessoa ou o sistema negou explicitamente, quando a API distingue essa recusa.
-  - `notDetermined`: ainda não houve decisão/pergunta, quando a API distingue esse estado.
-  - `restricted`: o acesso está bloqueado por política do sistema/perfil/gerenciamento.
-  - `unknown`: a API não permite distinguir recusa de ausência de decisão, ou o estado futuro ainda não é mapeado. Nunca é tratado como concedido.
-  - No macOS, `accessibility`, `screenRecording` e `inputMonitoring` usam APIs booleanas de preflight e, portanto, retornam apenas `granted` ou `unknown`; `microphone` e `speechRecognition` mapeiam `granted`, `denied`, `notDetermined` e `restricted` dos frameworks AVFoundation/Speech, reservando `unknown` para casos futuros desconhecidos. Os fakes usam esses mesmos padrões quando não há roteiro explícito.
+  - `granted`: the permission can be used.
+  - `denied`: the user or system explicitly denied access, when the API can distinguish refusal.
+  - `notDetermined`: no decision or prompt yet, when the API distinguishes this state.
+  - `restricted`: access is blocked by system, profile or management policy.
+  - `unknown`: the API cannot distinguish refusal from no decision, or a future state is not yet mapped. Never treated as granted.
+  - On macOS, `accessibility`, `screenRecording` and `inputMonitoring` use Boolean preflight APIs, so they return only `granted` or `unknown`; `microphone` and `speechRecognition` map `granted`, `denied`, `notDetermined` and `restricted` from AVFoundation/Speech, reserving `unknown` for unknown future cases. Fakes use the same defaults when not explicitly scripted.
 
-Segredos:
-- `Secret`: `init(_ value: String)` e `reveal() -> String`. A `description` e o `debugDescription` são `<redacted>`. Não é `Codable`.
-- `SecretRef(name: String)`, por exemplo `"provider.jev.apiKey"`.
+Secrets:
+- `Secret`: `init(_ value: String)` and `reveal() -> String`. Both `description` and `debugDescription` are `<redacted>`. It is not `Codable`.
+- `SecretRef(name: String)`, for example `"provider.jev.apiKey"`.
 
-Erro:
-- `LumiereError: Error, Sendable`, com os casos:
+Errors:
+- `LumiereError: Error, Sendable`, with cases:
   - `permissionDenied(Permission)`
   - `missingCapability(String)`
   - `providerUnavailable(String)`
   - `network(String)`
-  - `http(status: Int, bodyPreview: String)`, com o preview já redigido
+  - `http(status: Int, bodyPreview: String)`, with the preview already redacted
   - `decoding(String)`
   - `timeout`
   - `cancelled`
   - `unsupported(String)`
   - `invalidInput(String)`
-  - `system(operation: String, code: Int32)`, para falhas de serviços do sistema operacional com `OSStatus`/código inteiro, como Keychain. `operation` é um rótulo estável e não sensível (por exemplo `keychain.write`); nunca inclui segredo, conteúdo de item, caminho de arquivo ou entrada da pessoa.
+  - `system(operation: String, code: Int32)`, for OS service failures with an `OSStatus`/integer code, such as Keychain. `operation` is a stable, nonsensitive label (e.g. `keychain.write`). It never includes secrets, item contents, file paths or user input.
   - `elementNotFound(ElementID)`
 
-### 3.1 Linha canônica de ação
+### 3.1 Canonical action line
 
-Formato texto, uma ação por linha, à moda do Freefall:
+Text format, one action per line, in the style of Freefall:
 - `click @e12`
 - `click 640,380 right x2`
 - `type "voos para Lisboa" @e7`
@@ -161,9 +161,9 @@ Formato texto, uma ação por linha, à moda do Freefall:
 - `open-url https://…`
 - `wait 300`
 
-`Action` precisa ter `init?(line:)`, `func validate() throws` e `var line: String { get throws }`, com ida e volta testada. O `Decodable` valida o mesmo domínio e falha com `DecodingError.dataCorrupted`; uma linha inválida devolve `nil` e uma serialização inválida lança `LumiereError.invalidInput`, nunca derruba o processo. É o idioma em que o planejador escreve e em que o diário registra.
+`Action` must provide `init?(line:)`, `func validate() throws` and `var line: String { get throws }`, with round-trip tests. Its `Decodable` implementation validates the same domain and fails with `DecodingError.dataCorrupted`; an invalid line returns `nil` and invalid serialization throws `LumiereError.invalidInput`, never crashing the process. This is the language used by the planner and journal.
 
-## 4. LumiereCore, eventos e log (`Events/` e `Logging/`)
+## 4. LumiereCore events and logging (`Events/` and `Logging/`)
 
 - `AgentEvent`:
   - `stateChanged(AgentState)`
@@ -174,72 +174,72 @@ Formato texto, uma ação por linha, à moda do Freefall:
   - `interrupted(InterruptSource)`
   - `assistantSpeech(String)`
   - `failure(LumiereError)`
-- `EventBus`: um actor com `publish(_:)` e `subscribe() -> AsyncStream<AgentEvent>`. Vários assinantes; nenhum assinante lento bloqueia os outros (buffer com descarte das mais antigas).
-- Log:
+- `EventBus`: an actor with `publish(_:)` and `subscribe() -> AsyncStream<AgentEvent>`. Supports multiple subscribers; a slow subscriber cannot block the others (buffer drops oldest entries).
+- Logging:
   - `LogLevel`: `debug`, `info`, `notice`, `warning`, `error`.
   - `protocol LogSink: Sendable { func log(_ level: LogLevel, category: String, _ message: String) }`.
-  - Um `StderrLogSink` portátil.
-  - O utilitário `Redactor.httpBodyPreview(_:limit:)`, que corta em 300 caracteres e mascara `Bearer …`, `key=…` e o padrão de chaves conhecidas.
+  - A portable `StderrLogSink`.
+  - The `Redactor.httpBodyPreview(_:limit:)` utility, which truncates to 300 characters and masks `Bearer …`, `key=…` and known key patterns.
 
-## 5. LumiereProviders, contratos (`Contracts/`)
+## 5. LumiereProviders contracts (`Contracts/`)
 
-Identificação:
-- `ProviderID(rawValue: String)`, por exemplo `"jev"`, `"gemini-decision"`, `"openai-decisions"`, `"openrouter-decisions"`.
+Identification:
+- `ProviderID(rawValue: String)`, for example `"jev"`, `"gemini-decision"`, `"openai-decisions"`, `"openrouter-decisions"`.
 - `ProviderKind`: `decision`, `generator`, `speechToText`, `textToSpeech`.
-- `Capability`, um enum `String`:
-  - decisão: `decisionNoul`, `decisionChoice`, `decisionScore`, `decisionBox`;
-  - entrada: `textInput`, `imageInput`, `audioInput`, `videoInput`, `pdfInput`;
-  - geração: `textGeneration`, `streamingOutput`;
-  - voz: `speechToText`, `streamingSpeechToText`, `textToSpeech`, `realtimeVoice`.
-- `protocol Provider: Sendable`, com `id: ProviderID`, `kind: ProviderKind`, `displayName: String` e `capabilities: Set<Capability>`.
+- `Capability`, a `String` enum:
+  - decision: `decisionNoul`, `decisionChoice`, `decisionScore`, `decisionBox`;
+  - input: `textInput`, `imageInput`, `audioInput`, `videoInput`, `pdfInput`;
+  - generation: `textGeneration`, `streamingOutput`;
+  - voice: `speechToText`, `streamingSpeechToText`, `textToSpeech`, `realtimeVoice`.
+- `protocol Provider: Sendable`, with `id: ProviderID`, `kind: ProviderKind`, `displayName: String` and `capabilities: Set<Capability>`.
 
-Decisão:
+Decision:
 - `DecisionEvidence`: `.text(String)`, `.json(String)`, `.image(ImagePayload)`, `.audio(AudioPayload)`, `.video(data: Data, mimeType: String)`.
-- `NamedEvidence`: `key: String` e `value: DecisionEvidence`. A ordem importa.
-- `DecisionQuestion`: `instructions: String`, `criteria: String?` e `kind`, que pode ser:
+- `NamedEvidence`: `key: String` and `value: DecisionEvidence`. Order matters.
+- `DecisionQuestion`: `instructions: String`, `criteria: String?` and `kind`, which may be:
   - `.noul`;
-  - `.choice(options: [ChoiceOption], allowNone: Bool)`, onde `ChoiceOption` tem `key` e `label`, nessa ordem;
+  - `.choice(options: [ChoiceOption], allowNone: Bool)`, where `ChoiceOption` has `key` and `label`, in that order;
   - `.score`;
   - `.box(imageEvidenceKey: String)`.
 - `DecisionRequest`: `evidence: [NamedEvidence]`, `questions: [String: DecisionQuestion]`, `modelOverride: String?`, `timeout: Duration?`.
 - `DecisionAnswer`:
-  - `.noul(Double)` com P(sim) entre 0 e 1;
-  - `.choice(key: String?, scores: [String: Double])`, onde nil significa "nenhuma";
+  - `.noul(Double)` with P(yes) between 0 and 1;
+  - `.choice(key: String?, scores: [String: Double])`, where nil means “none”;
   - `.score(Double)`;
-  - `.box(Rect, confidence: Double?)`, com o retângulo em coordenadas normalizadas 0–1 da imagem.
+  - `.box(Rect, confidence: Double?)`, with the rectangle in normalized 0–1 image coordinates.
 - `DecisionUsage`: `model: String`, `inputTokens: Int?`, `latency: Duration`, `estimatedCostUSD: Double?`.
-- `DecisionResponse`: `answers: [String: DecisionAnswer]` e `usage: DecisionUsage`.
+- `DecisionResponse`: `answers: [String: DecisionAnswer]` and `usage: DecisionUsage`.
 - `DecisionLimits`: `maxQuestions: Int`, `contextTokens: Int`.
-- O protocolo `DecisionProvider: Provider` tem:
+- The `DecisionProvider: Provider` protocol has:
   - `var limits: DecisionLimits`;
   - `func decide(_ request: DecisionRequest) async throws -> DecisionResponse`;
-  - `func warmUp() async`, que abre e mantém a conexão HTTP/2 quente.
-- Regra de desenho, tirada das medições:
-  - Uma chamada por turno, com as perguntas agrupadas.
-  - O `state` define a semântica de todas as perguntas do grupo, então perguntas sobre assuntos diferentes vão em requisições separadas.
+  - `func warmUp() async`, which opens and keeps the HTTP/2 connection warm.
+- Design rule from the measurements:
+  - One call per turn, with questions batched together.
+  - `state` defines the semantics of every question in a batch, so questions on different subjects go in separate requests.
 
-Geração de texto (o planejador escreve linhas canônicas e não usa tool calling na v1):
-- `ContentPart`: `.text(String)` ou `.image(ImagePayload)`.
-- `ChatMessage`: `role: .system | .user | .assistant` e `content: [ContentPart]`.
+Text generation (the planner writes canonical lines; v1 does not use tool calling):
+- `ContentPart`: `.text(String)` or `.image(ImagePayload)`.
+- `ChatMessage`: `role: .system | .user | .assistant` and `content: [ContentPart]`.
 - `GenerationRequest`: `messages`, `modelOverride: String?`, `maxOutputTokens: Int?`, `temperature: Double?`, `reasoningEffort: String?`, `stopSequences: [String]`.
 - `GenerationEvent`:
   - `.textDelta(String)`;
-  - `.finished(GenerationUsage)`, onde `GenerationUsage` tem `model`, `inputTokens?`, `outputTokens?`, `timeToFirstToken: Duration?` e `total: Duration`.
-- O protocolo `GeneratorProvider: Provider` tem `func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error>`. Cancelar a task que consome o stream cancela a requisição HTTP.
+  - `.finished(GenerationUsage)`, where `GenerationUsage` has `model`, `inputTokens?`, `outputTokens?`, `timeToFirstToken: Duration?` and `total: Duration`.
+- The `GeneratorProvider: Provider` protocol has `func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error>`. Cancelling the task that consumes the stream cancels the HTTP request.
 
-Voz:
-- O protocolo `SpeechToTextSession: Sendable` tem:
-  - `var transcripts: AsyncThrowingStream<Transcript, Error> { get }`, com parciais (`isFinal == false`) e finais;
+Voice:
+- The `SpeechToTextSession: Sendable` protocol has:
+  - `var transcripts: AsyncThrowingStream<Transcript, Error> { get }`, with interim (`isFinal == false`) and final transcripts;
   - `func append(_ chunk: AudioChunk) async throws`;
   - `func finishInput() async throws`;
   - `func cancel() async`.
-- O protocolo `SpeechToTextProvider: Provider` tem:
+- The `SpeechToTextProvider: Provider` protocol has:
   - `func supportedLocales() async -> [String]`;
   - `func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession`.
-- O protocolo `TextToSpeechProvider: Provider` tem `func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error>`.
+- The `TextToSpeechProvider: Provider` protocol has `func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error>`.
 
-Configuração e registro:
-- `ProviderConfig`, `Codable`, com:
+Configuration and registry:
+- `ProviderConfig`, `Codable`, with:
   - `id: ProviderID`, `kind`, `vendor: String`;
   - `baseURL: URL?`, `model: String`;
   - `secret: SecretRef?`;
@@ -247,18 +247,18 @@ Configuração e registro:
 - `ProviderRegistry` (actor):
   - `register(_ provider: any Provider, priority: Int)`;
   - `func decisionProvider(requiring: Set<Capability>) -> (any DecisionProvider)?`;
-  - e o equivalente para `generator`, `speechToText` e `textToSpeech`;
+  - and the equivalent for `generator`, `speechToText` and `textToSpeech`;
   - `func all() -> [ProviderDescriptor]`.
-- Política de roteamento do registro:
-  - Escolhe o provedor habilitado de maior prioridade que tenha todas as capacidades pedidas.
-  - Se nenhum tiver, devolve nil. Quem chama degrada com elegância: a decisão acelera, nunca bloqueia.
-- `HTTPTransport`, para testar sem rede:
-  - O protocolo `protocol HTTPTransport: Sendable { func send(_ request: HTTPRequest) async throws -> HTTPResponse }` e os tipos `HTTPRequest` e `HTTPResponse` portáteis.
-  - `HTTPRequest` é `Codable` para fixtures e diagnóstico estruturado, mas a codificação é intencionalmente com perda de sigilo: cabeçalhos sensíveis (`Authorization`, `x-api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` e nomes que contenham os mesmos fragmentos de credencial já usados pela redação) são escritos como `<redacted>`; valores de outros cabeçalhos ainda passam pelo `Redactor`. O corpo é preservado para permitir fixtures, então a forma codificada não é automaticamente segura para log quando o corpo contém dados da pessoa. O transporte real usa o valor em memória, não uma cópia decodificada; portanto uma requisição decodificada com `<redacted>` não deve ser reenviada.
-  - `URLSessionTransport`, com uma única `URLSession` reaproveitada e HTTP/2.
-  - Um método de streaming, `func stream(_:) -> AsyncThrowingStream<Data, Error>`, para SSE.
+- Registry routing policy:
+  - Choose the highest-priority enabled provider with all the requested capabilities.
+  - If none qualifies, return nil. The caller degrades gracefully: decision support makes the process faster but never blocks it.
+- `HTTPTransport`, for offline testing:
+  - The portable `protocol HTTPTransport: Sendable { func send(_ request: HTTPRequest) async throws -> HTTPResponse }` protocol and `HTTPRequest` and `HTTPResponse` types.
+  - `HTTPRequest` is `Codable` for fixtures and structured diagnostics, but encoding intentionally loses sensitive information: sensitive headers (`Authorization`, `x-api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` and names containing the credential fragments already used for redaction) are written as `<redacted>`. Other header values still pass through `Redactor`. The body is preserved for fixtures; the encoded form is not automatically safe to log if the body contains user data. The real transport uses the in-memory value rather than a decoded copy; therefore a request decoded with `<redacted>` must not be sent again.
+  - `URLSessionTransport`, with one reused `URLSession` and HTTP/2.
+  - A streaming method, `func stream(_:) -> AsyncThrowingStream<Data, Error>`, for SSE.
 
-## 6. LumierePlatform, protocolos
+## 6. LumierePlatform protocols
 
 - `PermissionsProvider`:
   - `status(_ p: Permission) async -> PermissionStatus`;
@@ -267,43 +267,43 @@ Configuração e registro:
 - `ScreenSource`:
   - `displays() async throws -> [DisplayInfo]`;
   - `capture(_ config: CaptureConfiguration) async throws -> ScreenFrame`;
-  - `frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error>`, com o portão de mudança: só emite quando `changeRatio` passa do limiar;
-  - `setActivity(_ level: CaptureActivity) async`, com `.idle` (fps mínimo: o stream continua vivo a cerca de 0,2 fps e não pausa; quem quer zero trabalho chama `stop()`) e `.active` (fps alto, por exemplo 12).
+  - `frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error>`, with a change gate: emits only when `changeRatio` exceeds the threshold;
+  - `setActivity(_ level: CaptureActivity) async`, with `.idle` (minimum fps: the stream stays alive at about 0.2 fps rather than pausing; callers wanting zero work call `stop()`) and `.active` (high fps, e.g. 12).
   - `CaptureConfiguration`: `display: DisplayID?`, `maxDimension: Int`, `format: .jpeg(quality) | .png`, `idleFPS`, `activeFPS`, `changeThreshold`, `excludeOwnWindows: Bool`, `showsCursor: Bool`.
-- `AccessibilityReader` (ler e agir via AX, com um único dono na plataforma porque compartilha o cache de handles):
+- `AccessibilityReader` (reading and acting through AX have one owner on the platform because they share the handle cache):
   - `frontmostApplication() async throws -> AppRef?`;
-  - `frontmostResolution() async throws -> FrontmostResolution` (aditivo, 19/12/2026), com `.external(AppRef)`, `.ownProcess(AppRef)` e `.unknown`. Há uma implementação padrão no protocolo, que traduz `nil` de `frontmostApplication()` como `.unknown`;
+  - `frontmostResolution() async throws -> FrontmostResolution` (addition, 19/12/2026), with `.external(AppRef)`, `.ownProcess(AppRef)` and `.unknown`. The protocol provides a default implementation that translates `nil` from `frontmostApplication()` into `.unknown`;
   - `snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot`;
   - `element(at: Point) async throws -> ScreenElement?`;
-  - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (aditivo, 19/12/2026): hit test endereçado só a `app`. Quem conhece o app alvo deve preferir esta forma. A implementação padrão filtra o resultado de `element(at:)` pelo dono;
-  - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (20/12/2026): prende um elemento já aprovado ao seu handle vivo, sem reler a árvore. Aceita também o elemento devolvido por um `pin` anterior: confere o mesmo handle e mantém o id;
-  - `pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement` (aditivo, 20/12/2026): o mesmo, e confere que um clique em `point` ainda chega nesse elemento. Se outro estiver na frente, lança `ApprovedElementError.covered`. A implementação padrão combina `pin` com `element(at:)`. No leitor do Mac, “outro na frente” inclui a janela de outro app que a lista de janelas põe primeiro no ponto, fora as nossas, a barra de menus e a camada transparente do Dock (20/12/2026);
-  - `perform(_ actionName: String, on: ElementID) async throws`. Depois de enviada a ação, só “ação não suportada” é recusa do app (`LumiereError.invalidInput`). Sem resposta a tempo é `LumiereError.timeout`. Qualquer outro erro, como “elemento inválido” ou a falha genérica, lança `AccessibilityActionError.unconfirmed(id, action:)`: a ação pode ter acontecido. Erros antes do envio seguem como antes. No leitor do Mac, a ação espera até 400 ms, e as leituras continuam com 80 ms (20/12/2026);
+  - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (addition, 19/12/2026): hit-testing scoped to `app` only. Prefer this form when the target app is known. The default implementation filters the result of `element(at:)` by owner;
+  - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (20/12/2026): binds an approved element to its live handle without rereading the tree. Also accepts the element from a previous `pin`: it checks the same handle and retains the ID;
+  - `pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement` (addition, 20/12/2026): the same operation, also checking that a click at `point` still hits this element. If another element is in front, throws `ApprovedElementError.covered`. The default implementation combines `pin` with `element(at:)`. In the Mac reader, “in front” includes a window from another app that comes first in the window list at the point, excluding our own windows, the menu bar and the transparent Dock layer (20/12/2026);
+  - `perform(_ actionName: String, on: ElementID) async throws`. Once the action has been sent, only “unsupported action” counts as an app refusal (`LumiereError.invalidInput`). No reply in time is `LumiereError.timeout`. Any other error, such as “invalid element” or a generic failure, throws `AccessibilityActionError.unconfirmed(id, action:)`: the action may already have happened. Errors before dispatch are unchanged. In the Mac reader, actions wait up to 400 ms and reads still use 80 ms (20/12/2026);
   - `setValue(_ value: String, on: ElementID) async throws`;
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
-  - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`. O elemento com o foco do teclado vem sempre no snapshot, mesmo fora dos filtros e limites, menos com `maxElements` 0 (20/12/2026).
-  - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
-    - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo, posição e tamanho aproximados; `placeholder` e `help` quando não há título nem rótulo; e o valor, em textos sem nome). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` aceita um valor aprovado que o observador ocultou. Se o elemento sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
-    - o elemento devolvido traz os atributos atuais e um id que vale para aquele handle em `perform`, `setValue` e `focus`, mesmo que um snapshot posterior reaproveite o id aprovado;
-    - a implementação padrão do protocolo recusa com `LumiereError.unsupported`;
-    - no `LumiereRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez;
-    - `StepExecutor.executeStep(_:approvedTarget:approvedDropTarget:approvedApplication:)` (aditivo, 20/12/2026) traz também o elemento no destino de um arraste e o app que estava na frente quando o gate avaliou o passo. A implementação padrão chama a forma curta;
-    - **teclado:** digitar, colar (Cmd+V) e apertar teclas sem Cmd nem Ctrl exigem um elemento aprovado com foco. Os demais atalhos com Cmd ou Ctrl exigem só que o app da frente seja o aprovado; com foco desconhecido, continuam com risco alto e pedem confirmação. A última conferência antes de cada tecla, ou grupo de teclas, é que o app do elemento aprovado continua na frente; se outro app veio para a frente, o passo para ali, sem trazê-lo de volta e sem repetir o que já foi enviado (20/12/2026). Quebra de linha e Tab saem como teclas próprias (Return e Tab), e o foco é conferido antes do trecho seguinte. Num texto multilinha, como uma nota, o Tab vira texto e o foco fica. Os outros caracteres de controle (U+0000 a U+001F e U+007F) são recusados em `typeText`, pelo gate (`SafetyReason.controlCharacter`, bloqueio absoluto) e pelo executor, e nada é digitado (20/12/2026);
-    - **clique por acessibilidade:** um `AXPress` que expira, ou que recebe `AccessibilityActionError.unconfirmed`, não vira clique físico. O passo falha com `effectApplied == true` e a nova leitura da tela decide. O clique físico só substitui um `AXPress` que o app recusou (“ação não suportada”) ou que falhou antes do envio (decisão de 20/12/2026). O mesmo vale para `performElementAction`, que nunca repete a ação (20/12/2026);
-    - **recusa antes da pergunta:** o que já se sabe que será recusado é recusado antes de pedir confirmação, com mensagem em português.
-  - **O próprio processo (issue #5).** Nenhuma implementação envia pedido AX ao processo do Lumiere. Um pedido ao próprio pid é atendido dentro do processo, na thread de quem chama, e levou o AppKit e o SwiftUI para fora da main no travamento do “Teste final”. Para o próprio processo, o contrato é:
-    - `frontmostApplication()` devolve `nil`, e `frontmostResolution()` devolve `.ownProcess`. Assim, `nil` continua compatível, mas quem precisa distinguir “sou eu” de “desconhecido” usa `frontmostResolution()`. É o caso do `ScreenObserver`, que alimenta o `focusedApp` do gate;
-    - `snapshot` com o próprio app, explícito ou resolvido pela frente, devolve um snapshot **vazio** do próprio app (`elements == []`, `focusedElement == nil`), sem exigir permissão, e descarta os handles anteriores;
-    - `element(at:)`, sem alvo, é *fail-closed*: se **qualquer** janela própria visível contém o ponto, devolve uma superfície própria sintética, sem AX. A ordem z e a camada não importam. Essa superfície tem `rawRole == "AXWindow"`, `app` igual ao próprio app, `isEnabled == false` e nenhum handle, então ações nela dão `elementNotFound`. O hit test global só roda quando nenhuma janela própria contém o ponto;
-    - `element(at:in:)` com o próprio app devolve a mesma superfície sintética, sem AX. Com um app externo, o pedido vai só para aquele pid;
-    - `element(at:in:)` responde qual é o elemento **daquele app** no ponto, e não o que um clique ali atingiria. Uma janela nossa por cima do ponto não aparece nessa resposta. Quem valida um clique por coordenada precisa, além disso, do fato “há UI própria no ponto”, que o leitor não informa;
-    - `perform`, `setValue` e `focus` num handle do próprio processo dão `LumiereError.unsupported`;
-    - `changes(for: próprio)` termina na hora, e o stream de todos os apps nunca observa o próprio pid.
+  - `AccessibilityQuery`: `app: AppRef?` (nil = foreground), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`. The keyboard-focused element always appears in the snapshot, even outside filters and limits, except when `maxElements` is 0 (20/12/2026).
+  - **Act only on the approved element.** An `ElementID` is merely the read order in a snapshot; it can identify a different control on the next read. Consequently:
+    - `pin` rereads only that element and compares it with the approved one (`ElementIdentity`: role, subrole, title, label, application and approximate position and size; `placeholder` and `help` when there is no title or label; also the value for unnamed text). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` accepts an approved value masked by the observer. If the element disappeared or changed, it throws `ApprovedElementError.vanished` or `.changed` and sends nothing to the screen;
+    - the returned element contains current attributes and an ID valid for that handle in `perform`, `setValue` and `focus`, even if a later snapshot reuses the approved ID;
+    - the default protocol implementation refuses with `LumiereError.unsupported`;
+    - in `LumiereRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` receives the same element the gate evaluated: the referenced element, or the focused element for keyboard input. A step referencing an element without carrying it is refused. With `targetChanged == true` in the result, the coordinator observes and decides again, at most once;
+    - `StepExecutor.executeStep(_:approvedTarget:approvedDropTarget:approvedApplication:)` (addition, 20/12/2026) also carries the element at a drag destination and the app that was in the foreground when the gate evaluated the step. The default implementation calls the short form;
+    - **Keyboard:** typing, pasting (Cmd+V) and pressing keys without Cmd or Ctrl require an approved, focused element. Other Cmd or Ctrl shortcuts require only the approved foreground app. If focus is unknown, these remain high risk and require confirmation. Before each key or group of keys, the final check ensures the approved element's app is still in the foreground. If another app became active, stop without restoring focus or repeating input already sent (20/12/2026). Newline and Tab are sent as individual Return and Tab keys, checking focus again before the next segment. In multiline text, such as a note, Tab becomes text and focus stays put. Other control characters (U+0000 through U+001F and U+007F) are refused in `typeText`, by the gate (`SafetyReason.controlCharacter`, absolute block) and by the executor; nothing is typed (20/12/2026);
+    - **Accessibility click:** a `AXPress` that times out or receives `AccessibilityActionError.unconfirmed` does not become a physical click. The step fails with `effectApplied == true` and a fresh screen observation decides what follows. A physical click only replaces an `AXPress` that the app refused (“unsupported action”) or that failed before dispatch (decision, 20/12/2026). The same holds for `performElementAction`, which never repeats an action (20/12/2026);
+    - **Refuse before asking:** anything already known to be disallowed is refused before asking for confirmation, with a message in Portuguese.
+  - **The app's own process (issue #5).** No implementation sends an AX request to Lumiere's own process. A request to its own PID is handled in-process on the caller's thread, which took AppKit and SwiftUI off the main thread in the “Teste final” freeze. For the app's own process the contract is:
+    - `frontmostApplication()` returns `nil` and `frontmostResolution()` returns `.ownProcess`. This preserves compatibility for `nil`, but callers needing to distinguish “self” from “unknown” use `frontmostResolution()`. This includes `ScreenObserver`, which supplies the gate's `focusedApp`;
+    - `snapshot` targeting the app itself, explicitly or via foreground resolution, returns an **empty** snapshot of the app (`elements == []`, `focusedElement == nil`) without requiring permission, and drops previous handles;
+    - untargeted `element(at:)` *fails closed*: if **any** of the app's visible windows contains the point, it returns a synthetic self-owned surface without AX. Z-order and layer do not matter. This surface has `rawRole == "AXWindow"`, `app` equal to the app itself, `isEnabled == false` and no handle, so actions on it return `elementNotFound`. Global hit-testing runs only if no window belonging to the app contains the point;
+    - `element(at:in:)` targeting the app itself returns the same synthetic surface without AX. For an external app the request goes only to that PID;
+    - `element(at:in:)` answers which element **of that app** occupies the point, not what a click there would hit. Our own window over the point does not appear in that answer. Validating a coordinate click also requires knowing whether our own UI covers the point, a fact the reader does not report;
+    - `perform`, `setValue` and `focus` on a handle owned by this process return `LumiereError.unsupported`;
+    - `changes(for: próprio)` ends immediately; the stream for all apps never observes the app's own PID.
 - `InputDriver`:
-  - `execute(_ primitive: InputPrimitive) async throws`, onde `InputPrimitive` é um de: `moveMouse(to)`, `mouseDown(button, at)`, `mouseUp(button, at)`, `click(button, at, count)`, `scroll(at, dx, dy)`, `press(KeyCombo)`, `typeText(String)`.
-  - `var userActivity: AsyncStream<UserInputEvent> { get }`, só com o input real da pessoa; os eventos injetados pelo agente são marcados e filtrados. `UserInputEvent`: `escapePressed(Date)`, `mouseMoved`, `mouseClicked`, `keyPressed`.
-  - Requisito: Esc duas vezes em 1 s é visto por quem consome o stream, e o executor para tudo.
+  - `execute(_ primitive: InputPrimitive) async throws`, where `InputPrimitive` is one of `moveMouse(to)`, `mouseDown(button, at)`, `mouseUp(button, at)`, `click(button, at, count)`, `scroll(at, dx, dy)`, `press(KeyCombo)`, `typeText(String)`.
+  - `var userActivity: AsyncStream<UserInputEvent> { get }`, containing only actual user input; agent-injected events are tagged and filtered. `UserInputEvent`: `escapePressed(Date)`, `mouseMoved`, `mouseClicked`, `keyPressed`.
+  - Requirement: the stream consumer sees two Esc presses in 1 s, and the executor stops everything.
 - `ApplicationController`:
   - `open(application: String) async throws -> AppRef`;
   - `open(url: URL) async throws`;
@@ -312,8 +312,8 @@ Configuração e registro:
 - `AudioInput`:
   - `start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error>`;
   - `stop() async`;
-  - `var level: AsyncStream<Float> { get }`, em RMS de 0 a 1, para a animação "ouvindo".
-  - `AudioInputConfiguration`: `format: AudioFormat?` e `voiceProcessing: Bool`, que liga o AEC.
+  - `var level: AsyncStream<Float> { get }`, RMS from 0 to 1, for the "ouvindo" animation.
+  - `AudioInputConfiguration`: `format: AudioFormat?` and `voiceProcessing: Bool`, which enables AEC.
 - `AudioOutput`:
   - `play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws`;
   - `stop() async`;
@@ -322,48 +322,48 @@ Configuração e registro:
   - `show(state: AgentState, detail: String?) async`;
   - `highlight(_ rect: Rect, style: HighlightStyle) async`;
   - `showPointerIntent(at: Point) async`;
-  - `requestConfirmation(_ request: ConfirmationRequest) async -> Bool`, que devolve false quando expira;
+  - `requestConfirmation(_ request: ConfirmationRequest) async -> Bool`, returning false on timeout;
   - `hide() async`.
 - `SecretStore`:
   - `secret(for ref: SecretRef) async throws -> Secret?`;
   - `setSecret(_ secret: Secret, for ref: SecretRef) async throws`;
   - `removeSecret(for ref: SecretRef) async throws`.
-  - Implementação portável incluída: `EnvironmentSecretStore`, com o mapa de `SecretRef` para variável de ambiente (`provider.jev.apiKey` → `LUMIERE_TYPESAFE_API_KEY`, `provider.gemini.apiKey` → `LUMIERE_GEMINI_API_KEY`, `provider.openrouter.apiKey` → `LUMIERE_OPENROUTER_API_KEY`, `provider.quebragalho.apiKey` e `provider.quebragalho-anthropic.apiKey` → `LUMIERE_QUEBRAGALHO_API_KEY`, `provider.opencode.apiKey` → `LUMIERE_OPENCODE_API_KEY`, `provider.openai.apiKey` → `OPENAI_API_KEY`, `provider.anthropic.apiKey` → `ANTHROPIC_API_KEY`). Os quatro nomes antigos de TypeSafe, Gemini, OpenRouter e QuebraGalho sem prefixo não são lidos. Escrever nele lança `unsupported`.
+  - Included portable implementation: `EnvironmentSecretStore`, mapping `SecretRef` to environment variables (`provider.jev.apiKey` → `LUMIERE_TYPESAFE_API_KEY`, `provider.gemini.apiKey` → `LUMIERE_GEMINI_API_KEY`, `provider.openrouter.apiKey` → `LUMIERE_OPENROUTER_API_KEY`, `provider.quebragalho.apiKey` and `provider.quebragalho-anthropic.apiKey` → `LUMIERE_QUEBRAGALHO_API_KEY`, `provider.opencode.apiKey` → `LUMIERE_OPENCODE_API_KEY`, `provider.openai.apiKey` → `OPENAI_API_KEY`, `provider.anthropic.apiKey` → `ANTHROPIC_API_KEY`). The four old, unprefixed TypeSafe, Gemini, OpenRouter and QuebraGalho names are not read. Writing to the store throws `unsupported`.
 - `HardwareProfileProvider`:
   - `current() async -> HardwareInfo`.
-  - `HardwareInfo`: `chip: String`, `architecture: String`, `physicalMemoryBytes: UInt64`, `performanceCores: Int?`, `efficiencyCores: Int?`, `hasNeuralEngine: Bool`, `osName: String`, `osVersion: OperatingSystemVersion` ou equivalente portátil.
+  - `HardwareInfo`: `chip: String`, `architecture: String`, `physicalMemoryBytes: UInt64`, `performanceCores: Int?`, `efficiencyCores: Int?`, `hasNeuralEngine: Bool`, `osName: String`, `osVersion: OperatingSystemVersion` or a portable equivalent.
 
 ## 7. LumiereTestSupport
 
-Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:
-- `FakeScreenSource`, que emite quadros roteirizados.
-- `FakeAccessibilityReader`, que carrega snapshots de fixture JSON e registra as ações recebidas.
-- `FakeInputDriver`, que registra os primitivos e simula eventos do usuário.
+A portable target used only by tests, with a fake for each protocol:
+- `FakeScreenSource` emits scripted frames.
+- `FakeAccessibilityReader` loads snapshots from JSON fixtures and records received actions.
+- `FakeInputDriver` records primitives and simulates user events.
 - `FakeApplicationController`.
-- `FakeAudioInput`, que lê um wav da fixture.
+- `FakeAudioInput` reads a WAV fixture.
 - `FakeAudioOutput`.
-- `FakeOverlay`, que registra estados e responde às confirmações de forma roteirizada.
+- `FakeOverlay` records states and supplies scripted confirmation responses.
 - `InMemorySecretStore`.
 - `FakeHardwareProfile`.
-- `FakeDecisionProvider` e `FakeGeneratorProvider`, roteirizados por regras, com latência simulada configurável.
-- `FakeSpeechToText`, que emite parciais e finais roteirizados.
-- `MockHTTPTransport`, que responde por URL e corpo e registra as requisições.
+- `FakeDecisionProvider` and `FakeGeneratorProvider` use scripted rules and configurable simulated latency.
+- `FakeSpeechToText` emits scripted interim and final transcripts.
+- `MockHTTPTransport` responds by URL and body and records requests.
 
-As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realista: uma janela do Mail com cerca de 40 elementos.
+Fixtures live in `Tests/Fixtures/`. Include at least one realistic AX snapshot: a Mail window with about 40 elements.
 
-## 8. Package.swift e CI
+## 8. Package.swift and CI
 
-- `LumiereTestSupport` (portátil) depende de Core, Providers e Platform.
-- `LumiereRuntime` (portátil), exportado como library, depende de Core, Platform e Providers e recebe a composição de alto nível.
-- Alvos de teste portáteis: `LumiereCoreTests`, `LumiereProvidersTests`, `LumierePlatformTests` e `LumiereRuntimeTests`; `LumiereMacTests` só no macOS.
-- `scripts/check-portable.sh` procura os imports proibidos nos alvos portáteis e sai com erro.
-- CI: build e testes no macOS; no Linux, só os alvos portáteis; o `check-portable.sh` roda nos dois.
+- `LumiereTestSupport` (portable) depends on Core, Providers and Platform.
+- `LumiereRuntime` (portable), exported as a library, depends on Core, Platform and Providers and contains the high-level composition.
+- Portable test targets: `LumiereCoreTests`, `LumiereProvidersTests`, `LumierePlatformTests` and `LumiereRuntimeTests`; `LumiereMacTests` runs only on macOS.
+- `scripts/check-portable.sh` checks for forbidden imports in portable targets and exits with an error on a match.
+- CI: build and test on macOS; on Linux build/test only portable targets; `check-portable.sh` runs on both.
 
-## 9. Critérios de qualidade dos contratos
+## 9. Contract quality criteria
 
-1. `swift build` e `swift test` passam, e o CI fica verde no macOS e no Linux.
-2. Nenhum import proibido nos portáteis.
-3. Zero avisos de concorrência no modo Swift 6.
-4. Cada protocolo tem um fake no TestSupport e pelo menos um teste que o exercita.
-5. Testes de ida e volta: `Action` ↔ linha canônica (pelo menos 25 casos, inclusive aspas e unicode em pt-BR); `Codable` dos tipos do modelo; política de roteamento do `ProviderRegistry`; redação do `Secret` e do `Redactor`.
-6. Comentário de documentação curto em cada tipo e protocolo público.
+1. `swift build` and `swift test` pass, and CI is green on macOS and Linux.
+2. No forbidden imports in portable targets.
+3. No concurrency warnings in Swift 6 mode.
+4. Every protocol has a fake in TestSupport and at least one test exercising it.
+5. Tests cover `Action` ↔ canonical-line round trips (at least 25 cases including quotes and pt-BR Unicode); `Codable` for model types; `ProviderRegistry` routing policy; and redaction by `Secret` and `Redactor`.
+6. Every public type and protocol has a short documentation comment.

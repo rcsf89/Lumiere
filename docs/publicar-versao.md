@@ -1,134 +1,98 @@
-# Como publicar uma versão
+# How to publish a release
 
-Para quem mantém o projeto. O resultado é `Lumiere-<versão>.dmg`, assinado e
-notarizado, que abre em Macs com chip Apple e macOS 14 ou mais novo sem aviso de
-segurança. O `scripts/release.sh` não publica nada: a publicação é o último passo, à mão.
+For project maintainers. The result is a signed and notarised `Lumiere-<versão>.dmg` that opens without a security warning on Apple silicon Macs running macOS 14 or later. `scripts/release.sh` does not publish anything: publishing is the final, manual step.
 
-## Uma vez por máquina
+## Once per machine
 
-1. **Ferramentas.** Xcode 27 (Swift 6.4) ou mais novo, completo (só as Command Line
-   Tools não compilam o app), e o `gh` autenticado. Para
-   incluir a camada óptica da interface: `xcodebuild -downloadComponent MetalToolchain`.
-2. **Certificado.** É preciso participar do Apple Developer Program e ter no chaveiro um
-   certificado **Developer ID Application** (Xcode › Settings › Accounts › Manage
-   Certificates). Certificados "Apple Development" não servem para distribuir.
-3. **Identidade.** Fica fora do repositório, em `~/.config/lumiere/signing.env`:
+1. **Tools.** Install full Xcode 27 (Swift 6.4) or later (Command Line Tools alone cannot build the app) and authenticate `gh`. To include the UI's optical layer: `xcodebuild -downloadComponent MetalToolchain`.
+2. **Certificate.** Apple Developer Program membership and a **Developer ID Application** certificate in Keychain are required (Xcode › Settings › Accounts › Manage Certificates). “Apple Development” certificates cannot be used for distribution.
+3. **Identity.** Keep it outside the repository, in `~/.config/lumiere/signing.env`:
 
    ```sh
    LUMIERE_SIGN_IDENTITY="Developer ID Application: <nome> (<TEAMID>)"
    ```
 
-   Também vale a impressão digital do certificado (os 40 caracteres que
-   `security find-identity -v -p codesigning` mostra), desde que seja de um
-   **Developer ID Application**.
+   The certificate fingerprint (the 40 characters printed by `security find-identity -v -p codesigning`) also works, provided it identifies a **Developer ID Application** certificate.
 
-   O mesmo arquivo é usado pelo `package-app.sh`. Para não mudar a identidade das
-   compilações locais (o que faria o macOS pedir as permissões de novo), passe a variável
-   só no ambiente, na hora de publicar.
-4. **Perfil de notarização.** Crie uma senha específica de app na conta Apple e rode:
+   `package-app.sh` uses the same file. To avoid changing the identity for local builds, which would make macOS request permissions again, pass the variable only in the environment when publishing.
+4. **Notarisation profile.** Create an app-specific password in the Apple account and run:
 
    ```sh
    xcrun notarytool store-credentials lumiere-notary
    ```
 
-   Responda às perguntas no próprio comando; assim a senha não fica no histórico do
-   shell. Ela é guardada no chaveiro. Outro nome de perfil: `LUMIERE_NOTARY_PROFILE`.
+   Answer the prompts in the command so the password stays out of shell history. It is stored in Keychain. To use a different profile name: `LUMIERE_NOTARY_PROFILE`.
 
-## A cada versão
+## For each release
 
-1. Parta do commit que vai ser publicado, já enviado ao GitHub e com a CI verde.
-2. Veja se não falta nada (não altera nada):
+1. Start from the commit to publish, already pushed to GitHub with passing CI.
+2. Check for missing requirements (makes no changes):
 
    ```sh
    scripts/release.sh --check
    ```
 
-3. Ensaie sem enviar à Apple. O resultado vai para `dist/dry-run/` e **não** deve ser
-   distribuído:
+3. Rehearse without submitting to Apple. The result goes in `dist/dry-run/` and **must not** be distributed:
 
    ```sh
    scripts/release.sh --version 0.1.0 --dry-run
    ```
 
-4. Gere a versão. A Apple costuma responder em alguns minutos, duas vezes (app e dmg):
+4. Generate the release. Apple typically responds within a few minutes, twice (app and dmg):
 
    ```sh
    scripts/release.sh --version 0.1.0
    ```
 
-   Os arquivos ficam em `~/.lumiere-build/release/dist/` (`.dmg` e `.dmg.sha256`).
-   Outra pasta: `LUMIERE_RELEASE_DIR`.
-5. **Teste como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o
-   arquivo pelo navegador (só assim o macOS aplica a quarentena), abra o dmg, arraste para
-   Aplicativos, abra, conceda as permissões e faça um pedido. Confira a janela do instalador
-   no modo claro e no escuro: fundo, posição dos ícones e nomes legíveis. Teste também em um macOS 14,
-   se houver.
-6. Publique com o comando que o script mostra no fim. Ele cria um **rascunho** no GitHub:
-   confira o texto e os dois arquivos e só então clique em publicar.
+   Find files in `~/.lumiere-build/release/dist/` (`.dmg` and `.dmg.sha256`). To change the output directory: `LUMIERE_RELEASE_DIR`.
+5. **Test as a downloader**, preferably on another Mac or in a new user account. Download the file in a browser so macOS applies quarantine, open the dmg, drag the app to Applications, open it, grant permissions and make a request. In light and dark modes, check the installer window background, icon positions and name legibility. Test on macOS 14 as well if available.
+6. Publish with the command printed at the end of the script. It creates a GitHub **draft**. Check the text and both files before clicking publish.
 
-## Como a versão chega a quem já tem o app
+## How existing users receive the release
 
-Uma vez por dia o app lê `releases/latest` no GitHub, baixa `Lumiere-<versão>.dmg` e troca a
-si mesmo quando a pessoa sai ou clica em "Reiniciar e atualizar". Para isso funcionar:
+Once a day the app reads `releases/latest` on GitHub, downloads `Lumiere-<versão>.dmg` and replaces itself when the user quits or clicks “Reiniciar e atualizar”. Requirements:
 
-- a etiqueta é `v<versão>` com três números, e o nome do `.dmg` é o que o `release.sh` gera;
-- a versão está publicada como a mais recente (rascunho e pré-lançamento são ignorados);
-- o app e o `.dmg` são assinados pelo **mesmo time** da versão anterior e notarizados. Se o
-  time ou o identificador mudar, o app só avisa e abre a página;
-- a versão é maior que a anterior. Ele nunca volta: para desfazer uma versão ruim, publique
-  outra com número maior. Tirar a versão da página impede que quem ainda não trocou a receba.
+- The tag is `v<versão>` with three numbers, and the `.dmg` name matches what `release.sh` generates.
+- The release is published as the latest (drafts and prereleases are ignored).
+- The app and `.dmg` are notarised and signed by the **same team** as the previous version. If the team or identifier changes, the app only displays a notice and opens the page.
+- The new version number must be higher. The updater does not downgrade: to undo a bad release, publish another with a higher number. Removing the release from the page prevents users who have not updated yet from receiving it.
 
-Para provar antes de publicar, abra a versão antiga com um endereço deste Mac. Só vale arquivo
-local ou `localhost`, e todas as verificações de assinatura continuam valendo:
+To verify before publishing, run the old version with an address on this Mac. Only a local file or `localhost` is accepted, and all signature checks remain in force:
 
 ```sh
 open -n /Applications/Lumiere.app --args --update-feed /caminho/feed.json
 ```
 
-O `feed.json` tem o formato do GitHub, com `browser_download_url` apontando para o arquivo:
+`feed.json` uses GitHub's format, with `browser_download_url` pointing to the file:
 
 ```json
 {"tag_name": "v0.2.2", "assets": [{"name": "Lumiere-0.2.2.dmg", "size": 12345678,
   "digest": "sha256:<resumo>", "browser_download_url": "file:///caminho/Lumiere-0.2.2.dmg"}]}
 ```
 
-## A janela do instalador
+## The installer window
 
-O `.dmg` abre numa janela com fundo próprio e o ícone do app no disco. Tudo já vai pronto no
-repositório; gerar uma versão não abre o Finder nem pede instalação de nada.
+`.dmg` opens in a window with a custom background and the app icon on the disk. Everything is prepared in the repository; generating a release does not open Finder or prompt for installations.
 
-- `Resources/DiskImage/background.tiff`: o fundo, em 1x e 2x. Sai de
-  `scripts/dmg/draw-background.swift`.
-- `Resources/DiskImage/DS_Store`: tamanho da janela, posição dos ícones e fundo. Sai de
-  `scripts/dmg/make-ds-store.py`, que precisa dos pacotes `ds_store` e `mac_alias` num venv.
-- `scripts/dmg/make-dmg.sh`: monta a imagem. O `release.sh` o chama; sozinho, serve para ver
-  a janela sem assinar nada:
+- `Resources/DiskImage/background.tiff`: the background, at 1x and 2x. Generated by `scripts/dmg/draw-background.swift`.
+- `Resources/DiskImage/DS_Store`: window size, icon positions and background. Generated by `scripts/dmg/make-ds-store.py`, which requires packages `ds_store` and `mac_alias` in a venv.
+- `scripts/dmg/make-dmg.sh`: builds the disk image. Called by `release.sh`; run it on its own to preview the window without signing anything:
 
   ```sh
   scripts/dmg/make-dmg.sh <pasta>/Lumiere.app teste.dmg
   ```
 
-Para mudar o desenho, siga as instruções no começo de cada arquivo. As posições dos ícones
-estão nos dois geradores e precisam bater. O nome embaixo de cada ícone é do Finder, que
-o escreve em preto quando há imagem de fundo: deixe claro o que fica atrás dele.
+To change the design, follow the instructions at the start of each file. Icon positions appear in both generators and must match. Finder draws each icon's name in black when there is a background image, so keep the area behind the label light.
 
-## Se algo falhar
+## Troubleshooting
 
-- **A Apple recusou:** o script imprime o relatório da notarização, que aponta o arquivo e
-  o motivo. Nenhum `.dmg` fica em `dist/`.
-- **"library not inside the app":** o executável depende de uma biblioteca que só existe
-  no Mac de quem compilou. O app quebraria ao abrir em outro Mac.
-- **"could not create the disk image":** o motivo aparece logo acima. O script desmonta o que
-  montou, mesmo quando falha.
-- **`--check` acusa o perfil de notarização:** sem rede o teste também falha.
-- **`--check` acusa o perfil de provisionamento:** o de `LUMIERE_PROVISION_PROFILE` lista
-  aparelhos (é de desenvolvimento) ou não pôde ser lido. Ele iria dentro do app: use um de
-  Developer ID ou tire a variável.
-- **"contains a path under your home folder":** sobrou no app um caminho da sua pasta pessoal,
-  que mostra o nome da conta. A compilação de versão já troca esses caminhos; veja o que mudou.
+- **Apple rejected the submission:** the script prints the notarisation report with the affected file and reason. No `.dmg` remains in `dist/`.
+- **"library not inside the app":** the executable depends on a library available only on the build Mac. The app would fail to launch on another Mac.
+- **"could not create the disk image":** the reason appears immediately above the error. The script unmounts what it mounted, even on failure.
+- **`--check` flags the notarisation profile:** the check also fails without a network connection.
+- **`--check` flags the provisioning profile:** the one in `LUMIERE_PROVISION_PROFILE` lists devices (a development profile) or could not be read. It would be embedded in the app: use a Developer ID profile or remove the variable.
+- **"contains a path under your home folder":** a path to your home directory remains in the app, revealing the account name. Release builds already replace these paths; check what changed.
 
-## O que fica público
+## What becomes public
 
-A assinatura do app mostra, a quem o baixar, o nome e o Team ID do certificado. O registro
-do script é filtrado para não repetir esses dados, mas o arquivo distribuído os contém.
-Confira o registro antes de colá-lo em um lugar público.
+Anyone who downloads the app can see the name and Team ID from the signing certificate. The script filters its log to avoid repeating those values, but the distributed file contains them. Check the log before posting it publicly.

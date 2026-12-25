@@ -1,8 +1,8 @@
 # WordsBench
 
-Mede se o Parakeet escreve certo as palavras que a pessoa usa (nomes de apps, de gente, de coisas) **sem** e **com** a lista dela, e se a lista faz aparecer palavra que ninguém disse. Não abre o microfone nem toca som.
+Measures how accurately Parakeet writes the user's vocabulary (names of apps, people, and things) **with** and **without** their list, and whether the list introduces words nobody said. It does not open the microphone or play sound.
 
-`Sources/WordsBench/FromTheApp` tem links para os arquivos do app, então `check` e `cut` medem o código de verdade. Compila só com as ferramentas de linha de comando.
+`Sources/WordsBench/FromTheApp` links to app files, so `check` and `cut` measure production code. The benchmark builds using only the command-line tools.
 
 ```sh
 swift build -c release --package-path bench/WordsBench --scratch-path ~/.lumiere-build/words-bench
@@ -10,19 +10,19 @@ swift build -c release --package-path bench/WordsBench --scratch-path ~/.lumiere
 ~/.lumiere-build/words-bench/release/words-bench check --detail --data <pasta> --model <pasta parakeet-ultra-coreml>
 ```
 
-| Comando | O que faz |
+| Command | Purpose |
 |---|---|
-| `voices` | grava as frases com o `say`, fora do repositório |
-| `check` | código do app, sem e com a lista: acertos por palavra, trocas erradas e custo |
-| `cut <wav> --cut 5.2-6.4,…` | o mesmo em trechos de uma gravação real |
-| `read` | escreve num arquivo cada trecho parecido com uma palavra e as duas probabilidades, para escolher os limites |
-| `boost --bonus 1,2,3` | o caminho que não foi escolhido: pontos para a palavra durante a leitura |
-| `pieces` | como o vocabulário do modelo escreve cada palavra |
+| `voices` | Records sentences with `say` outside the repository |
+| `check` | Runs app code with and without the list; measures per-word accuracy, incorrect substitutions, and cost |
+| `cut <wav> --cut 5.2-6.4,…` | Does the same for segments of a real recording |
+| `read` | Writes each segment resembling a word and its two probabilities to a file for threshold selection |
+| `boost --bonus 1,2,3` | Evaluates the rejected alternative: adding points for the word during decoding |
+| `pieces` | Shows how the model vocabulary represents each word |
 
-Opções de `check`: `--detail` mostra cada frase mudada, `--every 9` usa uma em nove, `--once` lê uma vez só (o tempo fica menos confiável), `--rotate` dá uma voz por frase, `--texts` guarda os textos sem a lista e `--without` nunca passa a lista, para comparar a memória.
+`check` options: `--detail` shows every changed sentence, `--every 9` uses one in nine, `--once` decodes only once (less reliable timing), `--rotate` assigns one voice per sentence, `--texts` saves text without the list, and `--without` never passes the list, for memory comparison.
 
-## Frases
+## Sentences
 
-`frases.tsv`, separado por tabulação: palavra, frase e, se preciso, como um brasileiro a diz (só para o `say`). Palavra sem frase está na lista e nunca é dita. Frase sem palavra não pode mudar.
+`frases.tsv` is tab-separated: word, sentence, and, if necessary, Brazilian pronunciation (for `say` only). A word without a sentence is on the list but never spoken. A sentence without a word must not change.
 
-São 8 falantes sintéticos feitos de duas vozes (uma brasileira e uma portuguesa), com velocidade, tom e ruído diferentes. Confira quais vozes o seu Mac tem: o `say` usa a voz padrão, sem avisar, quando a pedida não está instalada.
+The 8 synthetic speakers use two voices (one Brazilian and one Portuguese) with different speeds, pitches, and noise. Check the voices installed on your Mac: `say` silently falls back to the default voice when the requested one is missing.

@@ -1,23 +1,23 @@
-# Composição do app no macOS
+# macOS app composition
 
-O executável fica na barra de menus. `Sources/LumiereApp/AppComposition.swift` instancia adaptadores, provedores, janelas, atalho e HUD; `Sources/LumiereMac/AppShell/SessionAssembly.swift` monta cada sessão a partir de portas reais ou de teste.
+The executable lives in the menu bar. `Sources/LumiereApp/AppComposition.swift` instantiates adapters, providers, windows, the shortcut, and the HUD. `Sources/LumiereMac/AppShell/SessionAssembly.swift` assembles each session from production or test ports.
 
-## Decisões
+## Decisions
 
-- **Uma sessão, um gate.** Cada `makeSession` cria um `SafetyStepGate` com o próprio rastreador de texto de terceiros. O diário pertence à composição e atravessa sessões.
-- **Sem monitor de entrada, sem turno.** Se o monitor real não iniciar, o turno é recusado: sem ele não há como interromper.
-- **Fatos para o gate só endurecem.** `SessionGateEnrichment` lê a área de transferência apenas num gesto de colar (⌘V, `AXPaste`, menu Colar/Paste), classifica em memória (`ClipboardClassifier` e marcadores de shell) e não guarda o conteúdo. O que a composição não sabe fica `nil`.
-- **Filtragem na saída.** O snapshot enviado a provedores descarta a UI própria e, em campos seguros ou ocultos, `value`, `placeholder` e `help`, mesmo com observador injetado. Isso não mascara pixels de outros apps.
-- **Sem troca automática para a nuvem.** A transcrição em nuvem é uma escolha separada e exige provedor de voz com chave.
-- **Demonstração do onboarding** (abrir a Calculadora) só conta como feita com uma ação bem-sucedida no diário; um planejador que só devolve `done` conta como nada feito. Ela pode ser pulada.
-- **Atalho** (padrão ⌥Espaço) via `RegisterEventHotKey`, sem Monitoramento de Entrada; o novo é registrado antes de soltar o anterior. Para atalhos só com modificadoras, ver [`atalho-so-com-modificadoras.md`](atalho-so-com-modificadoras.md).
-- **Chaves** vão para o Keychain; o campo seguro é descartado ao fechar a janela. "Testar conexão" só faz chamada paga no botão que avisa o custo.
-- **Listar modelos** usa `.popover(item:)`: com um estado para os dados e outro para abrir, o popover media só as margens (32 pt). Só reutiliza a chave salva se o endereço não mudou.
+- **One session, one gate.** Each `makeSession` creates a `SafetyStepGate` with its own third-party text tracker. The journal belongs to the composition and spans sessions.
+- **No input monitor, no turn.** If the real monitor fails to start, the turn is refused: interruption would be impossible without it.
+- **Additional facts can only tighten the gate.** `SessionGateEnrichment` reads the clipboard only on a paste gesture (⌘V, `AXPaste`, or the Colar/Paste menu item). It classifies the contents in memory (`ClipboardClassifier` and shell markers) and never retains them. Anything the composition does not know stays `nil`.
+- **Filter outbound data.** The snapshot sent to providers excludes the app's own UI and strips `value`, `placeholder`, and `help` from secure or hidden fields, even with an injected observer. This does not mask other apps' pixels.
+- **No automatic cloud fallback.** Cloud transcription is a separate choice and requires a voice provider with a key.
+- **Onboarding demo** (opening Calculator) counts as complete only after a successful action appears in the journal. A planner that just returns `done` has done nothing. The demo can be skipped.
+- **Shortcut** (default ⌥Space) uses `RegisterEventHotKey` without Input Monitoring. The new shortcut is registered before the old one is released. For modifier-only shortcuts, see [`atalho-so-com-modificadoras.md`](atalho-so-com-modificadoras.md).
+- **Keys** go to the Keychain. Closing the window discards the secure field. “Testar conexão” makes a paid call only from the button that discloses its cost.
+- **Listing models** uses `.popover(item:)`: separate states for data and presentation caused the popover to measure only its margins (32 pt). It reuses the saved key only if the address has not changed.
 
-## Permissões
+## Permissions
 
-O ciclo interrompível precisa de Acessibilidade, Gravação de Tela e Monitoramento de Entrada; a voz, de Microfone e, com Apple Speech, Reconhecimento de Fala. Os nomes dos painéis por versão do macOS estão em [`onboarding.md`](../onboarding.md). O app nunca aprova um pedido sozinho.
+An interruptible loop needs Accessibility, Screen Recording, and Input Monitoring. Voice requires Microphone and, with Apple Speech, Speech Recognition. See [`onboarding.md`](../onboarding.md) for pane names by macOS version. The app never approves a request itself.
 
-## Animação de abertura e empacotamento
+## Launch animation and packaging
 
-`scripts/package-app.sh` compila `AppShell/Shaders/Mare.metal` e inclui a `Mare.metallib` antes de assinar. Sem as ferramentas (`xcodebuild -downloadComponent MetalToolchain`), avisa e segue: o app usa o material nativo, sem a refração extra. Reduzir Movimento troca a animação por uma transição de opacidade. `LUMIERE_REPLAY_ONBOARDING=1` revê a abertura sem perder o progresso.
+`scripts/package-app.sh` compiles `AppShell/Shaders/Mare.metal` and includes `Mare.metallib` before signing. If the tools are missing (`xcodebuild -downloadComponent MetalToolchain`), it warns and continues: the app uses native material without the extra refraction. Reduce Motion replaces the animation with an opacity transition. `LUMIERE_REPLAY_ONBOARDING=1` replays the opening without losing progress.

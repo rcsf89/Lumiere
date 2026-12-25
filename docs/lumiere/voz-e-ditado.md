@@ -1,130 +1,124 @@
-# Voz e Ditado no Lumière (`Lumiere.exe`)
+# Speech and dictation in Lumière (`Lumiere.exe`)
 
-Este guia explica como configurar e utilizar as capacidades de voz no **Lumière** para Windows, tanto para ouvir respostas lidas em voz alta como para ditar pedidos por microfone.
+This guide explains how to set up and use speech in **Lumière** for Windows, both to hear responses read aloud and to dictate requests using a microphone.
 
 ---
 
-## 1. Como funciona a voz na Lumière
+## 1. How speech works in Lumière
 
-Na Lumière, a voz divide-se em duas capacidades independentes:
+Speech consists of two independent capabilities:
 
-| Capacidade | O que faz | Exemplos na Lumière |
+| Capability | What it does | Examples in Lumière |
 | --- | --- | --- |
-| **Falar (TTS — *Text-to-Speech*)** | A Lumière lê as respostas em voz alta. | Vozes locais do Windows (WinRT/SAPI `pt-PT`) ou **Azure AI Speech Neural** (opcional). |
-| **Ouvir (STT — *Speech-to-Text* / Ditado)** | Tu falas ao microfone e a Lumière transcreve o teu pedido para texto. | **Azure AI Speech (STT)**, **Whisper Local Offline (`whisper.cpp`)**, ou um fornecedor compatível com **OpenAI (`/audio/transcriptions`)**. |
+| **Speaking (TTS — *text-to-speech*)** | Lumière reads responses aloud. | Local Windows voices (WinRT/SAPI `pt-PT`) or optional **Azure AI Speech Neural**. |
+| **Listening (STT — *speech-to-text* / dictation)** | You speak into the microphone and Lumière transcribes your request. | **Azure AI Speech (STT)**, **offline local Whisper (`whisper.cpp`)**, or an **OpenAI-compatible provider (`/audio/transcriptions`)**. |
 
-### Regra estrita de Português Europeu (`pt-PT`)
+### Strict European Portuguese rule (`pt-PT`)
 
-- Em português, a Lumière aceita **exclusivamente `pt-PT`**.
-- **Nunca existe *fallback* silencioso para `pt-BR`** nem troca automática para outro idioma ou fornecedor sem escolha explícita do utilizador.
-- Ter um fornecedor de texto configurado (por exemplo, OpenCode Go, Ollama ou outro) **não** activa automaticamente voz nem envia áudio sem autorização explícita nas **Definições → Voz**.
-- Se a síntese de voz falhar ou atingir um limite de quota, **a resposta escrita permanece sempre visível** na cápsula da Lumière.
+- For Portuguese, Lumière accepts **only `pt-PT`**.
+- There is **never a silent fallback to `pt-BR`** or an automatic switch to another language or provider without an explicit user choice.
+- Configuring a text provider (for example OpenCode Go or Ollama) does **not** automatically enable speech or send audio without explicit authorization under **“Definições → Voz”** (Settings → Speech).
+- If speech synthesis fails or reaches a quota limit, **the written response remains visible** in the Lumière capsule.
 
 ---
 
-## 2. Opção 1 — Azure AI Speech (Plano Gratuito F0)
+## 2. Option 1 — Azure AI Speech (Free F0 plan)
 
-> **Recomendado para começar sem ocupar espaço em disco.**
+> **Recommended for getting started without using local model storage.**
 
-O escalão gratuito permanente **Free F0** da Microsoft Azure AI Speech inclui todos os meses, sem custo e usando a **mesma chave e a mesma região**:
+Microsoft Azure AI Speech's ongoing **Free F0** tier includes the following every month at no cost using the **same key and region**:
 
-- **500 000 caracteres/mês** de **Voz Neural (TTS)**;
-- **5 horas/mês** de **Reconhecimento de Voz (STT)**.
+- **500,000 characters/month** of **neural speech (TTS)**;
+- **5 hours/month** of **speech recognition (STT)**.
 
-### Idiomas e catálogo de 16 vozes neurais
+### Languages and catalog of 16 neural voices
 
-A Lumière expõe um catálogo explícito de **16 vozes neurais** distribuídas por 5 idiomas:
+Lumière exposes an explicit catalog of **16 neural voices** across 5 languages:
 
-| Idioma | Vozes neurais disponíveis |
+| Language | Available neural voices |
 | --- | --- |
-| **Português de Portugal (`pt-PT`)** | `pt-PT-RaquelNeural` *(por omissão)*, `pt-PT-DuarteNeural`, `pt-PT-FernandaNeural` |
-| **Inglês — Reino Unido (`en-GB`)** | `en-GB-SoniaNeural`, `en-GB-RyanNeural` |
-| **Inglês — EUA (`en-US`)** | `en-US-AvaMultilingualNeural`, `en-US-AndrewMultilingualNeural`, `en-US-AriaNeural`, `en-US-GuyNeural` |
-| **Espanhol — Espanha (`es-ES`)** | `es-ES-ElviraNeural`, `es-ES-AlvaroNeural`, `es-ES-AbrilNeural` |
-| **Francês — França (`fr-FR`)** | `fr-FR-DeniseNeural`, `fr-FR-HenriNeural`, `fr-FR-VivienneMultilingualNeural`, `fr-FR-RemyMultilingualNeural` |
+| **European Portuguese (`pt-PT`)** | `pt-PT-RaquelNeural` *(default)*, `pt-PT-DuarteNeural`, `pt-PT-FernandaNeural` |
+| **British English (`en-GB`)** | `en-GB-SoniaNeural`, `en-GB-RyanNeural` |
+| **US English (`en-US`)** | `en-US-AvaMultilingualNeural`, `en-US-AndrewMultilingualNeural`, `en-US-AriaNeural`, `en-US-GuyNeural` |
+| **Spanish (Spain, `es-ES`)** | `es-ES-ElviraNeural`, `es-ES-AlvaroNeural`, `es-ES-AbrilNeural` |
+| **French (France, `fr-FR`)** | `fr-FR-DeniseNeural`, `fr-FR-HenriNeural`, `fr-FR-VivienneMultilingualNeural`, `fr-FR-RemyMultilingualNeural` |
 
-Pedidos em `pt-BR` ou combinações incoerentes entre voz e idioma são recusados pela Lumière sem *fallback* silencioso.
+Lumière refuses `pt-BR` requests and mismatched voice/language combinations without silent fallback.
 
-### Como criar o recurso no Portal Azure
+### Create the resource in the Azure portal
 
-1. Abre a página oficial de criação do serviço de Voz no Portal Azure:
+1. Open the official Speech service creation page in the Azure portal:
    [https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices](https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices)
-2. Inicia sessão com a tua conta Microsoft/Azure e selecciona a tua **Subscrição** e um **Grupo de recursos** (podes criar um novo, ex.: `rg-lumiere-voz`).
-3. Em **Região**, escolhe uma região europeia próxima.
-   - **Nota prática:** caso `westeurope` devolva o erro `locationineligible` (indisponibilidade temporária do escalão F0 nessa região), escolhe **`francecentral`** (ou outra região europeia elegível, como `northeurope` ou `swedencentral`).
-4. Em **Escalão de preços**, selecciona **Free F0** (1 recurso gratuito por subscrição).
-5. Clica em **Rever + criar** e depois em **Criar**.
-6. Quando o recurso estiver pronto, abre-o e vai a **Gestão de Recursos → Chaves e ponto final** (*Keys and Endpoint*). Copia:
-   - **CHAVE 1** (ou CHAVE 2);
-   - **Localização/Região** (o identificador técnico em minúsculas, ex.: `francecentral`).
+2. Sign in with your Microsoft/Azure account and select your **subscription** and a **resource group** (you can create one, e.g. `rg-lumiere-voz`).
+3. Under **Region**, choose a nearby European region.
+   - **Practical note:** if `westeurope` returns `locationineligible` (temporary F0 unavailability in that region), choose **`francecentral`** or another eligible European region such as `northeurope` or `swedencentral`.
+4. Under **Pricing tier**, select **Free F0** (1 free resource per subscription).
+5. Select **Review + create**, then **Create**.
+6. When the resource is ready, open it and go to **Resource Management → Keys and Endpoint**. Copy:
+   - **KEY 1** (or KEY 2);
+   - **Location/Region** (the lowercase technical identifier, e.g. `francecentral`).
 
-### Como configurar nas Definições da Lumière
+### Configure Lumière
 
-1. Abre o **Lumière** (`Lumiere.exe`) e acede a **Definições → Voz**.
-2. **Para a Lumière falar (TTS):**
-   - Activa **Voz Azure Neural**.
-   - Introduz a **Região** exactamente como aparece no Portal Azure (ex.: `francecentral`).
-   - Cola a tua **Chave F0** no campo da chave. A chave é guardada **apenas no Cofre de Credenciais do Windows** (o campo aparece vazio quando voltas a abrir as definições; deixa-o vazio se já indicar chave guardada).
-   - Escolhe a **Voz neural** pretendida (por exemplo, `pt-PT-RaquelNeural` ou `pt-PT-DuarteNeural`).
-3. **Para falares para a Lumière (STT):**
-   - Na mesma secção, activa **Ouvir com Azure (STT)**.
-   - A Lumière reutiliza automaticamente a **mesma chave e a mesma região** configuradas acima — não precisas de criar um segundo recurso.
-4. Guarda as definições.
+1. Open **Lumière** (`Lumiere.exe`) and go to **“Definições → Voz”**.
+2. **For Lumière to speak (TTS):**
+   - Enable **“Voz Azure Neural”**.
+   - Enter the **region** exactly as shown in the Azure portal (e.g. `francecentral`).
+   - Paste the **F0 key** in the key field. It is stored **only in Windows Credential Manager**. The field is blank when you reopen settings; leave it blank if a saved key is indicated.
+   - Choose the desired **neural voice** (e.g. `pt-PT-RaquelNeural` or `pt-PT-DuarteNeural`).
+3. **To speak to Lumière (STT):**
+   - In the same section, enable **“Ouvir com Azure (STT)”**.
+   - Lumière automatically reuses the **same key and region** configured above. You do not need a second resource.
+4. Save the settings.
 
-### Privacidade e segurança (Azure AI Speech)
+### Privacy and security (Azure AI Speech)
 
-- **Modo Local (`.localOnly`):** quando o Modo Local está activo na Lumière, tanto o TTS como o STT da Azure ficam **desactivados automaticamente** — nenhum áudio nem texto é enviado para a nuvem.
-- **Segredos protegidos:** a chave nunca é escrita em ficheiros de configuração de texto simples, nunca é exposta em logs ou mensagens de erro e **nunca deve ser guardada no repositório Git**.
-- **Validação de destino e SSML:** a região é validada contra regiões oficiais da Azure (protecção anti-SSRF) e todo o texto enviado para TTS é escapado em XML/SSML antes da transmissão.
-
----
-
-## 3. Ditado local com Whisper: o que funciona nesta versão
-
-Escolher uma pasta ou um perfil nas Definições guarda apenas uma preferência.
-O Lumière não procura ficheiros nessa pasta, não carrega DLLs externas e não descarrega modelos.
-Não é preciso instalar o whisper.cpp à parte: isso não ativa o ditado.
-
-O ditado local requer uma distribuição x64 com o motor, o manifesto de aprovação
-e o modelo compatível incorporados. A aplicação verifica o modelo antes de abrir o
-microfone; se não estiver disponível, continua a ser possível escrever. Não muda
-para um serviço remoto. A escolha de um modelo não garante a qualidade em português
-de Portugal. Consulta os [critérios de aprovação](voz-whisper-aprovacao.md).
+- **Local mode (`.localOnly`):** when local mode is active, both Azure TTS and STT are **automatically disabled**; no audio or text is sent to the cloud.
+- **Protected secrets:** the key is never written to plaintext configuration files or exposed in logs or error messages, and **must never be stored in Git**.
+- **Destination and SSML validation:** the region is checked against official Azure regions (SSRF protection) and all TTS text is XML/SSML-escaped before transmission.
 
 ---
 
-## 4. Opção 3 — Fornecedor compatível com OpenAI (`/audio/transcriptions`)
+## 3. Local Whisper dictation: what works in this version
 
-Se já utilizas uma chave de API de um fornecedor compatível com o *endpoint* padrão `/audio/transcriptions`, podes usá-lo para o ditado por voz:
+Selecting a folder or profile in Settings stores only a preference. Lumière does not scan that folder, load external DLLs or download models. Installing whisper.cpp separately is unnecessary and does not enable dictation.
 
-- **OpenAI:** modelos como `whisper-1` ou `gpt-4o-mini-transcribe`;
-- **Groq:** modelos como `whisper-large-v3-turbo`.
-
-### Como activar
-
-1. Abre **Definições** no Lumière e confirma que o teu fornecedor e a respectiva chave (guardada no Cofre de Credenciais do Windows) estão configurados.
-2. Em **Definições → Voz**, activa explicitamente **Reconhecimento de voz** e indica o modelo de transcrição suportado pelo teu fornecedor.
-3. Guarda as definições.
-
-Tal como a Azure AI Speech, esta opção exige *opt-in* explícito e fica **desactivada automaticamente em Modo Local (`.localOnly`)**.
+Local dictation requires an x64 distribution containing the engine, approval manifest and a compatible bundled model. The application checks the model before opening the microphone; if unavailable, typing remains possible. It never switches to a remote service. Selecting a model does not guarantee European Portuguese quality. See the [approval criteria](voz-whisper-aprovacao.md).
 
 ---
 
-## 5. Qual opção escolher?
+## 4. Option 3 — OpenAI-compatible provider (`/audio/transcriptions`)
 
-| Necessidade | Opção recomendada |
+If you already use an API key from a provider supporting the standard `/audio/transcriptions` endpoint, you can use it for dictation:
+
+- **OpenAI:** models such as `whisper-1` or `gpt-4o-mini-transcribe`;
+- **Groq:** models such as `whisper-large-v3-turbo`.
+
+### Enable it
+
+1. Open Lumière **“Definições”** (Settings) and check that your provider and its key (stored in Windows Credential Manager) are configured.
+2. Under **“Definições → Voz”**, explicitly enable **“Reconhecimento de voz”** (speech recognition) and specify a transcription model supported by your provider.
+3. Save the settings.
+
+Like Azure AI Speech, this option requires explicit opt-in and is **automatically disabled in local mode (`.localOnly`)**.
+
+---
+
+## 5. Which option should I choose?
+
+| Need | Recommended option |
 | --- | --- |
-| Quero voz neural natural em `pt-PT` **e** ditado sem ocupar disco nem pagar | **Azure AI Speech (Free F0)** — 500 000 caracteres/mês TTS + 5 horas/mês STT. |
-| Quero ditado sem Internet | É necessária uma versão com o motor e o modelo aprovados incorporados. Sem ela, usa a caixa de escrita. |
-| Já tenho conta OpenAI ou Groq e quero usar a mesma API para ditado | **Fornecedor compatível com OpenAI (`/audio/transcriptions`)**. |
+| Natural neural speech in `pt-PT` **and** dictation without model storage or payment | **Azure AI Speech (Free F0)** — 500,000 characters/month TTS + 5 hours/month STT. |
+| Dictation without Internet access | Requires a version with the approved engine and model bundled. Otherwise use the text box. |
+| An existing OpenAI or Groq account using the same API for dictation | **OpenAI-compatible provider (`/audio/transcriptions`)**. |
 
-### Documentação relacionada
+### Related documentation
 
-- [Fornecedores e modelos](fornecedores-e-modelos.md)
-- [Voz local SAPI `pt-PT`](voz-sapi-pt-pt.md)
-- [Voz offline `pt-PT`](voz-offline-pt-pt.md)
-- [Aprovação do candidato Whisper](voz-whisper-aprovacao.md)
+- [Providers and models](fornecedores-e-modelos.md)
+- [Local SAPI `pt-PT` speech](voz-sapi-pt-pt.md)
+- [Offline `pt-PT` speech](voz-offline-pt-pt.md)
+- [Whisper candidate approval](voz-whisper-aprovacao.md)
 
 ---
 
-*Documentação elaborada por **Antigravity (Google Gemini)**.*
+*Documentation by **Antigravity (Google Gemini)**.*

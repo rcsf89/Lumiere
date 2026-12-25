@@ -1,24 +1,24 @@
-# Animação de acionamento do Lumiere: referência (19/12/2026)
+# Lumiere activation animation: reference (19/12/2026)
 
-Inspiração: a animação de acionamento da Siri no iPadOS 27. Os quadros da Apple não entram no repositório.
+Inspiration: Siri's activation animation on iPadOS 27. Apple's frames are not included in the repository.
 
-## O que acontece na referência (análise quadro a quadro)
-1. **Gota:** do centro da borda superior da tela nasce uma gota de "vidro líquido", que parece escorrer da moldura.
-   - Nas laterais, a junção com a borda é côncava, como tensão superficial (efeito metaball/goo).
-   - A gota cresce enquanto o dedo puxa para baixo.
-2. **Separação:** a gota escurece, se desprende da borda e se transforma numa pílula escura arredondada.
-3. **Expansão:** a pílula se alarga e vira a barra "Search or Ask", com campo de texto e ícone de microfone. O fundo desfoca e o teclado sobe.
-4. **Saída:** o caminho inverso. A pílula encolhe, volta a ser gota e é "sugada" pela borda superior.
-5. A duração é curta (menos de 1 s por transição), com mola suave e sem exagero.
+## What happens in the reference (frame-by-frame analysis)
+1. **Drop:** a drop of “liquid glass” emerges from the center of the screen's top edge as if dripping from the bezel.
+   - The junction at either side curves inward like surface tension (metaball/goo effect).
+   - The drop grows as the finger pulls downward.
+2. **Separation:** the drop darkens, detaches from the edge, and becomes a dark rounded pill.
+3. **Expansion:** the pill widens into the “Search or Ask” bar with a text field and microphone icon. The background blurs and the keyboard slides up.
+4. **Exit:** the sequence reverses. The pill shrinks, becomes a drop again, and is drawn back into the top edge.
+5. Each transition is short (under 1 s), using a gentle, restrained spring.
 
-## Tradução para o Mac (proposta)
-- **Origem:** o notch do MacBook, ou o centro da barra de menus nos Macs sem notch (iMac, Mac mini com monitor externo). A gota "pinga" do notch.
-- **Gatilhos:** palavra de ativação, atalho ou clique no ícone da barra de menus.
-  - Por voz, a gota já nasce "ouvindo" e mostra a onda da voz dentro da pílula.
-  - Por atalho, ela expande até o campo de texto.
-- **Estados da pílula:** ouvindo, pensando e agindo (como as pílulas do Benson), com transições do tipo morph entre eles, nunca troca seca.
-- **Durante a ação:** a pílula pode encolher e voltar para perto do notch, para não cobrir a tela que o agente está usando. Ela nunca aparece nas capturas do próprio app.
-- **Requisitos:**
-  - SwiftUI e AppKit com Liquid Glass do macOS 26.
-  - Fallback com material e blur no macOS 14 e 15.
-  - Respeitar "Reduzir movimento" (vira um fade simples).
+## Adaptation for the Mac (proposal)
+- **Origin:** the MacBook notch, or the center of the menu bar on Macs without a notch (iMac or Mac mini with external display). The drop “drips” from the notch.
+- **Triggers:** wake word, shortcut, or click on the menu bar icon.
+  - With voice activation, the drop appears already listening, with a waveform inside the pill.
+  - With the shortcut, it expands into the text field.
+- **Pill states:** listening, thinking, and acting (like Benson's pills), morphing between states rather than cutting abruptly.
+- **During an action:** the pill can shrink back toward the notch to avoid covering the screen the agent is using. It never appears in the app's own captures.
+- **Requirements:**
+  - SwiftUI and AppKit with macOS 26 Liquid Glass.
+  - Material and blur fallback on macOS 14 and 15.
+  - Respect Reduce Motion (use a simple fade instead).

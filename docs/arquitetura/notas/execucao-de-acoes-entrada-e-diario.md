@@ -1,34 +1,34 @@
-# Execução de ações, entrada sintética e diário
+# Action execution, synthetic input, and journal
 
-## Executor (`Sources/LumiereRuntime/Execution/`, portátil)
+## Executor (`Sources/LumiereRuntime/Execution/`, portable)
 
-- Clique primário simples prefere a ação de acessibilidade (`AXPress` por padrão) quando o elemento a declara; se o elemento não a oferece ou a recusa, clica no centro do frame. Botão direito, do meio ou clique múltiplo vão direto para coordenadas.
-- `drag` sempre tenta soltar o botão, mesmo com falha ou cancelamento depois do `mouseDown`. O `mouseUp` roda fora do cancelamento cooperativo, para o botão não ficar preso.
-- `typeText` com alvo foca via acessibilidade e cai para clique em coordenadas se o foco falhar. Se o elemento sumiu, falha: o que estiver na posição antiga não foi aprovado.
-- `setValue` guarda o valor anterior para permitir desfazer.
-- `wait` coopera com o cancelamento em fatias de 25 ms.
-- O executor não consulta o `SafetyGate`: a composição é feita por quem o chama.
+- A single primary click prefers an accessibility action (`AXPress` by default) when the element declares it. If the element does not offer it or refuses, the executor clicks the center of the frame. Right, middle, and multiple clicks use coordinates directly.
+- `drag` always attempts to release the button, even on failure or cancellation after `mouseDown`. `mouseUp` runs outside cooperative cancellation so the button cannot stay held.
+- Targeted `typeText` focuses via accessibility and falls back to a coordinate click if focus fails. If the element disappeared, it fails: whatever occupies the old position was not approved.
+- `setValue` retains the previous value for undo.
+- `wait` cooperates with cancellation in 25 ms slices.
+- The executor does not consult the `SafetyGate`: composition is the caller's responsibility.
 
-## O que interrompe uma ação
+## What interrupts an action
 
-Mouse e teclado reais só interrompem enquanto o Lumiere está agindo. Ouvindo, pensando ou aguardando confirmação, mexer no mouse não cancela nada. Esc duas vezes e a voz continuam interrompendo; num laço contínuo, o primeiro Esc já para.
+Real mouse and keyboard input interrupt only while Lumiere is acting. Moving the mouse while it is listening, thinking, or awaiting confirmation does not cancel anything. Double Esc and voice still interrupt; in a continuous loop, the first Esc stops it.
 
-## Entrada sintética (`CGEventInputDriver`)
+## Synthetic input (`CGEventInputDriver`)
 
-- Eventos usam `CGEventSource` privado e levam a marca `0x5645_5253_0000_0001` em `eventSourceUserData`, para o app não se interromper com a própria entrada.
-- O texto é digitado em fatias de até 20 unidades UTF-16, sem partir pares substitutos.
-- O `CGEventTap` é `.listenOnly`, iniciado no primeiro assinante e encerrado no último, e reativado se o sistema o desligar.
-- O mapa de teclas usa os códigos virtuais ANSI. Em teclados não ANSI (ABNT2, por exemplo) a pontuação pode diferir; a digitação por Unicode contorna isso.
-- Sem permissão de Acessibilidade, a execução falha com `permissionDenied`.
+- Events use a private `CGEventSource` and carry the marker `0x5645_5253_0000_0001` in `eventSourceUserData`, so the app does not interrupt itself.
+- Text is typed in chunks of up to 20 UTF-16 units without splitting surrogate pairs.
+- The `CGEventTap` is `.listenOnly`. It starts with the first subscriber, stops with the last, and is reenabled if the system disables it.
+- The key map uses ANSI virtual codes. On non-ANSI keyboards (e.g. ABNT2), punctuation can differ; Unicode typing avoids this.
+- Without Accessibility permission, execution fails with `permissionDenied`.
 
-## Diário e desfazer (`Sources/LumiereCore/Journal/`)
+## Journal and undo (`Sources/LumiereCore/Journal/`)
 
-- O diário não guarda o passo cru nem texto digitado: só identificador, origem, risco e uma linha sanitizada (por exemplo, `type (23 chars) @e7`).
-- O valor anterior de um `setValue` fica apenas em memória, embrulhado em `Secret`, com teto de 4096 bytes por entrada. Acima disso não há desfazer.
-- Desfazer: `setValue` restaura o valor anterior; `typeText` usa Command+Z, que depende de o app de destino aceitar o atalho no mesmo campo.
-- O diário tem teto de entradas e de bytes e descarta as mais antigas.
-- Se o cancelamento chega depois de o efeito já ter sido aplicado, a entrada registra isso e mantém o desfazer.
+- The journal keeps neither the raw step nor typed text: just the identifier, source, risk, and one sanitized line (e.g. `type (23 chars) @e7`).
+- The old value for `setValue` stays in memory only, wrapped in `Secret`, with a limit of 4096 bytes per entry. Above that limit there is no undo.
+- Undo: `setValue` restores the old value; `typeText` uses Command+Z, which requires the target app to accept the shortcut in the same field.
+- The journal limits both entry count and bytes, evicting the oldest entries.
+- If cancellation arrives after the effect has been applied, the entry records this and preserves undo.
 
-## Ativação de apps
+## App activation
 
-Ao ativar um processo por PID, o bundle ID (ou o nome) é conferido antes: um PID reciclado não ativa outro app.
+Before activating a process by PID, check the bundle ID (or name): a recycled PID must not activate another app.

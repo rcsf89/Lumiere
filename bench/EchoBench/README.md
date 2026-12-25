@@ -1,34 +1,34 @@
 # EchoBench
 
-Mede o `EchoCanceller` (tira do microfone a música que o próprio Mac toca) pelo que importa: o texto que o Parakeet entende **sem** e **com** ele. Não abre o microfone nem toca som.
+Measures `EchoCanceller` (which removes music playing on the Mac from its microphone signal) by what matters: the text Parakeet recognizes **without** and **with** cancellation. It does not open the microphone or play sound.
 
-`Sources/EchoBench/FromTheApp` tem links para os arquivos do app, então a bancada mede o código de verdade e compila só com as ferramentas de linha de comando.
+`Sources/EchoBench/FromTheApp` links to app files, so the benchmark measures production code and builds using only the command-line tools.
 
-## Simulação
+## Simulation
 
 ```sh
 swift build -c release --package-path bench/EchoBench --scratch-path ~/.lumiere-build/echo-bench
 ~/.lumiere-build/echo-bench/release/echo-bench --text --detail --model <pasta parakeet-ultra-coreml>
 ```
 
-Sete pedidos em duas vozes do `say`, por cima de uma música gerada (acordes, baixo, bateria e uma voz em português), com uma sala inventada para cada alto-falante, um pouco de saturação e ruído de fundo de RMS 0,003.
+Seven requests in two `say` voices over generated music (chords, bass, drums, and a Portuguese vocal), with a simulated room for each speaker, slight saturation, and background noise at RMS 0.003.
 
-- `--lead 1.5,6`: segundos de música antes do pedido. `--ratio -5,0,5,10`: voz em relação à música, em dB.
-- Sem `--text` não usa o modelo: só mede quanto saiu, em segundos.
-- `--data <pasta>`: onde ficam as vozes geradas, fora do repositório.
+- `--lead 1.5,6`: seconds of music before the request. `--ratio -5,0,5,10`: voice level relative to music, in dB.
+- Without `--text` the model is not used: only the amount removed is measured, in seconds.
+- `--data <pasta>`: directory for generated voices, outside the repository.
 
-| Coluna | Significado |
+| Column | Meaning |
 |---|---|
-| `dB before / during` | música tirada logo antes do pedido e durante ele |
-| `false voice / found` | blocos com `personSpeaking` só com música, e com voz |
-| `learned s` | segundos de música até tirar 10 dB |
-| `exact sentences` | pedidos entendidos sem erro: sem, com, e a voz sozinha |
-| `word errors` | palavras erradas: sem, com, e a voz sozinha |
+| `dB before / during` | Music removed just before and during the request |
+| `false voice / found` | Blocks reporting `personSpeaking` with music only and with voice |
+| `learned s` | Seconds of music needed to reach 10 dB attenuation |
+| `exact sentences` | Requests recognized exactly: without cancellation, with it, and voice alone |
+| `word errors` | Incorrect words: without cancellation, with it, and voice alone |
 
-## Gravação real
+## Real recording
 
 ```sh
 echo-bench real <pasta com mic.wav e ref.wav> --cut auto --model <pasta>
 ```
 
-Os dois arquivos começam juntos. `--start 29` acorda o cancelador nesse segundo, sem saber nada; `--music 29-34` diz quanto saiu num trecho só com música (acima de 300 Hz); `--headphones` usa a referência de outro momento, como se a música não chegasse ao microfone. As gravações ficam fora do repositório.
+The two files start together. `--start 29` starts the canceller cold at that second; `--music 29-34` reports attenuation in a music-only section (above 300 Hz); `--headphones` uses a reference from a different time, as if music never reached the microphone. Keep recordings out of the repository.

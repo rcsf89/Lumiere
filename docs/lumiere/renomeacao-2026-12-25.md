@@ -1,26 +1,26 @@
-# Renomeacao integral - 25/12/2026
+# Project-wide rename — 25/12/2026
 
-Base: `2dd9b49d3120b7d450191c1d09147016403b799b` (compilacao e 4 081 testes reportados antes desta mudanca). A identidade do produto passa a ser Lumière; nomes tecnicos ASCII usam `Lumiere` / `lumiere` / `LUMIERE`.
+Baseline: `2dd9b49d3120b7d450191c1d09147016403b799b` (a successful build and 4,081 tests were reported before this change). The product is now named Lumière; ASCII identifiers use `Lumiere` / `lumiere` / `LUMIERE`.
 
-- Modulos Swift, diretorios, suites, erros, simbolos C/C++, cabecalhos, classes de janela, CLI e nome do app foram renomeados em conjunto. O executavel de desenvolvimento e `LumiereWinApp.exe`; o instalador continua a distribuir `Lumiere.exe`. CLI: `lumiere-win`; MCP: `lumiere-mcp`.
-- Namespaces, chaves de preferencias, bundle IDs, servicos, logs e constantes de configuracao usam a identidade nova. Nao copiar preferencias antigas ou credenciais de outro produto; chaves anteriormente com o nome antigo podem regressar aos valores predefinidos. As credenciais Windows ja guardadas em `dev.lumiere.secrets` e as pastas ja identificadas como Lumiere permanecem inalteradas. Confirmar a persistencia ao atualizar uma instalacao QA.
-- Canais herdados de release referenciam apenas `rcsf89/Lumiere`, sem ativar GitHub Actions, publicar release, ou permitir instalacao automatica sem as verificacoes exigidas. Nao se presume uma release disponivel.
-- A estrela dourada 07 do Windows foi mantida; recursos Mac/SVG e metadados do instalador foram alinhados, sem usar o logotipo original. O ficheiro binario DS_Store foi regenerado com os pacotes fixados no projeto, e nao por substituicao bruta de bytes.
-- A licenca, NOTICE, atribuicao do projeto de origem e referencias de proveniencia necessarias nos relatorios historicos permanecem intactos. Os nomes de executaveis e suites nesses relatos descrevem a compilacao anterior, nao a nova.
+- The Swift modules, directories, suites, errors, C/C++ symbols, headers, window classes, CLI and application name were renamed together. The development executable is `LumiereWinApp.exe`; the installer still distributes `Lumiere.exe`. CLI: `lumiere-win`; MCP: `lumiere-mcp`.
+- Namespaces, preference keys, bundle IDs, services, logs and configuration constants now use the new identity. Do not copy preferences or credentials from the previous product; settings whose keys used the old name may revert to their defaults. Windows credentials already stored in `dev.lumiere.secrets` and folders already identified as Lumiere are unchanged. Check persistence when upgrading a QA installation.
+- Inherited release channels refer only to `rcsf89/Lumiere`. This does not enable GitHub Actions, publish a release or allow automatic installation without the required checks. Do not assume a release is available.
+- Windows gold star 07 was retained. The Mac/SVG resources and installer metadata were updated without using the original logo. The binary DS_Store file was regenerated with the packages pinned in the project, not by replacing raw bytes.
+- The license, NOTICE, upstream attribution and necessary provenance references in historical reports remain intact. Executable and suite names in those reports describe the previous build, not the new one.
 
-## Compilar e validar (outro modelo)
+## Build and validate (handoff to the other model)
 
-1. Atualizar a copia de trabalho para a revisao desta renomeacao. Nao misturar artefactos `.build` anteriores; usar uma pasta de compilacao nova. Os nomes de todos os imports, targets e filtros de testes mudaram.
+1. Update the working copy to this rename revision. Do not mix in old `.build` artifacts; use a fresh build directory. All imports, targets and test filters have new names.
 2. `scripts\build-windows.cmd build --build-system native --build-tests`
-3. Testar `LumiereCoreTests`, `LumierePlatformTests`, `LumiereProvidersTests`, `LumiereRuntimeTests` e `LumiereWindowsTests`; documentar qualquer exclusao. Testar especialmente variantes da palavra de ativacao, nomes das janelas, paths, preferencias e mutex de instancia. Confirmar a regressao anteriormente excluida.
-4. Compilar `--product LumiereWinApp`, preparar o instalador com `scripts/package-windows.ps1` e confirmar que o ficheiro distribuido e `Lumiere.exe`. Validar a interface, audio e voz PT-PT na configuracao autorizada. A dependencia estatica Sherpa e pesos continuam pendentes de aprovacao/revisao; nao ativar fallback silencioso.
-5. Confirmar que os recursos do instalador, os logs, as mensagens, o binario e a interface da aplicacao nao identificam a marca anterior. A licenca e atribuicao legal devem continuar presentes.
+3. Test `LumiereCoreTests`, `LumierePlatformTests`, `LumiereProvidersTests`, `LumiereRuntimeTests` and `LumiereWindowsTests`; document any exclusions. Pay particular attention to wake-word variants, window names, paths, preferences and the instance mutex. Check the regression previously excluded.
+4. Build `--product LumiereWinApp`, prepare the installer with `scripts/package-windows.ps1` and confirm that the distributed file is `Lumiere.exe`. Validate the interface, audio and PT-PT speech in the authorized configuration. The static Sherpa dependency and model weights still await approval/review; do not enable a silent fallback.
+5. Check that the installer resources, logs, messages, binary and application interface no longer use the previous brand. The license and legal attribution must remain present.
 
-Nao foi compilada nem executada a aplicacao nesta ronda; as contagens do relatorio anterior nao validam a renomeacao. Nenhum dado pessoal, instalacao existente ou chave do utilizador foi alterado.
+The application was neither built nor run in this round; the previous report's counts do not validate the rename. No personal data, existing installation or user key was changed.
 
-## Verificacao efetuada
+## Checks performed
 
-- SwiftPM `dump-package`, com o wrapper Windows do projeto, reconhece o pacote Lumiere e todos os targets e produtos Windows renomeados; nao foi compilado o produto. A invocacao Swift direta sem inicializar MSVC nao tinha stdlib.h; o wrapper resolveu a configuracao.
-- Inventario: 1 467 ficheiros da base, mais este relatorio; nenhum caminho com a marca anterior. Nenhuma ocorrencia nos modulos de codigo, testes, scripts, recursos, ferramentas, benchmarks ou workflow. As excecoes sao NOTICE, creditos do README e documentos de proveniencia/historico.
-- LICENSE, NOTICE e AppIcon.ico Windows comparados byte a byte com a copia original. JSONL de 262 entradas validado. Recursos DS_Store e ICNS reabertos nos leitores de formato.
-- Fechar qualquer instancia QA anterior antes da proxima instalacao: o mutex e nomes de classes mudaram.
+- SwiftPM `dump-package`, run with the project's Windows wrapper, recognized the Lumiere package and all renamed Windows targets and products. The product was not built. Running Swift directly without initializing MSVC could not find stdlib.h; the wrapper supplied the correct configuration.
+- Inventory: 1,467 baseline files plus this report; no path contains the old brand. No occurrences in code modules, tests, scripts, resources, tools, benchmarks or the workflow. The exceptions are NOTICE, README credits and provenance/history documents.
+- LICENSE, NOTICE and the Windows AppIcon.ico were checked byte for byte against the original copy. A JSONL file with 262 entries was validated. DS_Store and ICNS resources were reopened in their respective format readers.
+- Close any previous QA instance before the next installation: the mutex and class names have changed.

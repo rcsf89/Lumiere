@@ -1,25 +1,25 @@
 # TapBench
 
-Mede a torneira do Core Audio (`SystemAudioTap`), que dá ao app o som que o Mac está tocando com uma permissão só de áudio. Só para quem desenvolve.
+Measures the Core Audio tap (`SystemAudioTap`), which gives the app access to Mac playback with audio-only permission. For developers only.
 
-`Sources/TapBench/FromTheApp` tem links para os arquivos do app, então a bancada mede o código de verdade.
+`Sources/TapBench/FromTheApp` links to app files, so the benchmark measures production code.
 
 ```sh
 bench/TapBench/run.sh 20
 ```
 
-**Na primeira vez o macOS pergunta se pode**: esteja na frente do Mac e clique em "Permitir". Compilar de novo com mudanças troca a assinatura, e o macOS pode perguntar outra vez. O `run.sh` monta um app pequeno porque, aberta direto no terminal, a permissão seria do terminal.
+**On the first run, macOS asks for permission.** Be at the Mac and click “Permitir” (Allow). Rebuilding with changes alters the signature and macOS may ask again. `run.sh` assembles a small app because running directly in the terminal would assign the permission to the terminal.
 
-Deixe uma música tocando em outro app. No meio, mude o volume e a saída de som (caixa, fone) para ver o que acontece. Nada é gravado: só números, na tela e em `~/.lumiere-build/tap-bench/last-run.txt`.
+Leave music playing in another app. Partway through, change the volume and audio output (speaker, headphones) to see what happens. Nothing is recorded: only numbers are shown on screen and in `~/.lumiere-build/tap-bench/last-run.txt`.
 
-| Linha | Significado |
+| Line | Meaning |
 |---|---|
-| `Open after` | quanto demorou para ligar; na primeira vez pode incluir a espera pelo clique |
-| `first block`, `first sound` | quando chegou o primeiro bloco e o primeiro som que não é zero |
-| `blocks`, `sizes` | quantos blocos e de quantos quadros |
-| `level` de cada segundo | o nível; compare com `gain` ao mudar o volume: o filtro conta com um nível que **não** muda junto |
-| `holes`, `overlaps` | blocos que não começam onde o anterior acabou (mais de 1 ms) |
-| `time jumps` | vezes em que a hora pulou mais de 20 ms, o limite do app |
-| `delay` | do primeiro quadro do bloco até ele chegar ao app; o microfone espera no máximo 120 ms |
+| `Open after` | Time to start; the first run may include time waiting for the click |
+| `first block`, `first sound` | When the first block and first nonzero sound arrived |
+| `blocks`, `sizes` | Number of blocks and frames per block |
+| Per-second `level` | Signal level; compare with `gain` when changing volume: the filter expects a level that does **not** change with it |
+| `holes`, `overlaps` | Blocks whose start differs from the previous block's end by more than 1 ms |
+| `time jumps` | Number of clock jumps exceeding 20 ms, the app's limit |
+| `delay` | Time from the block's first frame until delivery to the app; the microphone waits up to 120 ms |
 
-`only zeros` com música tocando quer dizer que a permissão foi negada.
+`only zeros` while music is playing means permission was denied.

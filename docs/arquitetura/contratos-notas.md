@@ -1,49 +1,49 @@
-# Notas de implementação dos contratos
+# Contract implementation notes
 
-Data: 19/12/2026. Decisões tomadas onde [`contratos.md`](contratos.md) tinha lacunas, sem alterar o desenho principal.
+Date: 19/12/2026. These decisions fill gaps in [`contratos.md`](contratos.md) without changing the overall design.
 
-## Tipos do modelo
+## Model types
 
-- **`DecisionQuestion`** é uma `struct` com `instructions`, `criteria` e o enum aninhado `Kind` (`noul`, `choice`, `score`, `box`). Os campos ficam explícitos e o tipo continua `Hashable`, `Codable` e `Sendable`.
-- **Versão do sistema:** `HardwareInfo.osVersion` usa o tipo portátil `OSVersion` (`major`, `minor`, `patch`), em vez de `OperatingSystemVersion`, para manter `Codable`, `Hashable` e `Sendable` no núcleo portátil.
-- **`AccessibilityChange`** tem `kind`, `app`, `element` e `at`, com os tipos `treeChanged`, `focusChanged`, `valueChanged`, `windowCreated`, `windowClosed`, `applicationActivated` e `applicationDeactivated`.
-- **`HighlightStyle`** é um enum portátil (`outline`, `fill`, `pulse`), sem cor específica de plataforma.
-- **Identificadores:** `DisplayID`, `ElementID`, `ProviderID` e `SecretRef` codificam como um único valor JSON (`string` ou número), para fixtures e MCP ficarem legíveis.
-- **`Rect.contains`** inclui as bordas máximas, ao contrário da convenção do `CGRect`. Testes e fixtures AX dependem disso.
+- **`DecisionQuestion`** is a `struct` with `instructions`, `criteria` and a nested `Kind` enum (`noul`, `choice`, `score`, `box`). The fields are explicit and the type remains `Hashable`, `Codable` and `Sendable`.
+- **OS version:** `HardwareInfo.osVersion` uses portable `OSVersion` (`major`, `minor`, `patch`) rather than `OperatingSystemVersion`, keeping the portable core `Codable`, `Hashable` and `Sendable`.
+- **`AccessibilityChange`** has `kind`, `app`, `element` and `at`. Its kinds are `treeChanged`, `focusChanged`, `valueChanged`, `windowCreated`, `windowClosed`, `applicationActivated` and `applicationDeactivated`.
+- **`HighlightStyle`** is a portable enum (`outline`, `fill`, `pulse`) with no platform-specific color.
+- **Identifiers:** `DisplayID`, `ElementID`, `ProviderID` and `SecretRef` encode as a single JSON value (a `string` or number) to keep fixtures and MCP readable.
+- **`Rect.contains`** includes the maximum edges, unlike `CGRect`. Tests and AX fixtures depend on this.
 
-## Linhas canônicas
+## Canonical lines
 
-- Para os casos sem exemplo em `contratos.md` §3.1, as formas são `move x,y`, `drag x1,y1 x2,y2`, `activate "Nome" bundle-id pid` (ou `-` sem bundle ID), `element-action @id "AXPress"` e `set-value @id "valor"`. O alvo focado é `focused`; elementos são `@id`. Modificadores saem na ordem estável `ctrl+opt+shift+cmd+fn`.
-- **Entrada inválida não derruba o processo,** porque ações também vêm do planejador, de JSON e do MCP. `KeyCombo.init` lança `LumiereError.invalidInput` para tecla desconhecida; `Action` tem `validate() throws`; `line` é um getter que lança; `init?(line:)` devolve `nil`; o `Decodable` falha com `DecodingError.dataCorrupted` (espera negativa, `click` com `count == 0`, URL relativa, chave desconhecida, coordenada não finita).
-- O tokenizer preserva se um token estava entre aspas, o que distingue bundle `nil` (`-`) do bundle literal `"-"` e permite `ElementID` vazio ou com espaços.
+- For cases without an example in `contratos.md` §3.1, the forms are `move x,y`, `drag x1,y1 x2,y2`, `activate "Nome" bundle-id pid` (or `-` without a bundle ID), `element-action @id "AXPress"` and `set-value @id "valor"`. The focused target is `focused`; elements use `@id`. Modifiers are emitted in the stable order `ctrl+opt+shift+cmd+fn`.
+- **Invalid input must not crash the process:** actions also come from the planner, JSON and MCP. `KeyCombo.init` throws `LumiereError.invalidInput` for unknown keys; `Action` has `validate() throws`; `line` is a throwing getter; `init?(line:)` returns `nil`; `Decodable` fails with `DecodingError.dataCorrupted` (negative wait, `click` with `count == 0`, relative URL, unknown key, non-finite coordinate).
+- The tokenizer preserves whether each token was quoted. This distinguishes a `nil` bundle (`-`) from the literal bundle `"-"` and supports an empty `ElementID` or one containing spaces.
 
-## Registro de provedores e configuração
+## Provider registry and configuration
 
-- O roteamento do `ProviderRegistry` usa a conformidade de protocolo como critério de tipo; `kind` é só descritivo. Um candidato de maior prioridade que não conforma o protocolo não bloqueia o fallback.
-- `register(_:priority:)` registra como habilitado; há também `register(_:priority:enabled:)` e `setEnabled(_:id:kind:)`. Empates de prioridade são resolvidos pela ordem de registro.
-- `EnvironmentSecretStore` devolve `nil` para referências fora do mapa documentado; escrever ou remover lança `LumiereError.unsupported`. `status(for:)` distingue `unmapped`, `missing(variable:)` e `present(variable:)` sem expor o segredo.
+- `ProviderRegistry` routes by protocol conformance; `kind` is descriptive only. A higher-priority candidate that does not conform does not block fallback.
+- `register(_:priority:)` registers an enabled provider; `register(_:priority:enabled:)` and `setEnabled(_:id:kind:)` are also available. Ties are resolved by registration order.
+- `EnvironmentSecretStore` returns `nil` for references outside the documented map; writing or removing throws `LumiereError.unsupported`. `status(for:)` distinguishes `unmapped`, `missing(variable:)` and `present(variable:)` without exposing the secret.
 
-## Segredos e HTTP
+## Secrets and HTTP
 
-- `Secret` implementa `CustomReflectable` sem filhos, então `Mirror` e `dump` não expõem o valor.
-- `HTTPRequest` e `HTTPResponse` têm `description`, `debugDescription` e `customMirror` redigidos e resumem o corpo como contagem de bytes.
-- O `Encodable` de `HTTPRequest` redige os cabeçalhos sensíveis. A codificação perde informação de propósito: uma requisição decodificada não deve ser reenviada. O corpo é preservado para fixtures, então o JSON codificado não é seguro para log quando o corpo tem dados da pessoa.
-- O `Redactor` cobre cabeçalhos com `key`, `token`, `secret`, `password`, `auth` e `cookie`, esquemas `Bearer`, `Basic` e `Token`, pares `nome=valor` e campos JSON. A redação de atribuições roda antes da redação de esquemas.
-- `URLSessionTransport` usa uma única `URLSession` e um delegado interno, porque `URLSession.bytes(for:)` não existe no `FoundationNetworking` do Linux. `send` devolve status e corpo mesmo fora de 2xx; `stream` termina com `LumiereError.http`, com preview redigido.
-- `StderrLogSink` redige categoria e mensagem e escapa quebras de linha, para uma linha por entrada e sem injeção de entrada falsa.
+- `Secret` implements `CustomReflectable` with no children so that `Mirror` and `dump` do not expose its value.
+- `HTTPRequest` and `HTTPResponse` redact `description`, `debugDescription` and `customMirror` and summarize the body as a byte count.
+- The `Encodable` implementation for `HTTPRequest` redacts sensitive headers. Encoding is intentionally lossy: a decoded request must not be sent again. The body is preserved for fixtures, so encoded JSON is unsafe to log if the body contains user data.
+- `Redactor` covers headers containing `key`, `token`, `secret`, `password`, `auth` and `cookie`; the `Bearer`, `Basic` and `Token` schemes; `nome=valor` pairs; and JSON fields. Assignments are redacted before schemes.
+- `URLSessionTransport` uses one `URLSession` and an internal delegate because `URLSession.bytes(for:)` is unavailable in Linux `FoundationNetworking`. `send` returns status and body even outside 2xx; `stream` ends with `LumiereError.http` and a redacted preview.
+- `StderrLogSink` redacts the category and message and escapes line breaks, ensuring one line per entry and preventing forged entries.
 
-## Streams, permissões e erros
+## Streams, permissions and errors
 
-- `SpeechToTextSession.transcripts` é o único stream da sessão; `finishInput()` encerra só o enunciado atual, e `cancel()` encerra o stream. `AudioInput.level` e `InputDriver.userActivity` são broadcast: cada acesso cria um stream independente.
-- `FakeScreenSource` emite quadros com `changeRatio == nil`, porque `nil` significa que a mudança não foi calculada.
-- `PermissionStatus.unknown` é fail-closed: quem chama exige `granted` explícito.
-- `LumiereError.system(operation:code:)` leva um rótulo estável e o código do sistema (por exemplo, `keychain.write` e o `OSStatus`), sem segredo nem conteúdo do keychain.
+- `SpeechToTextSession.transcripts` is the session's only stream; `finishInput()` ends only the current utterance, while `cancel()` ends the stream. `AudioInput.level` and `InputDriver.userActivity` broadcast: each access creates an independent stream.
+- `FakeScreenSource` emits frames with `changeRatio == nil`, because `nil` means the change was not calculated.
+- `PermissionStatus.unknown` fails closed: callers require an explicit `granted`.
+- `LumiereError.system(operation:code:)` carries a stable label and the system code (for example `keychain.write` and the `OSStatus`), with no secret or keychain contents.
 
-## Guardrail de portabilidade
+## Portability guardrail
 
-`scripts/check-portable.sh` procura imports proibidos no texto bruto e numa cópia sem comentários, inclusive depois de `;` ou com o módulo na linha seguinte. Ele também falha com `precondition(`, `preconditionFailure(` ou `fatalError(` nos alvos portáteis; a exceção exige `// portable-allow-trap: <motivo>` na mesma linha ou na de cima. Um falso positivo é preferível a um bypass.
+`scripts/check-portable.sh` looks for prohibited imports both in raw text and in a copy stripped of comments, including after `;` or with the module on the next line. It also fails on `precondition(`, `preconditionFailure(` or `fatalError(` in portable targets; exceptions require `// portable-allow-trap: <motivo>` on the same line or the line above. A false positive is preferable to a bypass.
 
-## Compatibilidade
+## Compatibility
 
-- O alvo mínimo é o macOS 14. O STT da Apple fica atrás de `@available(macOS 26, *)`; antes disso, o registro omite esse provedor.
-- Tool calling não faz parte do contrato de `GeneratorProvider` usado pelo planejador, que trabalha só com linhas canônicas.
+- The minimum target is macOS 14. Apple STT is guarded by `@available(macOS 26, *)`; on earlier versions the registry omits that provider.
+- Tool calling is not part of the planner's `GeneratorProvider` contract; the planner works only with canonical lines.

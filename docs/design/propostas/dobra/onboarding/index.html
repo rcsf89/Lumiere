@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lumiere · Primeiros passos</title>
+<title>Lumiere · Getting started</title>
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:light;--ink:#191c21;--sub:#53585e;--blue:#0564df;--green:#16754b;--hair:#17233121;--soft:#26364d0c;--paper:#fffefa;--glass:#fafbfbd9;--rim:#ffffffdb}
@@ -83,7 +83,7 @@ kbd.pressed{transform:translateY(5px);box-shadow:0 1px #999;color:var(--blue)}
 <path fill="#71928b" d="M0 410Q164 426 396 565T1200 407V800H0Z"/>
 <path fill="url(#pine)" d="M0 720C310 530 791 727 1200 488V800H0Z"/>
 <path fill="#263f42" d="M0 510Q135 625 500 720T1200 650V800H0Z"/></svg>
-<nav><b>Lumiere</b><div class="notch"></div><span>Simulação local</span></nav>
+<nav><b>Lumiere</b><div class="notch"></div><span>Local simulation</span></nav>
 <div id="fly" aria-hidden="true">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"  role="img" aria-label="Lumiere · Dobra">
 <defs><filter id="fog2" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2"/></filter>
@@ -136,17 +136,17 @@ kbd.pressed{transform:translateY(5px);box-shadow:0 1px #999;color:var(--blue)}
 </svg></div>
 <canvas id="drop" width="360" height="232" style="width:180px;height:116px" aria-hidden="true"></canvas>
 <main id="panel" inert>
-<header><button id="close" aria-label="Fechar">×</button><div id="brand"></div><div id="dots" role="img"></div></header>
+<header><button id="close" aria-label="Close">×</button><div id="brand"></div><div id="dots" role="img"></div></header>
 <section aria-live="polite"></section>
-<footer><button id="back">Voltar</button><div class="spacer"></div><button id="skip"></button><button id="next"></button></footer>
+<footer><button id="back">Back</button><div class="spacer"></div><button id="skip"></button><button id="next"></button></footer>
 </main>
-<aside><button id="again">Repetir abertura</button><button id="theme">Aparência escura</button></aside>
+<aside><button id="again">Replay opening</button><button id="theme">Dark appearance</button></aside>
 <template id="welcome">
-<div class="hero" aria-label="Demonstração do cursor marcando Café na lista de compras" role="img">
-<div class="pill">Marque o café na lista</div>
+<div class="hero" aria-label="Demo of the cursor checking off coffee on a shopping list" role="img">
+<div class="pill">Check off coffee on the list</div>
 <div class="sheet back"></div>
-<div class="sheet"><strong>Compras</strong>
-<div class="item"><i></i>Pão de queijo</div><div class="item" id="coffee"><i>✓</i><span>Café</span></div><div class="item"><i></i>Laranjas</div></div>
+<div class="sheet"><strong>Shopping</strong>
+<div class="item"><i></i>Cheese bread</div><div class="item" id="coffee"><i>✓</i><span>Coffee</span></div><div class="item"><i></i>Oranges</div></div>
 <svg class="fruit" viewBox="0 0 100 118">
 <defs><radialGradient id="orange" cx=".32" cy=".24" r=".8"><stop stop-color="#ffdb64"/><stop offset=".56" stop-color="#ffa417"/><stop offset="1" stop-color="#e55a0b"/></radialGradient></defs>
 <circle cx="50" cy="70" r="45" fill="url(#orange)"/><path stroke="#78532f" stroke-width="4" d="M54 33l-8-20"/><path fill="#3e884c" d="M51 26Q57 4 93 7Q83 34 51 26"/><path fill="#67ad60" d="M51 26Q57 4 93 7Z"/>

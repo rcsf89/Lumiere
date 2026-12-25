@@ -1,23 +1,23 @@
-# Navegação semântica: paridade Mac / Windows
+# Semantic navigation: Mac/Windows parity
 
-Revisão estática do motor e dos adaptadores (sem compilar nem executar).
+Static review of the engine and adapters (no build or execution).
 
-## O que já existe no Windows
+## What Windows already supports
 
-- A bridge UI Automation expõe Tab, TabItem, MenuBar, Menu e MenuItem nas funções comuns. A leitura de TabStrip usa os separadores visíveis e os estados de selecção; reconhece grupos nas páginas web, distintos dos separadores do navegador.
-- TabCommands reconhece «separador» e «separadores», bem como os atalhos de navegação por posição. KnownApplications contém os executáveis dos navegadores Windows. WindowsInputDriver.windowsChord já traduz ctrl+cmd+f em F11 e os atalhos de navegação e encerramento conhecidos.
-- A autorização de acções da sessão gráfica continua vinculada à janela observada (PID, identificador e geometria), ao elemento e ao mecanismo de confirmação.
+- The UI Automation bridge exposes Tab, TabItem, MenuBar, Menu and MenuItem through the common functions. TabStrip reads visible tabs and their selection state; it recognizes tab groups within web pages as distinct from the browser's own tabs.
+- TabCommands recognizes “separador” and “separadores” and positional navigation shortcuts. KnownApplications contains the Windows browser executables. WindowsInputDriver.windowsChord already maps ctrl+cmd+f to F11 and translates the known navigation and close shortcuts.
+- Graphical-session action authorization remains bound to the observed window (PID, identifier and geometry), the element and the confirmation mechanism.
 
-## Melhoria desta ronda
+## Improvements in this round
 
-- ScreenIntentResolver reconhece os nomes PT-PT de ecrã inteiro e ecrã completo. No Windows, uma entrada correspondente, visível na árvore da própria janela, sob um menu de primeiro nível, pode ser convertida num passo de acção normal. Não é uma chamada directa de mutação pelo encaminhador. Exige árvore não truncada, PID concordante, título exacto normalizado, geometria e AXPress; uma correspondência ambígua não é executada por esse atalho. Não abre menus ocultos, não visita submenus nem usa a árvore de outra aplicação.
-- O adaptador nativo trata AXPress sobre um TabItem como uma selecção UIA real. Um elemento desactivado, fora do ecrã ou sem padrão SelectionItem é recusado; nunca passa para Invoke/Toggle como alternativa. Após Select, confirma o estado se possível; uma falha depois do envio é devolvida como resultado incerto, não como ausência de tentativa.
-- Mantém-se o percurso de segurança comum, incluindo a exigência de confirmação da selecção antes de uma acção de fechar subsequente. Não se alterou a política de consentimento, nem a interface de credenciais.
+- ScreenIntentResolver recognizes the PT-PT names “ecrã inteiro” and “ecrã completo” for full screen. On Windows, a matching entry visible in the window's own tree beneath a top-level menu can become a normal action step. The router does not call a mutation directly. The shortcut requires an untruncated tree, a matching PID, an exact normalized title, geometry and AXPress; it does not execute ambiguous matches. It does not open hidden menus, visit submenus or use another application's tree.
+- The native adapter treats AXPress on a TabItem as a real UIA selection. An element that is disabled, off screen or lacks the SelectionItem pattern is rejected; there is no fallback to Invoke/Toggle. After Select, it checks the state when possible. A failure after dispatch is reported as an uncertain result, not as though there had been no attempt.
+- The common safety path is retained, including the requirement to confirm selection before a subsequent close action. Neither the consent policy nor the credentials interface was changed.
 
-## O que ainda não deve ser anunciado como portado
+## What must not yet be advertised as ported
 
-1. **AXMenuCommand**: no Mac, procura os itens directos de menus que ainda não foram abertos e envia AXPress com uma janela temporal limitada. O router comum chama o adaptador directamente. Não basta injectá-lo no Windows: abrir menus UIA ou invocar um item em pesquisa necessita de passos com identidade, cancelamento e autorização comprovados. A melhoria actual só usa itens já visíveis.
-2. **AXTabSearchSurface / TabSearch**: no Mac, usa a pesquisa nativa de separadores Chromium, o foco do campo e as linhas vizinhas; envia teclas de pesquisa e depois confirma o destino. A sessão Windows não fornece esse adaptador. Falta distinguir páginas web normais de superfícies internas (incluindo os processos/elementos UIA diferentes), ancorar foco e janela durante a operação e comprovar a selecção antes de fechar. Não simular Ctrl+Shift+A ou enviar texto até ter essa prova.
-3. **AXNewItemMenuProbe**: o Mac verifica comandos de criação nos menus, incluindo a alternativa de menus quando atalhos não são adequados. A sessão Windows não lhe fornece equivalente. Falta uma pesquisa limitada, sem efeitos de navegação e com associação inequívoca à janela antes de sugerir criação.
+1. **AXMenuCommand**: on Mac it finds direct items in unopened menus and sends AXPress within a limited time window. The common router calls the adapter directly. Simply injecting it on Windows is not enough: opening UIA menus or invoking a search result needs steps with verified identity, cancellation and authorization. The current improvement only uses items that are already visible.
+2. **AXTabSearchSurface / TabSearch**: on Mac this uses native Chromium tab search, field focus and adjacent rows; it sends search keystrokes and then checks the target. The Windows session does not provide this adapter. It must distinguish ordinary web pages from internal surfaces (including different UIA processes/elements), anchor the focus and window throughout the operation, and verify selection before closing. Do not simulate Ctrl+Shift+A or send text until that evidence is available.
+3. **AXNewItemMenuProbe**: Mac checks menus for creation commands, including the menu alternative when shortcuts are unsuitable. The Windows session has no equivalent. It needs a bounded search with no navigation side effects and an unambiguous window association before it can suggest creating anything.
 
-Estes percursos precisam de validação posterior com aplicações Windows reais: Edge, Chrome, Firefox, Explorador e aplicações com menus nativos e WinUI; menus fechados, árvore incompleta, nomes repetidos, mudanças de foco, recusa/Stop e selecção incerta são casos essenciais. Esta ronda não corre nenhum deles.
+These paths need later validation against real Windows applications: Edge, Chrome, Firefox, Explorer and applications with native menus and WinUI. Essential cases include closed menus, an incomplete tree, repeated names, focus changes, refusal/Stop and uncertain selection. None was run in this round.

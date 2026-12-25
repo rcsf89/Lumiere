@@ -1,27 +1,27 @@
-# Roteador de turno
+# Turn router
 
-`Sources/LumiereRuntime/Routing/`: `RouteDecision.swift` (tipos), `DecisionBatchBuilder.swift` (monta e interpreta o lote) e `TurnRouterEngine.swift` (fluxo).
+`Sources/LumiereRuntime/Routing/`: `RouteDecision.swift` (types), `DecisionBatchBuilder.swift` (constructs and interprets the batch), and `TurnRouterEngine.swift` (flow).
 
-## Fluxo
+## Flow
 
-1. O FastPath decide sobre a transcrição final: executa local ou ignora.
-2. Se o caso pede decisão, vai **um único** `DecisionRequest` com todas as perguntas, nunca uma chamada por pergunta. A resposta vira passos, planejador ou "ignorar".
-3. Caso contrário, o planejador em streaming.
+1. FastPath evaluates the final transcript: execute locally or ignore.
+2. If a decision is needed, send **one** `DecisionRequest` containing all questions, never one call per question. The answer produces steps, routes to the planner, or returns “ignore”.
+3. Otherwise use the streaming planner.
 
-Para clicar, a decisão devolve uma caixa normalizada (`target_box`), convertida em ponto global com a geometria do **mesmo** quadro que gerou a imagem. Sem caixa válida (finita, dentro de [0, 1], não invertida) ou sem geometria, o turno vai ao planejador. Nunca se chuta um clique. A imagem só é enviada a provedores que a aceitam.
+For a click, the decision returns a normalized box (`target_box`), converted to a global point with the geometry of the **same** frame that produced the image. Without a valid box (finite, within [0, 1], not inverted) or geometry, route to the planner. Never guess a click. Only providers that accept images receive them.
 
-## Falhas
+## Failures
 
-- A decisão tem orçamento de tempo. Estourado, a chamada é abandonada sem esperar um provedor que ignore cancelamento (`DecisionRaceGate`) e o turno cai no planejador.
-- Sem gerador, a resposta é "não consigo decidir". Sem chave nenhuma, o modo é só local, e nada é promovido a execução local.
-- Cancelamento de quem chamou propaga; um `.cancelled` espontâneo do provedor é falha comum.
+- The decision has a time budget. On expiry, abandon the call without waiting for a provider that ignores cancellation (`DecisionRaceGate`), and route to the planner.
+- Without a generator the answer is “não consigo decidir”. With no keys at all, the mode is local-only; nothing is promoted to local execution.
+- Caller cancellation propagates; a spontaneous `.cancelled` from a provider is an ordinary failure.
 
-## Especulação
+## Speculation
 
-Sobre a transcrição parcial roda só o FastPath, que nunca executa; o pedido à decisão ou ao planejador pode ser pré-montado. O reaproveitamento exige texto normalizado idêntico ao final: completar o último token não é seguro, porque o payload embute o parcial. A fração do enunciado já falada não é medida em produção.
+Only FastPath runs on the partial transcript; it never executes. Decision or planner requests may be preassembled. Reuse requires normalized text identical to the final transcript: completing the last token is not safe because the payload embeds the partial. Production does not measure the fraction of the utterance already spoken.
 
-## Privacidade no lote de decisão
+## Privacy in the decision batch
 
-- Campo seguro ou oculto é detectado pela união dos sinais (metadados da observação, política de valor do observador, classificador de superfície, redator). Dele nunca saem `value`, `placeholder` nem `help`.
-- Todo texto enviado passa pelo `PrivacyRedactor`, inclusive nome do app e enunciado.
-- Aspas e quebras de linha são escapadas, para um rótulo não forjar uma linha de elemento.
+- A secure or hidden field is detected by combining signals (observation metadata, observer value policy, surface classifier, redactor). Its `value`, `placeholder`, and `help` are never sent.
+- All outbound text passes through `PrivacyRedactor`, including the app name and utterance.
+- Quotes and line breaks are escaped so a label cannot forge an element line.

@@ -1,27 +1,27 @@
-# Verificação no app real (modo de teste automatizado)
+# Verification in the real app (automated test mode)
 
-Prova uma mudança no app empacotado, num Mac de bancada acessado por SSH.
+Verifies a change in the packaged app on a test Mac accessed over SSH.
 
-## Uso
+## Usage
 
-1. `zsh scripts/package-app.sh` (sem `--install`).
+1. `zsh scripts/package-app.sh` (without `--install`).
 2. `sh scripts/verify-app.sh <host> "abre a Calculadora"`.
-3. Conferir `before.png`, `after.png`, `result.json` e `log.txt` na pasta do relatório.
+3. Inspect `before.png`, `after.png`, `result.json`, and `log.txt` in the report folder.
 
-As opções e os códigos de saída estão no cabeçalho de [`scripts/verify-app.sh`](../../../scripts/verify-app.sh). Os testes do script ficam em `scripts/tests/verify-app-test.sh`.
+Options and exit codes are in the header of [`scripts/verify-app.sh`](../../../scripts/verify-app.sh). Script tests are in `scripts/tests/verify-app-test.sh`.
 
-## Por que é assim
+## Rationale
 
-- **Sem porta nem socket.** O modo só liga com `LUMIERE_AGENT_TEST=1` mais os argumentos `--agent-test-command` e `--agent-test-report`. É uma execução única pelo mesmo caminho do "Digitar comando…".
-- **Nunca aprova confirmação.** A interface do hospedeiro de teste só tem `stop()`. Ao pedir confirmação, o app captura a tela e encerra com `awaitingConfirmation`.
-- **Portões reais.** O roteiro de decisão e planejamento (`LUMIERE_AGENT_TEST_PROVIDER`) passa pelo roteador e pelo `SafetyStepGate` de produção, sem rede e sem custo.
-- **Teto de tempo ponta a ponta** (padrão 60 s, máximo 600 s), que vale também para captura, `stop()` e diário travados.
-- **Relatório sem segredos.** As ações vêm do diário saneado, fala e transcrição não entram, e todo texto passa pelos redatores. O redator padrão não mascara e-mail, telefone nem nome: não use dados pessoais nos comandos.
-- **Chaves (`--keys`)** vêm de `~/.config/lumiere/keys.env` (arquivo regular, `0600`, do próprio usuário), só em memória, somente leitura e com no máximo 3 chamadas pagas por execução.
-- **Uma verificação por bancada** (lock no host). O app copiado fica em `~/.lumiere-build/verify/`; a instalação em `~/Applications` não é tocada.
-- O TestHost não repassa variáveis de ambiente, por isso o script grava um `launch.sh` que faz `exec` do app, e as permissões usadas são as do TestHost. Com o lançador `open`, o app precisa das próprias permissões.
+- **No port or socket.** The mode activates only with `LUMIERE_AGENT_TEST=1` plus `--agent-test-command` and `--agent-test-report`. It is a single run through the same path as “Digitar comando…”.
+- **Never approves confirmation.** The test host's interface exposes only `stop()`. When confirmation is requested, the app captures the screen and exits with `awaitingConfirmation`.
+- **Real gates.** Scripted decision and planning (`LUMIERE_AGENT_TEST_PROVIDER`) pass through the production router and `SafetyStepGate`, offline and at no cost.
+- **End-to-end timeout** (default 60 s, maximum 600 s) covers even a stuck capture, `stop()`, or journal.
+- **Report without secrets.** Actions come from the sanitized journal; speech and transcripts are not included, and all text passes through redactors. The default redactor does not mask email addresses, phone numbers, or names: do not use personal data in commands.
+- **Keys (`--keys`)** come from `~/.config/lumiere/keys.env` (regular file owned by the user, mode `0600`), read-only and in memory only, with at most 3 paid calls per run.
+- **One verification per machine** (host lock). The copied app lives in `~/.lumiere-build/verify/`; the installation in `~/Applications` is untouched.
+- TestHost does not forward environment variables, so the script writes a `launch.sh` that uses `exec` to run the app with TestHost's permissions. With the `open` launcher, the app needs its own permissions.
 
-## Observações
+## Notes
 
-- O macOS 27 pode pedir de novo a confirmação de captura de tela durante uma verificação. Quem responde é a pessoa; a automação não clica.
-- Um app que trava sem gravar o relatório deixa o log bruto, sem redação, no host; o script o descarta na volta.
+- macOS 27 may request screen-capture approval again during verification. A person responds; automation does not click.
+- If the app hangs without writing the report, its raw, unredacted log stays on the host. The script discards it on return.

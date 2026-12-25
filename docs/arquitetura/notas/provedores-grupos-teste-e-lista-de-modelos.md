@@ -1,30 +1,30 @@
-# Provedores: grupos, teste de conexão e lista de modelos
+# Providers: groups, connection tests, and model lists
 
-O arquivo `providers.json` e as regras de validação estão em [`../configuracao.md`](../configuracao.md). Aqui fica o que a tela de provedores usa.
+See [`../configuracao.md`](../configuracao.md) for `providers.json` and its validation rules. This note covers the provider settings screen.
 
-## Grupos e ordem
+## Groups and order
 
-Os provedores aparecem em três grupos: **Decisão** (obrigatório), **Texto** e **Voz**. Dentro de cada um há um principal e reservas. O número `priority` continua no arquivo, mas não aparece; `move(providerID:toIndex:)` reescreve só o grupo afetado. O esquema não mudou, então arquivos antigos carregam sem migração.
+Providers appear in three groups: **Decision** (required), **Text**, and **Voice**. Each has a primary and backups. The numeric `priority` remains in the file but is hidden in the UI; `move(providerID:toIndex:)` rewrites only the affected group. The schema did not change, so older files load without migration.
 
-Há presets prontos e dois tipos genéricos (compatível com OpenAI e com Anthropic), que podem se repetir. O identificador gerado não tem dígitos (duplicatas ganham `-b`, `-c`…), porque dígitos faziam a referência da chave parecer um segredo para a heurística. A chave nunca entra no arquivo, só a referência `provider.<id>.apiKey`.
+There are presets and two repeatable generic types (OpenAI-compatible and Anthropic-compatible). Generated identifiers contain no digits (duplicates get `-b`, `-c`, etc.) because digits made key references look like secrets to the heuristic. Only the reference `provider.<id>.apiKey` is written to the file, never the key.
 
-## Testar conexão
+## Connection test
 
-- O teste padrão é uma consulta barata à lista de modelos, com prazo de 10 s. O endereço passa pelo mesmo validador da persistência **antes** de a chave ser lida: endereço inválido não gera requisição.
-- **Jev não tem consulta gratuita.** O teste padrão não chama a rede; a chamada real é uma ação separada, rotulada "pode custar centavos", e só roda por clique.
-- O relatório traz uma categoria fechada de falha (chave recusada, sem saldo, endereço não encontrado, pedido recusado, limite de taxa, erro do servidor, prazo etc.) e uma mensagem em português, sem segredos. Em recusa, o motivo vem do corpo da resposta, cortado e redigido.
-- Cada provedor mostra "Chave salva", "Testado e funcionando" ou "Falhou no último teste". Salvar chave nova ou mudar modelo, tipo ou endereço apaga o resultado. Só códigos fechados são persistidos.
+- The default test makes an inexpensive model-list request with a 10 s deadline. The address goes through the same validator used for persistence **before** the key is read. An invalid address produces no request.
+- **Jev has no free query.** The default test makes no network call. The actual request is a separate action labeled “pode custar centavos”; it runs only on click.
+- The report returns one of a fixed set of failure categories (key rejected, no balance, address not found, request refused, rate limit, server error, timeout, etc.) and a Portuguese message without secrets. For refusals, the reason comes from the truncated, redacted response body.
+- Each provider shows “Chave salva”, “Testado e funcionando”, or “Falhou no último teste”. Saving a new key or changing model, type, or address clears the result. Only predefined codes are persisted.
 
-## Lista de modelos
+## Model lists
 
-A lista é opcional: quando não há, a tela oferece campo livre.
+Listing is optional. When unavailable, the screen offers free text.
 
-| Provedor | Particularidade |
+| Provider | Behavior |
 |---|---|
-| Gemini | paginado (`pageSize`, `pageToken`); remove `models/` e mantém quem declara `generateContent` |
-| Anthropic | paginado (`limit`, `after_id`) |
-| OpenRouter | lista pública, funciona sem chave |
-| Ollama | se `/v1/models` não existir, usa `/api/tags` |
-| Jev, Gemini Decision | sem lista |
+| Gemini | Paginated (`pageSize`, `pageToken`); strips `models/` and keeps models declaring `generateContent` |
+| Anthropic | Paginated (`limit`, `after_id`) |
+| OpenRouter | Public list; works without a key |
+| Ollama | Uses `/api/tags` if `/v1/models` does not exist |
+| Jev, Gemini Decision | No list |
 
-Há um teto de 25 páginas e cursor repetido encerra o laço. Lista vazia, HTML ou corpo de erro viram "indisponível" com mensagem, nunca uma lista muda.
+The limit is 25 pages; a repeated cursor ends the loop. An empty list, HTML, or an error body produces an “unavailable” message, never a silently empty list.

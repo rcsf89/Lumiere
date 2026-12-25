@@ -1,19 +1,19 @@
-# Âmbito de ações em janelas no Windows
+# Scope of window actions on Windows
 
-## Contrato de segurança
+## Security contract
 
-O coordenador Windows exige identificação nativa de uma janela para ações visuais. Uma observação nova pode atualizar a posição e dimensões da mesma janela, mas não permite adotar outra janela ou aplicação por ela ter ganho o foco. A autorização de uma ação deriva da observação avaliada pelo gate, e não de uma leitura posterior de uma aplicação diferente.
+The Windows coordinator requires a native window identity for visual actions. A fresh observation can update the position and dimensions of the same window, but cannot adopt another window or application simply because it gained focus. An action's authorization derives from the observation evaluated by the gate, not from a later read of a different application.
 
-- Antes de cada ação visual, valida-se o contexto da janela observada. Uma sondagem rápida de disponibilidade, que não contém identidade nativa, não substitui a leitura real.
-- Uma mudança de aplicação exige uma navegação pedida pelo utilizador, reconhecida pela gramática local, explicitamente mencionada no pedido, ou uma confirmação do passo. Abrir/ativar uma aplicação permite vincular a primeira janela verificada dessa aplicação; abrir um URL num navegador predefinido cujo destino não ficou identificado não autoriza atuar numa janela diferente.
-- Na execução Windows, a identidade nativa da janela e da raiz de acessibilidade acompanha a ação apenas em memória. A posição e dimensões, PID e HWND são novamente verificados imediatamente antes da entrada de teclado/rato e das mutações UIA. Os pontos de rato também têm de atingir a mesma janela de nível superior; um identificador de acessibilidade de outra janela não é aceite.
-- Os controlos multimédia/volume globais, quando pedidos através da gramática local, não requerem uma janela de uma aplicação. Os passos de deslocação contínua no Windows voltam a passar pelo gate completo.
-- A perda comprovada do âmbito termina o pedido. Não é tratada como erro ordinário que permita tentar noutra aplicação.
+- Before each visual action, validate the observed window's context. A quick availability probe that lacks native identity does not replace the actual read.
+- Switching applications requires navigation requested by the user and recognized by the local grammar, an explicit mention in the request, or confirmation of the step. Opening/activating an application allows binding to its first verified window; opening a URL in an unidentified default browser does not authorize actions in a different window.
+- On Windows, the native identity of the window and its accessibility root accompanies the action in memory only. Position, dimensions, PID and HWND are checked again immediately before keyboard/mouse input and UIA mutations. Mouse positions must also hit the same top-level window; an accessibility identifier from another window is rejected.
+- Global media/volume controls requested through the local grammar do not require an application window. Continuous scrolling steps on Windows go through the full gate again.
+- Confirmed loss of scope ends the request. It is not treated as an ordinary error that would allow retrying in another application.
 
-## Limites e validação pendente
+## Limits and outstanding validation
 
-Estas são salvaguardas ao nível da aplicação, não uma sandbox ou um controlo de acesso do sistema operativo. O Windows pode alterar o foco, o conteúdo ou reutilizar identificadores entre a última observação e a entrega de um comando. Um efeito já entregue pode ser irreversível. A abertura de uma nova janela dentro da mesma aplicação, um diálogo, o movimento de uma janela durante um arrasto ou um navegador predefinido não identificado podem exigir um novo pedido explícito.
+These are application-level safeguards, not an operating-system sandbox or access control. Windows may change focus or content, or reuse identifiers, between the last observation and command delivery. A delivered effect may be irreversible. A new window within the same application, a dialog, a window moving during a drag, or an unidentified default browser may require a new explicit request.
 
-O Mac mantém o contrato anterior. O CLI clássico conserva os seus próprios limites de janela e de entrada.
+Mac retains the previous contract. The classic CLI retains its own window and input boundaries.
 
-Foram escritos testes sintéticos da política de âmbito e da propagação local de identidade; não foram executados. Antes de aprovar utilização, validar num Windows isolado troca entre duas janelas da mesma aplicação, troca entre aplicações, passagem de um monitor para outro, abertura explícita de destino, abertura automática de diálogos e interrupção durante escrita/arrasto. Confirmar também que nenhum identificador nativo aparece nos pedidos externos ou nos registos persistentes.
+Synthetic tests were written for the scope policy and local propagation of identity; they were not run. Before approving use, test the following on isolated Windows: switching between two windows of the same application, switching applications, moving between monitors, explicitly opening a target, dialogs opening automatically, and interruption during typing/dragging. Also verify that no native identifier appears in external requests or persistent logs.

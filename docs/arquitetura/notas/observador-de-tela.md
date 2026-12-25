@@ -1,28 +1,28 @@
-# Observador de tela
+# Screen observer
 
-`Sources/LumiereRuntime/Observation/`. `ScreenObserver` é um actor portátil sobre `AccessibilityReader` e `ScreenSource`; a porta detalhada é `DetailedObserver`.
+`Sources/LumiereRuntime/Observation/`. `ScreenObserver` is a portable actor over `AccessibilityReader` and `ScreenSource`; the detailed port is `DetailedObserver`.
 
-## Geração e assentamento
+## Generation and settling
 
-- Cada observação publicada tem uma geração. Depois de uma ação, a anterior é invalidada antes de qualquer espera, e uma captura em andamento iniciada antes não publica geração velha.
-- `@eN` de geração antiga, geração `0` ou janela de assentamento é rejeitado.
-- A interface é considerada assentada pelo primeiro sinal entre quadro reduzido estável (menos de 1% de mudança após 30 ms quietos) e notificação de acessibilidade, com teto de 450 ms. Sinais anteriores à ação não contam. Um quadro quase igual também pode ser efeito que ainda não começou.
-- Fora de sessão a captura fica em repouso e para depois de 30 s.
-- O cancelamento de um interessado não cancela a captura compartilhada; só o do último.
+- Every published observation has a generation. After an action, the previous generation is invalidated before any wait; a capture already in progress cannot publish the old generation.
+- An `@eN` from a stale generation, generation `0`, or a settling window is rejected.
+- The UI is considered settled on the first of a stable downsampled frame (less than 1% change after 30 ms of quiet) or an accessibility notification, up to 450 ms. Signals predating the action do not count. A nearly identical frame can also mean the effect has not started yet.
+- Outside a session, capture idles and stops after 30 s.
+- Canceling one subscriber does not cancel the shared capture; only canceling the last one does.
 
-## Valores de campos
+## Field values
 
-`ObservationValuePolicy` falha fechado. `value` de elemento editável só sai se o papel estiver na lista branca (`AXTextField`, `AXTextArea`, `AXSearchField`, `AXComboBox`) e não houver sinal de segredo no elemento, em ancestrais ou vizinhos (nos dois sentidos, em árvore plana). Campo sem rótulo alfabético ou de papel desconhecido também é ocultado, como `<hidden len=N>`.
+`ObservationValuePolicy` fails closed. An editable element's `value` is released only for allowlisted roles (`AXTextField`, `AXTextArea`, `AXSearchField`, `AXComboBox`) and only if no secret indicator is present in the element, its ancestors, or its neighbors (in either direction in the flat tree). Fields without an alphabetic label or with an unknown role are also hidden, as `<hidden len=N>`.
 
-A garantia vem do papel e da lista branca. A leitura de rótulos (vários idiomas, com NFKC, remoção de caracteres invisíveis, homóglifos comuns e letras soltas) é defesa em profundidade: um rótulo adversarial fora dessas classes pode passar.
+The guarantee comes from the role and the allowlist. Label inspection (multiple languages, NFKC, handling invisible characters, common homoglyphs, and separated letters) is defense in depth: an adversarial label outside those classes may pass.
 
-Desempenho: classificar 5.000 elementos caiu de 2,27 s para 19 ms em debug (19/12/2026), com cache por texto e passadas lineares.
+Performance: classifying 5,000 elements went from 2.27 s to 19 ms in debug (19/12/2026), using a text-keyed cache and linear passes.
 
-## UI própria e hit-test
+## The app's own UI and hit testing
 
-- O snapshot do planejador exclui os elementos do Lumiere e seus descendentes, e a captura exclui as janelas próprias.
-- Como isso esconderia do gate um botão próprio sob o ponteiro, `hitTest(_:)` consulta o snapshot **cru** e devolve só fatos (dono, papel, UI própria, campo seguro, geração), nunca `value`. Vence o elemento de menor área; nos empates, o mais restritivo.
-- Os metadados levam ao gate fatos brutos (app em foco, elemento focado, dono por elemento), não decisões prontas.
-- O app em primeiro plano é `.external`, `.ownProcess` ou `.unknown`. Como a consulta começa antes do snapshot, um `.ownProcess` acompanhado de snapshot externo é consultado de novo.
+- The planner snapshot excludes Lumiere elements and their descendants, and capture excludes the app's own windows.
+- Because filtering would hide the app's own button under the pointer from the gate, `hitTest(_:)` consults the **raw** snapshot and returns only facts (owner, role, own UI, secure field, generation), never `value`. The smallest-area element wins; ties favor the more restrictive element.
+- Metadata delivers raw facts to the gate (focused app, focused element, per-element owner), not precomputed decisions.
+- The foreground app is `.external`, `.ownProcess`, or `.unknown`. Because the query starts before the snapshot, an `.ownProcess` result with an external snapshot triggers another query.
 
-Sobre pedidos AX ao próprio processo, ver [`acessibilidade-no-proprio-processo.md`](acessibilidade-no-proprio-processo.md).
+For AX requests to the current process, see [`acessibilidade-no-proprio-processo.md`](acessibilidade-no-proprio-processo.md).

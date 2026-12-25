@@ -1,10 +1,10 @@
-# Catálogo local de aplicativos instalados
+# Local catalog of installed applications
 
-Permite que "abre tal app" seja resolvido no próprio Mac, sem enviar a lista a ninguém.
+The Mac can resolve requests such as “abre tal app” locally, without sending the list anywhere.
 
-- A varredura lê `/Applications`, `/System/Applications`, `Utilities`, `~/Applications` e apps registrados no Spotlight, com atualização ao vivo. Exclui auxiliares dentro de outro `.app`, apps só de fundo e duplicatas por bundle ID. Apps fora das pastas padrão dependem do índice do Spotlight.
-- A busca ignora caixa e acentos e aceita prefixo sem ambiguidade, pequenos erros de digitação, bundle ID e apelidos. Um apelido explícito é autoritativo: se o alvo não existe ou há empate, não cai em outro app.
-- O FastPath emite o nome exibido, para preservar a classificação de risco, e o bundle ID resolvido acompanha o passo até o gate e o executor, que abre por identidade estrita.
-- Ícones são carregados só quando pedidos.
+- Scanning reads `/Applications`, `/System/Applications`, `Utilities`, `~/Applications`, and apps registered with Spotlight, with live updates. It excludes helpers inside other `.app` bundles, background-only apps, and duplicates by bundle ID. Apps outside the standard folders depend on the Spotlight index.
+- Search ignores case and diacritics and accepts unambiguous prefixes, minor typos, bundle IDs, and aliases. An explicit alias is authoritative: a missing target or a tie does not fall back to another app.
+- FastPath emits the display name to preserve risk classification. The resolved bundle ID accompanies the step through the gate to the executor, which opens the app strictly by identity.
+- Icons load only on request.
 
-Medição (20/12/2026, Mac de desenvolvimento com macOS 27.3, build debug): 163 apps em 681 ms na primeira varredura, incluindo a coleta inicial do Spotlight, e ~170 ms nas seguintes. Não é garantia para outras máquinas ou índices.
+Measurement (20/12/2026, development Mac running macOS 27.3, debug build): 163 apps in 681 ms on the first scan, including initial Spotlight collection, and ~170 ms on subsequent scans. Results are not guaranteed for other machines or indexes.

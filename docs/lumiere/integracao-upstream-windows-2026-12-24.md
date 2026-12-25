@@ -1,49 +1,50 @@
-# Integração seletiva Versailles Windows — 24/12/2026
+# Selective Versailles Windows integration — 24/12/2026
 
-Base privada 270cce3ca69016631f4a1c271176bb0248a8f907, revisão intermédia 0927871f97cf3f548d7b6a5cb479014d14315c45 preserva os sete patches anteriores. Origem pública 64dc63b5eef184e50a65d16b1de0d8952bc06d5c, PR #406. Quatro agentes Astra 6.2 Ultra; não houve compilação, execução, ensaios, downloads de modelos nem publicação.
+Private baseline 270cce3ca69016631f4a1c271176bb0248a8f907; intermediate revision 0927871f97cf3f548d7b6a5cb479014d14315c45 preserves the seven earlier patches. Public source 64dc63b5eef184e50a65d16b1de0d8952bc06d5c, PR #406. Four Astra 6.2 Ultra agents; there was no build, execution, testing, model download or publication.
 
-## Integrado em código
-- WASAPI: conversão PCM contínua, drenagem cancelável, consulta de microfone em STA/MTA e proteção de callbacks ao desligar dispositivo. Cancelamento de eco, SAPI e PT-PT preservados.
-- UIA: serialização de percursos/listas, inicialização protegida e falha segura; nomes Office e aliases PT-PT com distinção entre abrir aplicação e documento. Proteções de captura da janela não foram relaxadas.
-- Reconhecimento local: catálogo Parakeet/Fluid Speech Pro, tamanho e SHA dos grafos/tokens/sidecars, paths locais fixos, seleção explícita e adaptador para Sherpa-ONNX estático aprovado. Não contém o motor nem os modelos, não usa DLL dinâmica nem recorre à nuvem. Whisper e Azure permanecem no código. O reconhecimento ainda não está disponível sem build estático aprovado, metadado SHA completo, modelos verificados e teste PT-PT.
-- Interface: colagem integral multilinha, cápsula expansível até três linhas e ocultação antes do envio; reabrir Definições minimizadas/ocultas; seletor explícito do motor de ditado; guardar preferências apenas após configuração aceite, revogações imediatas. Mantém estrela dourada, estilo de vidro e animações existentes.
-- Tema das barras: vidro escuro predefinido, vidro claro ou acompanhar o tema do Windows por opção. Densidade de vidro independente, prioridade às opções de contraste do Windows; confirmações e privacidade mantidas.
+## Integrated in code
+- WASAPI: continuous PCM conversion, cancellable draining, microphone queries in STA/MTA and callback protection when disconnecting a device. Echo cancellation, SAPI and PT-PT were preserved.
+- UIA: serialized traversals/lists, guarded initialization and safe failure; Office names and PT-PT aliases distinguish opening an application from opening a document. Window capture safeguards were not relaxed.
+- Local recognition: Parakeet/Fluid Speech Pro catalog, sizes and SHA hashes for graphs/tokens/sidecars, fixed local paths, explicit selection and an adapter for an approved static Sherpa-ONNX build. No engine or models are included; it does not load a dynamic DLL or fall back to the cloud. Recognition remains unavailable without an approved static build, complete SHA metadata, verified models and a PT-PT test.
+- Interface: full multiline paste, a capsule expandable to three lines that hides before submission, reopening minimized/hidden Settings, an explicit dictation-engine selector, preference persistence only after configuration is accepted and immediate revocations. The gold star, glass style and existing animations are retained.
+- Bar theme: dark glass by default, light glass or an option to follow the Windows theme. Independent glass density; Windows contrast preferences take precedence. Confirmations and privacy are unchanged.
 
-## Validação pendente
-As correções passaram a verificação de aplicabilidade e de formatação Git. Testes de regressão escritos e não executados. Falta compilar e validar em Windows: áudio/hardware e perda de microfone, concorrência UIA, alias de aplicações vs documentos, acessibilidade e DPI, colagem e foco, transparência/contraste em todos os temas, armazenamento das preferências, dependências estáticas/modelos e ditado PT-PT. Não é uma versão pronta para distribuir. O checkout original e o repositório remoto permanecem intactos.
-## Revisao final e entrega para compilacao - 25/12/2026
+## Outstanding validation
+The fixes passed Git applicability and formatting checks. Regression tests were written but not run. The following still require a Windows build and validation: audio/hardware and microphone loss, UIA concurrency, application vs. document aliases, accessibility and DPI, paste and focus, transparency/contrast across themes, preference storage, static dependencies/models and PT-PT dictation. This is not a distributable release. The original checkout and remote repository remain intact.
 
-- Acrescentadas as quatro correcoes finais: conversao continua da referencia de eco 24 para 16 kHz e invalidacao na interrupcao; aliases Windows exatos e rejeicao de ambiguidades; colagem integral e controlo de recursos por motor; perfil opcional de compilacao Sherpa estatico CPU x64 com inventario fechado das dependencias.
-- Para o outro modelo: compilar primeiro a configuracao normal do Windows, executar as suites e regressões novas, incluindo `WindowsEchoReferenceRateTests`, `WindowsApplicationControllerTests`, `WindowsLocalSpeechEngineTests` e `WindowsSessionAssemblySettingsTests`. Testar interface e voz em PT-PT na configuracao real, sem executar no computador pessoal sem autorizacao. Depois seguir [o guia do motor estatico](../windows/local-transducer-build-pt-PT.md) se as dependencias e pesos tiverem sido devidamente aprovados.
-- A validacao foi exclusivamente estatica (`git apply --check`, `git diff --check` e analise sintatica do novo script). Nao houve compilacao, execucao ou testes nesta ronda. A palavra de ativacao sempre ativa e a instalacao de atualizacoes assinadas permanecem desativadas enquanto nao existirem as dependencias, consentimentos e verificacoes de identidade/assinatura exigidos; nao as ativar por omissao. Os modelos nao foram descarregados.
-- A entrega foi autorizada pelo Rui para a branch main do repositorio privado. O checkout pessoal, a maquina virtual e o estado de GitHub Actions nao sao alterados. Nao e uma release nem uma prova de funcionamento.
+## Final review and build handoff — 25/12/2026
 
-## Compilação, correções e validação automática — 25/12/2026
+- Four final fixes were added: continuous 24 to 16 kHz conversion of the echo reference and invalidation on interruption; exact Windows aliases and ambiguity rejection; full paste and per-engine resource control; optional x64 CPU static Sherpa build profile with a closed dependency inventory.
+- Handoff to the other model: build the ordinary Windows configuration first and run the suites and new regressions, including `WindowsEchoReferenceRateTests`, `WindowsApplicationControllerTests`, `WindowsLocalSpeechEngineTests` and `WindowsSessionAssemblySettingsTests`. Test the UI and PT-PT speech on the real configuration; do not run on the personal computer without authorization. Then follow [the static engine guide](../windows/local-transducer-build-pt-PT.md) if dependencies and weights have been properly approved.
+- Validation was exclusively static (`git apply --check`, `git diff --check` and syntax analysis of the new script). No build, execution or testing in this round. Always-on wake word and installation of signed updates remain disabled until the required dependencies, consent and identity/signature checks exist; do not enable them by default. Models were not downloaded.
+- Rui authorized delivery to the private repository's main branch. The personal checkout, VM and GitHub Actions status are unchanged. This is neither a release nor proof of operation.
 
-Base verificada: `6b3908acd849de89d8d76c7bb7062a66dfa6c119` (incluindo `0927871` e `9dc4d10`), compilada em Windows com **Swift 6.4.4** (`x86_64-unknown-windows-msvc`) através de `scripts\build-windows.cmd` com `--build-system native`.
+## Build, fixes and automated validation — 25/12/2026
 
-> Nota de toolchain: o motor por omissão `swiftbuild` no Swift 6.4.4 falha em `CWinNative` (`'winsqlite/winsqlite3.h' file not found`) por não propagar `%INCLUDE%` do MSVC/WinSDK para o `clang.exe`. Como definido em `.github/workflows/ci.yml` e `scripts/package-windows.ps1`, deve usar-se `--build-system native`.
+Verified baseline: `6b3908acd849de89d8d76c7bb7062a66dfa6c119` (including `0927871` and `9dc4d10`), built on Windows using **Swift 6.4.4** (`x86_64-unknown-windows-msvc`) via `scripts\build-windows.cmd` with `--build-system native`.
 
-### Bugs e avisos encontrados e corrigidos
-- `Sources/VersaillesWindows/WindowsUpdateEngine.swift`: qualificadas as 5 ocorrências de `UUID` como `Foundation.UUID` (linhas 393, 414, 478, 486 e 638) para eliminar a ambiguidade com `WinSDK.UUID` (`rpcdce.h`) e o erro em cascata em `if case .remote(let id) = payloadSource` (linha 516).
-- `Sources/VersaillesWindows/WindowsAudio.swift`: adicionada captura explícita `[self] in` em `lifecycle.async` (linha 107) para eliminar o aviso `#ImplicitStrongCapture` no Swift 6.4.
+> Toolchain note: the default `swiftbuild` engine in Swift 6.4.4 fails in `CWinNative` (`'winsqlite/winsqlite3.h' file not found`) because it does not propagate MSVC/WinSDK's `%INCLUDE%` to `clang.exe`. Use `--build-system native` as specified in `.github/workflows/ci.yml` and `scripts/package-windows.ps1`.
+
+### Bugs and warnings found and fixed
+- `Sources/VersaillesWindows/WindowsUpdateEngine.swift`: qualified all 5 instances of `UUID` as `Foundation.UUID` (lines 393, 414, 478, 486 and 638), resolving ambiguity with `WinSDK.UUID` (`rpcdce.h`) and the cascading error at `if case .remote(let id) = payloadSource` (line 516).
+- `Sources/VersaillesWindows/WindowsAudio.swift`: added explicit `[self] in` capture to `lifecycle.async` (line 107) to eliminate the Swift 6.4 `#ImplicitStrongCapture` warning.
 - `Sources/VersaillesWindows/WindowsSessionAssembly.swift`:
-  - `localSpeechEngine`: passou a rejeitar explicitamente qualquer valor não-string ou inválido quando a chave está presente, exigindo `policy == .localOnly` e `WindowsLocalSpeechEngine.canSelect(raw)`.
-  - `whisperModelProfile` e `whisperModelDirectory`: a gravação em `UserDefaults` foi adiada para `acknowledgeSaved(_:)` após commit bem-sucedido, evitando mutação prematura das preferências em formulários rejeitados (mantendo a gravação tanto no caminho `none`/local como no `configured`).
-- `Tests/VersaillesWindowsTests/WindowsSessionAssemblySettingsTests.swift`: adicionado o teste de regressão `rejectedFormDoesNotMutateWhisperPreferencesOrAcceptInvalidLocalSpeechEngine()`, cobrindo formulário inválido com alterações de Whisper, `localSpeechEngine` não-string (`123`), motor indisponível (`parakeet-v3` sem runtime estático) e `localSpeechEngine` sob `sessionProviderPolicy: "configured"`.
+  - `localSpeechEngine` now explicitly rejects non-string or invalid values when the key is present, requiring `policy == .localOnly` and `WindowsLocalSpeechEngine.canSelect(raw)`.
+  - Saving `whisperModelProfile` and `whisperModelDirectory` to `UserDefaults` was deferred to `acknowledgeSaved(_:)` after a successful commit to avoid premature preference mutation on rejected forms. Both the `none`/local and `configured` paths still save the values.
+- `Tests/VersaillesWindowsTests/WindowsSessionAssemblySettingsTests.swift`: added regression test `rejectedFormDoesNotMutateWhisperPreferencesOrAcceptInvalidLocalSpeechEngine()` for an invalid form containing Whisper changes, a non-string `localSpeechEngine` (`123`), an unavailable engine (`parakeet-v3` without the static runtime) and `localSpeechEngine` under `sessionProviderPolicy: "configured"`.
 
-### Resultados de compilação e testes
-- **Debug + Testes** (`swift build --build-system native --build-tests`): `Build complete! (81.13s)` — **0 erros** e **0 avisos** do código do projeto (apenas avisos do SDK `WinSDK.swiftmodule`, symlink `.build\debug` e deprecação de `--build-system native`).
-- **Release GUI** (`VersaillesWinApp` com `-Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup`): `Build of product 'VersaillesWinApp' complete! (427.41s)` — `VersaillesWinApp.exe` (`55,1 MB`). Não foi executado interativamente no anfitrião.
-- **Total de testes executados:** **4.081 testes em 522 suítes**, **0 falhas**:
-  - `VersaillesCoreTests`: **776 testes / 97 suítes** (34,409 s)
-  - `VersaillesPlatformTests`: **48 testes / 4 suítes** (0,046 s)
-  - `VersaillesProvidersTests`: **290 testes / 34 suítes** (1,034 s)
-  - `VersaillesRuntimeTests` (`--skip wordsThatKeepChangingNeverPayForADraft`): **2.777 testes / 344 suítes** (37,936 s)
-  - `VersaillesWindowsTests`: **190 testes / 43 suítes** (7,328 s), incluindo `WindowsEchoReferenceRateTests`, `WindowsOfficeAliasTests`, `WindowsApplicationController installed applications`, `WindowsLocalSpeechEngineTests`, `WindowsMicrophoneApartmentTests`, `WindowsSessionAssemblySettingsTests`, `WindowsSpeechAndWhisperSettingsTests`, `WindowsAutoUpdateTests`, `WindowsPreListenRingBuffer`/wake e `WindowsSpeechPause/Resume`.
+### Build and test results
+- **Debug + tests** (`swift build --build-system native --build-tests`): `Build complete! (81.13s)` — **0 errors** and **0 warnings** from project code (warnings only from SDK `WinSDK.swiftmodule`, the `.build\debug` symlink and deprecation of `--build-system native`).
+- **Release GUI** (`VersaillesWinApp` with `-Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup`): `Build of product 'VersaillesWinApp' complete! (427.41s)` — `VersaillesWinApp.exe` (`55,1 MB`). It was not run interactively on the host.
+- **Total executed:** **4,081 tests across 522 suites**, **0 failures**:
+  - `VersaillesCoreTests`: **776 tests / 97 suites** (34.409 s)
+  - `VersaillesPlatformTests`: **48 tests / 4 suites** (0.046 s)
+  - `VersaillesProvidersTests`: **290 tests / 34 suites** (1.034 s)
+  - `VersaillesRuntimeTests` (`--skip wordsThatKeepChangingNeverPayForADraft`): **2,777 tests / 344 suites** (37.936 s)
+  - `VersaillesWindowsTests`: **190 tests / 43 suites** (7.328 s), including `WindowsEchoReferenceRateTests`, `WindowsOfficeAliasTests`, `WindowsApplicationController installed applications`, `WindowsLocalSpeechEngineTests`, `WindowsMicrophoneApartmentTests`, `WindowsSessionAssemblySettingsTests`, `WindowsSpeechAndWhisperSettingsTests`, `WindowsAutoUpdateTests`, `WindowsPreListenRingBuffer`/wake and `WindowsSpeechPause/Resume`.
 
-### Limpeza
-Todos os artefactos de compilação (`.build/`, incluindo `VersaillesWinApp.exe` e binários intermédios/testes) foram apagados do PC após a conclusão e verificação dos testes.
+### Cleanup
+All build artifacts (`.build/`, including `VersaillesWinApp.exe`, intermediate binaries and test binaries) were deleted from the PC after tests were completed and verified.
 
-### QA manual ainda pendente
-Continuam por validar em ambiente/VM real: hardware de áudio e perda de microfone, concorrência UIA, aliases de aplicações vs. documentos no sistema real, DPI/acessibilidade, colagem multilinha e foco, transparência/contraste nos 3 temas de barra (`dark`/`system`/`light`), persistência real das preferências em uso diário e compilação/ensaios do backend estático Sherpa-ONNX com modelos aprovados e ditado PT-PT.
+### Manual QA still pending
+The following remain unvalidated in a real environment/VM: audio hardware and microphone loss, UIA concurrency, application vs. document aliases on the actual system, DPI/accessibility, multiline paste and focus, transparency/contrast in all 3 bar themes (`dark`/`system`/`light`), actual day-to-day preference persistence, and building/testing the static Sherpa-ONNX backend with approved models and PT-PT dictation.

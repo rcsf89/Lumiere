@@ -1,109 +1,109 @@
-# Lumière para Windows: cápsula e definições
+# Lumière for Windows: capsule and settings
 
-A decisão do Rui é manter o vidro e os reflexos da interface do projeto de origem para Mac. A identidade nova é a **estrela 07**: quatro pontas cruzadas sobre quatro elementos em degraus, em dourado. Não aplicar dourado à moldura, às ondas nem aos controlos. A cor que se vê através do vidro depende do que está atrás da janela, não de uma tonalidade azul imposta.
+Rui chose to retain the glass and reflections of the original Mac interface. The new identity is **star 07**: four crossed points over four stepped elements, in gold. Do not use gold on the frame, waves or controls. The color visible through the glass comes from what is behind the window, not a fixed blue tint.
 
-## Estados e movimento
+## States and motion
 
-| Estado | A quem utiliza a aplicação é mostrado… | Regra |
+| State | What the user sees | Rule |
 | --- | --- | --- |
-| A ouvir | Estrela fixa, sete barras claras de áudio, texto e botão de paragem. | **Só as barras variam**, a partir do nível do microfone; silêncio dá a linha de base. Não animar o contorno, a estrela ou o vidro. |
-| A pensar | Dois arcos finos, com diferentes intensidades e aberturas, junto da estrela. | O movimento não indica percentagem de progresso. |
-| A trabalhar | Uma banda de luz breve e suave na base da cápsula. | Mantém o texto visível sem alterar a opacidade da janela. |
-| Concluído | Um visto, texto e um único pulso discreto no contorno interior, durante cerca de 1,25 s. | Só após indicação explícita do motor. Repouso, expiração, recusa e interrupção **não** são êxito. Não ocultar uma resposta completa nem uma decisão pendente. |
-| Confirmação, interrupção ou erro | O cartão mantém o pedido e os controlos de segurança; os símbolos não substituem texto. | Fechar pelo identificador do pedido; um temporizador atrasado não dispensa o cartão seguinte. |
+| “A ouvir” (listening) | Stationary star, seven light audio bars, text and a stop button. | **Only the bars change**, based on microphone level; silence produces the baseline. Do not animate the outline, star or glass. |
+| “A pensar” (thinking) | Two thin arcs with different intensities and openings beside the star. | Movement does not indicate percentage complete. |
+| “A trabalhar” (working) | A brief, soft band of light at the base of the capsule. | Keep text visible without changing window opacity. |
+| “Concluído” (complete) | Check mark, text and a single subtle pulse on the inner outline for about 1.25 seconds. | Only on an explicit engine indication. Idle, expiry, refusal and interruption are **not** success. Do not hide a complete answer or pending decision. |
+| Confirmation, interruption or error | The card retains the request and safety controls; symbols do not replace text. | Close by request identifier; a late timer must not dismiss the next card. |
 
-O conceito compacto ocupa cerca de **230–302 × 56 píxeis lógicos** e fica centrado no topo da área útil do monitor da aplicação. O texto secundário e uma decisão detalhada podem precisar de mais espaço. O posicionamento tem em conta a escala DPI; o botão de paragem mantém uma área clicável maior que o símbolo visível. O menu nativo continua a oferecer «Parar o assistente» e a recusa da decisão pendente.
+The compact design occupies about **230–302 × 56 logical pixels**, centered at the top of the usable work area on the application's monitor. Secondary text and detailed decisions may need more space. Positioning accounts for DPI; the stop button's hit area is larger than its visible symbol. The native menu still offers “Parar o assistente” (stop the assistant) and refusal of the pending decision.
 
-## Vidro, definições e acessibilidade
+## Glass, settings and accessibility
 
-- A cápsula usa composição alfa **por píxel**, uma base fumada neutra e um reflexo discreto. É transparência, não uma captura do ambiente de trabalho, um fundo falso ou uma promessa de desfoque acrílico.
-- As definições mantêm controlos legíveis e uma translucidez mais discreta aplicada à janela (alfa 222/255). O cabeçalho repete o símbolo 07. Os campos não capturam o ecrã nem iniciam o microfone.
-- Sem compositor compatível, com transparência desativada ou alto contraste, o fundo é opaco. Em alto contraste, o conteúdo normal da cápsula usa as cores do sistema (incluindo a estrela por razões de legibilidade); não se garante ainda cobertura do Narrador em todos os controlos personalizados das definições.
-- Com animações desativadas, cada estado mantém nome e forma estáticos; o prazo das confirmações continua ativo. As mudanças de estado atualizam o nome acessível da janela sem lhe juntar o texto privado do pedido.
+- The capsule uses **per-pixel** alpha composition, a neutral smoked base and a subtle reflection. This is transparency, not a desktop screenshot, fake background or promise of acrylic blur.
+- Settings retain legible controls, with more subdued window translucency (alpha 222/255). The header repeats symbol 07. The fields do not capture the screen or start the microphone.
+- Without a compatible compositor, with transparency off or in high contrast, the background is opaque. In high contrast, normal capsule content uses system colors (including the star for legibility). Narrator coverage for all custom settings controls is not yet guaranteed.
+- With animations off, each state retains its static name and shape; confirmation deadlines still apply. State transitions update the accessible window name without appending private request text.
 
-## Estado de validação
+## Validation status
 
-Implementação revista apenas no código. Numa sessão Windows que o Rui autorize mais tarde: verificar transparência perante fundos claros, escuros e com texto; deslocação entre dois monitores a 100/150/200%; preferências de alto contraste/redução de movimento; leitura do estado com o Narrador; permuta entre conclusão, erro e confirmação; inexistência de animação da estrela ou do contorno enquanto o microfone está ativo.
+Source review only. In a later Windows session authorized by Rui, check transparency against light, dark and text backgrounds; movement between two monitors at 100/150/200%; high contrast/reduced motion; Narrator reading the state; switching between completion, error and confirmation; and no star/outline animation while the microphone is active.
 
-## Aprovação pelo cartão (defesa em profundidade)
+## Card-based approval (defense in depth)
 
-O botão «Aprovar» só aceita uma mensagem de ponteiro que o Windows classifique como `IMO_HARDWARE`, com um dispositivo de apontar identificado e sem a marca de entrada do próprio Lumière. Se a origem não for identificável, a aprovação não ocorre e o cartão permanece disponível até ao prazo. «Recusar», «Parar» e a opção de recusa do menu nativo continuam disponíveis. O cartão oferece também a abertura de uma vista nativa e opcional para leitura e decisão pelo teclado (descrita abaixo). A sua interação com tecnologia assistiva ainda não foi ensaiada no Windows.
+The “Aprovar” (Approve) button accepts only a pointer message classified by Windows as `IMO_HARDWARE`, from an identified pointing device and without Lumière's own input marker. When origin is unknown, no approval occurs and the card remains available until its deadline. “Recusar” (Refuse), “Parar” (Stop) and the native menu refusal remain available. The card also offers an optional native view for reading and keyboard decisions, described below. Its interaction with assistive technology has not yet been tested on Windows.
 
-Esta verificação é deliberadamente limitada: aplicações autorizadas com UIAccess podem também ser classificadas como `IMO_HARDWARE`; não constitui uma garantia universal de origem humana. Mantém-se a validação do identificador e do prazo no motor. O suporte de dispositivos assistivos, toque, caneta, touchpad e acesso remoto deve ser verificado num Windows isolado autorizado; quando a origem for ambígua, é preferível recusar a decisão ou deixar o prazo expirar a contornar a verificação. Não se anuncia compatibilidade integral com o Narrador.
+The check has deliberate limitations: authorized applications with UIAccess can also be classified as `IMO_HARDWARE`. This is not a universal guarantee of human origin. The engine still checks the identifier and deadline. Verify assistive devices, touch, pen, touchpad and remote access on authorized isolated Windows. If origin is ambiguous, refuse or let the request expire instead of circumventing the check. Full Narrator compatibility is not claimed.
 
-Referência oficial: [GetCurrentInputMessageSource](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcurrentinputmessagesource) e [INPUT_MESSAGE_ORIGIN_ID](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ne-winuser-input_message_origin_id). Validação exclusivamente estática até autorização para executar a aplicação em ambiente de teste: clique real, clique via SendInput com e sem marca, mensagem direta sem origem de dispositivo, expiração e recusa após tentativa injetada. Nenhum destes ensaios foi executado.
+Official references: [GetCurrentInputMessageSource](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcurrentinputmessagesource) and [INPUT_MESSAGE_ORIGIN_ID](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ne-winuser-input_message_origin_id). Validation remains static until authorized to run in a test environment: real click, SendInput click with and without a marker, direct message without a device origin, expiration and refusal after an injected attempt. None of these trials was run.
 
-## Vista nativa acessível (opcional)
+## Optional accessible native view
 
-Durante uma confirmação pendente, o atalho global já configurado (predefinido: **Ctrl+Alt+Espaço**) e a opção «Ler e decidir com o teclado» da bandeja abrem uma segunda apresentação do **mesmo** pedido, sem mudar o identificador, iniciar uma sessão ou prolongar o prazo. O cartão original continua translúcido e com a estrela 07; a vista opcional usa controlos normais do Windows e as cores do sistema, por legibilidade. Se não se conseguir excluir essa janela da captura, ela não é aberta.
+During a pending confirmation, the configured global shortcut (default: **Ctrl+Alt+Space**) and the tray option “Ler e decidir com o teclado” (read and decide with the keyboard) open a second presentation of the **same** request. They do not change its identifier, start a session or extend the deadline. The original card retains translucency and star 07; for legibility, the optional view uses standard Windows controls and system colors. If the window cannot be excluded from capture, it is not opened.
 
-- O foco inicial fica no texto só de leitura, com o pedido e o risco completos; Tab percorre o texto, «Recusar», «Parar» e «Aprovar». Não há aprovação predefinida. A janela não repete o texto ao Narrador a cada mudança do contador.
-- Enter/Espaço, com foco em «Aprovar», exigem uma mensagem de teclado com origem admitida pelo Windows e sem a marca de entrada do agente. No botão de aprovação, também se valida o gesto de premir e soltar o ponteiro no mesmo pedido. O prazo é revisto antes de despachar a decisão.
-- Um `BM_CLICK`, `WM_COMMAND` de aprovação ou uma invocação programática por UIA não substituem o gesto de entrada. A recusa e a paragem não têm essa restrição de origem, para permanecerem disponíveis. Esc e fechar a janela recusam o pedido, e a janela fecha quando o pedido é resolvido, expira ou é substituído. Num espaço visual insuficiente a aprovação da vista nativa fica desativada.
-- A classificação `IMO_HARDWARE` não prova origem humana (pode incluir software UIAccess autorizado); não se promete compatibilidade universal com leitores de ecrã, ditado, acesso remoto ou todos os dispositivos de assistência. O treino gráfico, introduzido posteriormente, é uma janela separada de demonstração (descrita abaixo), nunca um pedido real de aprovação.
+- Focus initially lands on read-only text containing the complete request and risk. Tab moves through the text, “Recusar”, “Parar” and “Aprovar”. There is no default approval. Countdown changes do not cause repeated readouts to Narrator.
+- Enter/Space with focus on “Aprovar” requires a keyboard message with a Windows-accepted origin and no agent input marker. The approve button also validates pointer press and release on the same request. The deadline is rechecked before dispatch.
+- A `BM_CLICK`, an approval `WM_COMMAND` or a programmatic UIA invocation cannot replace the input gesture. Refusal and stop do not impose this origin restriction. Esc and closing the window refuse the request. The window closes when the request resolves, expires or is replaced. Approval in the native view is disabled if reading space is insufficient.
+- `IMO_HARDWARE` classification does not prove human origin (it can include authorized UIAccess software). Universal compatibility with screen readers, dictation, remote access or all assistive devices is not promised. Graphical training, introduced later, is a separate demonstration window as described below, never a real approval request.
 
-### Verificações futuras, não executadas
+### Future checks, not run
 
-| Ensaio numa VM Windows autorizada | Resultado esperado |
+| Trial in an authorized Windows VM | Expected result |
 | --- | --- |
-| Atalho/seleção da bandeja por teclado, com Narrador ativo; Tab e Shift+Tab | Texto integral legível, nomes dos botões e foco anunciados, sem aprovar automaticamente. Foco inicial no texto. |
-| Enter com foco no texto ou noutro controlo; foco no botão Aprovar e Enter/Espaço físicos | Só o gesto físico no botão pode aprovar, uma única vez e para o ID atual. |
-| SendInput normal/marcado, `BM_CLICK`, `WM_COMMAND`, mensagens de tecla diretas e InvokePattern | Não aprovam. Confirmar que Recusar/Parar continuam acessíveis. |
-| Abrir/fechar, Esc, recusa por Narrador, parar, alterar prazo, novo pedido/ID | Pedido existente termina apenas uma vez; nenhuma janela antiga ou comando atrasado aprova pedido diferente. |
-| Redimensionar/reorientar e mudar DPI/alto contraste/movimento reduzido, foco no texto | Texto e controlos continuam legíveis; aprovação fica desativada se a área de leitura for insuficiente. |
-| Captura indisponível/exclusão não suportada, janela criada mas não apresentada | Não publicar texto privado noutro HWND; cartão mantém a proteção e pode expirar/ser recusado. |
-| Alternar foco entre aplicação alvo e vista de revisão, tentar entrada do agente com um pedido na fila | Não executar a entrada externa enquanto o pedido está pendente. Testar também com leitor de ecrã e acesso remoto. |
+| Keyboard shortcut/tray selection with Narrator active; Tab and Shift+Tab | Full text readable, button names and focus announced, no automatic approval. Initial focus on the text. |
+| Enter on the text or another control; physical Enter/Space on Approve | Only the physical gesture on the button can approve, once and for the current ID. |
+| Normal/marked SendInput, `BM_CLICK`, `WM_COMMAND`, direct key messages and InvokePattern | No approval. Check that refusal/stop remain accessible. |
+| Open/close, Esc, refusal through Narrator, stop, change deadline, new request/ID | The existing request ends once; no old window or late command approves a different request. |
+| Resize/reorient and change DPI/high contrast/reduced motion, with focus on text | Text and controls remain legible; approval is disabled if reading space is insufficient. |
+| Capture unavailable/exclusion unsupported, window created but not shown | Do not publish private text to another HWND. The card remains protected and can expire/be refused. |
+| Switch focus between target application and review view, try agent input with a request queued | Do not execute external input while a request is pending. Also test with a screen reader and remote access. |
 
-Nenhuma destas verificações foi corrida; são critérios de aceitação da implementação estática.
+None of these checks was run. They are acceptance criteria for the static implementation.
 
-## Treino na interface (demonstração sem efeitos)
+## Training in the interface (demonstration without effects)
 
-Na bandeja, «Treino - demonstração sem efeitos» permite escolher explicitamente uma das três pré-visualizações fictícias integradas no runtime: texto, navegação explícita ou ações sensíveis recusadas no exemplo. A seleção de outro cenário fecha apenas a demonstração anterior e abre um novo pedido de treino com identificador próprio. É uma janela nativa isolada, com título e cabeçalho próprios, área de texto só de leitura e botão «Fechar»; Tab, leitura por tecnologia assistiva e Esc ficam disponíveis. Nunca reutiliza a cápsula, a apresentação de respostas, o identificador de uma confirmação ou os controlos de aprovação reais. O único evento novo é o pedido de pré-visualização, com um identificador sequencial exclusivo de treino e um cenário fixo (`nonce:text`, `nonce:navigation` ou `nonce:sensitive`, sem conteúdo de uma ação); a janela não tem controlos que executem, autorizem, enviem texto a um fornecedor, abram microfone ou capturem ecrã.
+In the tray, “Treino - demonstração sem efeitos” (training: demonstration without effects) lets the user explicitly select one of three synthetic previews built into the runtime: text, explicit navigation, or sensitive actions refused in the example. Choosing a different scenario closes only the previous demo and opens a new training request with its own identifier. It is an isolated native window with a distinct title and header, a read-only text area and a “Fechar” (Close) button. Tab, assistive reading and Esc remain available. It never reuses the capsule, response view, confirmation identifier or real approval controls. The sole new event is the preview request with a sequential training-only identifier and a fixed scenario (`nonce:text`, `nonce:navigation` or `nonce:sensitive`, with no action content). No window control can execute or authorize actions, send text to a provider, open the microphone or capture the screen.
 
-A opção fica indisponível durante um estado real ocupado ou uma confirmação enfileirada. A resposta só é aceite se corresponder ao identificador do pedido de treino atual; é descartada se pertencer a um pedido anterior, se tiver sido invalidada ou se ultrapassar o prazo local de dez segundos. Uma recusa do runtime só mostra um aviso neutro da bandeja, sem abrir ou focar uma janela. A janela não é apresentada por cima de uma confirmação e fecha antes de uma nova ação real, ativação da barra de comandos, resposta ao vivo ou confirmação. Quando a operação está indisponível, o menu indica o motivo e pode surgir um pequeno aviso da bandeja; as notificações dependem das preferências do Windows. A estrela 07 é o ícone da janela, sem animações ou alteração do vidro da Ilha Dinâmica.
+Training is unavailable while a real operation is busy or a confirmation queued. A reply is accepted only for the current training request identifier; stale, invalidated or late replies beyond the local ten-second deadline are discarded. Runtime refusal displays only a neutral tray notice, without opening or focusing a window. The training window never appears over a confirmation; it closes before a real action, command bar activation, live reply or confirmation. If unavailable, the menu indicates why, and a short tray notice may appear, subject to Windows notification preferences. Star 07 is the window icon, with no animations or change to the dynamic island's glass.
 
-Validação futura (não executada): abrir a demonstração com a rede desligada e sem fornecedor; leitura por Narrador, Tab, Esc e Fechar; pedidos repetidos e resposta tardia; tentativa de abrir durante preparação de voz, execução e confirmação na fila; abrir tarefa real sem reativar a demonstração; verificar que nunca existe callback de aprovação, entrada física/injetada, leitura do ecrã, microfone, ligação a modelo ou persistência de autorização a partir da janela.
+Future validation (not run): open the demo offline without a provider; check Narrator, Tab, Esc and Close; repeat requests and deliver a late reply; try opening during speech preparation, execution and a queued confirmation; open a real task without reactivating the demo. Verify the window never causes an approval callback, physical/injected input, screen read, microphone use, model connection or persisted authorization.
 
-## Voz de resposta PT-PT local (SAPI)
+## Local PT-PT response voice (SAPI)
 
-As definições mostram uma lista nativa de **vozes de resposta** SAPI para Português de Portugal, separada do reconhecimento de voz. O seletor fica no cabeçalho de «Voz e comportamento», sem aumentar a altura da janela. A lista vem dos metadados instalados que o runtime validou (LANGID 0816); não equivale a uma audição ou confirmação de qualidade, e não ativa ditado local nem pré-escuta. A opção automática seleciona uma voz PT-PT segundo o runtime, não uma voz brasileira.
+Settings show a native list of SAPI **response voices** for European Portuguese, separate from recognition. The selector sits in the “Voz e comportamento” (speech and behavior) header without increasing window height. The list comes from installed metadata validated by the runtime (LANGID 0816); this is not a listening test or quality confirmation, and does not enable local dictation or prelisten. The automatic option selects a PT-PT voice according to runtime rules, not a Brazilian voice.
 
-A abertura e gravação normal das definições não altera a preferência de voz. Se faltar uma voz anteriormente escolhida, o seletor mostra «Voz anterior indisponível»; se existir uma configuração remota anterior elegível, mostra «Voz remota já configurada». Estes marcadores conservam a escolha por omissão de campo na gravação. Só a alteração explícita para «Automática PT-PT» ou para um token local da lista inclui `sapiPortugalVoiceID` (vazio para automática). O identificador, não o nome visual, deve ser validado novamente pelo runtime; não é guardada a lista de nomes das vozes. A ausência de metadados é indicada como indisponibilidade, não como audição testada. Nomes iguais são distinguidos por numeração; nomes Unicode e IDs com escapes são tratados por um leitor delimitado, com limites de comprimento/quantidade e rejeição de metadados inconsistentes.
+Opening and saving settings normally does not change the voice preference. If a previously selected voice is missing, the selector shows “Voz anterior indisponível” (previous voice unavailable). An eligible earlier remote configuration shows “Voz remota já configurada” (remote voice already configured). These placeholders preserve the choice by omitting the field on save. Only explicitly changing to “Automática PT-PT” or a listed local token includes `sapiPortugalVoiceID` (empty for automatic). The runtime must revalidate the identifier, not the display name. The list of voice names is not stored. Missing metadata is reported as unavailable, not tested playback. Identical names are distinguished by numbering; a delimited reader handles Unicode names and escaped IDs, limits length/count and rejects inconsistent metadata.
 
-### Casos de integração a confirmar sem efeitos reais
+### Integration cases to confirm without real effects
 
-| Estado entregue à GUI | Seleção inicial | JSON após guardar outra definição | Após escolher uma opção local |
+| State supplied to GUI | Initial selection | JSON after saving another setting | After choosing a local option |
 | --- | --- | --- | --- |
-| ID vazio, lista PT-PT `[a,b]`, sem remota | Automática PT-PT | Omitir `sapiPortugalVoiceID` | ID exato de `a`/`b` |
-| ID `b` guardado, lista `[a,b]` | Nome de `b` | Omitir campo | Automática emite `""`; `a` emite `a` |
-| ID `anterior`, lista `[a]` | Voz anterior indisponível | Omitir campo, preservar anterior | ID `a` ou `""`, explicitamente |
-| Remota previamente configurada, lista `[a]` | Voz remota já configurada | Omitir campo, não mudar a remota | ID `a` ou `""`, opção local explícita |
-| Lista vazia ou incompleta/duplicada/fora dos limites, ID anterior | Aviso/voz anterior indisponível | Omitir campo | Apenas automática, se o utilizador a escolher; runtime valida disponibilidade |
-| JSON sem campo do ID, controlo não criado ou seleção inválida | Configuração indisponível | Omitir campo | Sem seleção válida, nada é alterado |
+| Empty ID, PT-PT list `[a,b]`, no remote | “Automática PT-PT” | Omit `sapiPortugalVoiceID` | Exact ID of `a`/`b` |
+| Saved ID `b`, list `[a,b]` | Name of `b` | Omit field | Automatic emits `""`; `a` emits `a` |
+| ID `anterior`, list `[a]` | “Voz anterior indisponível” | Omit field, preserve previous value | Explicit ID `a` or `""` |
+| Previously configured remote, list `[a]` | “Voz remota já configurada” | Omit field, do not change remote | ID `a` or `""`, explicitly local |
+| Empty, incomplete, duplicate or out-of-range list; previous ID | Warning/previous voice unavailable | Omit field | Automatic only if chosen; runtime checks availability |
+| JSON missing ID field, control not created or invalid selection | Configuration unavailable | Omit field | No valid selection, no change |
 
-Validar ainda em Windows isolado: teclado e Narrador, nomes longos/iguais e caracteres Unicode, alteração de idioma, abrir/gravar sem tocar no seletor, remover voz instalada entre abertura e gravação, Cancelar e reabrir, 100/150/200% de DPI. Não foram efetuadas audições, enumerações de voz no computador do Rui, compilação ou testes executáveis nesta etapa.
+Also validate on isolated Windows: keyboard and Narrator, long/identical names and Unicode characters, language changes, opening/saving without touching the selector, removing an installed voice between opening and saving, Cancel and reopen, 100/150/200% DPI. This phase did not audition or enumerate voices on Rui's computer, build the app or run executable tests.
 
-## Aparência: vidro original, denso ou opaco
+## Appearance: original glass, dense glass or opaque
 
-Na bandeja, «Aparência» oferece três escolhas independentes das definições de IA e de voz. O desenho original mantém-se predefinido, neutro e fumado; a estrela 07 é o único elemento dourado da identidade visual. Não se adicionam cores, animações ou opções que tornem a escuta mais chamativa. A posição e dimensões dos cartões, os botões e as decisões de segurança não mudam.
+The “Aparência” (Appearance) tray menu offers three choices independent of AI and speech settings. The original neutral smoked design remains the default; star 07 is the only gold element of the visual identity. No colors, animation or options make listening more conspicuous. Card position and dimensions, buttons and safety decisions are unchanged.
 
-| Preferência | Cápsula (alfa da base / reflexo) | Resposta (alfa da base) | Definições (alfa da janela / reflexo do cabeçalho) |
+| Preference | Capsule (base/reflection alpha) | Response (base alpha) | Settings (window/header reflection alpha) |
 | --- | --- | --- | --- |
-| Vidro original (predefinido) | 177 / 52 | 246 | 222 / 28 |
-| Vidro mais denso (maior legibilidade) | 218 / 26 | 252 | 240 / 14 |
-| Fundo opaco | 255 / sem reflexo de vidro | 255 | 255 / sem reflexo de vidro |
+| Original glass (default) | 177 / 52 | 246 | 222 / 28 |
+| Denser glass (greater legibility) | 218 / 26 | 252 | 240 / 14 |
+| Opaque background | 255 / no glass reflection | 255 | 255 / no glass reflection |
 
-Os valores são parâmetros de composição de 0–255, não medições de contraste; a leitura depende do fundo real e do compositor. A opção opaca continua a ter esquinas arredondadas e sombra exterior. Os cartões de confirmação e erro mantêm sempre a base opaca. Alto contraste, transparência desativada no Windows ou ausência de composição suportada prevalecem sobre os três níveis, sem reescrever a preferência guardada; a bandeja indica quando o Windows impõe o fundo opaco. Não há aumento de transparência acima do original.
+Values are composition parameters from 0 to 255, not contrast measurements. Legibility depends on the real background and compositor. The opaque option retains rounded corners and an outer shadow. Confirmation and error cards always use an opaque base. High contrast, Windows transparency disabled or unsupported composition override all three levels without changing the saved preference; the tray indicates when Windows enforces opacity. No option is more transparent than the original.
 
-A escolha é guardada localmente por instalação/perfil de utilizador, na chave própria `HKCU\Software\Lumiere\Appearance`, valor DWORD `GlassDensity` (0, 1, 2). A aplicação apenas lê essa chave ao arrancar; não a cria ao iniciar nem altera as definições globais do Windows. Só uma escolha diferente no menu pode escrever esse valor; uma gravação falhada preserva a preferência ativa e mostra um aviso quando disponível. Valores em falta, inválidos ou de tipo incorreto utilizam o desenho original. A opção fica suspensa durante pedidos reais ou confirmações pendentes/enfileiradas e o estado é revalidado depois de fechar o menu. Não são alterados provedores, credenciais, áudio, autorizações, textos ou telemetria.
+The choice is saved locally per installation/user profile at `HKCU\Software\Lumiere\Appearance`, DWORD value `GlassDensity` (0, 1, 2). The application only reads that key at startup; it does not create it or change global Windows settings. Only a different menu choice can write the value. A failed write preserves the active preference and displays a warning when available. Missing, invalid or wrongly typed values use the original design. The option is suspended during real requests or pending/queued confirmations; state is checked again after the menu closes. No providers, credentials, audio, authorizations, text or telemetry change.
 
-### Checklist de regressões (por validar no Windows autorizado)
+### Regression checklist (pending validation on authorized Windows)
 
-- Perfil novo sem a chave: vidro original, nenhum valor criado apenas ao arrancar; confirmar que a lista marca o nível correto ao abrir novamente a bandeja.
-- Selecionar vidro denso e depois opaco: reflexos mais discretos, maior opacidade das mesmas janelas; guardar/reabrir, escolher o original e confirmar persistência exclusivamente da preferência visual. Falha de escrita não deve alterar a aparência ativa nem criar autorizações.
-- Testar cada nível com fundos claros/escuros, DPI 100/150/200%, diferentes monitores, texto comprido e zoom/tamanho de texto do sistema. Contraste/DSR/legibilidade ainda requerem ensaio; não alegar medições nem classificação de acessibilidade concluída.
-- Alternar alto contraste, transparência do Windows e redução de movimento: fundo opaco quando imposto, preferência pessoal preservada para depois; só as barras de áudio se mexem ao ouvir, ícone e moldura não animam. Confirmar que os controlos de recusa/paragem permanecem visíveis.
-- Abrir o menu antes de se enfileirar uma confirmação, tentar selecionar aparência enquanto o pedido chega: recusar mudança, não reutilizar nem dispensar a decisão. A vista nativa de confirmação e o treino continuam a usar controlos do sistema, sem adotar este alfa.
-- Escolher os três cenários de treino consecutivamente: rótulos explícitos, resumo fictício, zero efeitos reais, novo identificador por escolha; resposta de cenário anterior não substitui a atual. Tentar treino ocupado e verificar que recusa não altera foco nem abre janela. Esc/Fechar só afetam a demonstração.
+- New profile without the key: original glass, no value created by startup alone; verify that reopening the tray marks the correct level.
+- Select dense glass, then opaque: more subdued reflections and greater opacity in the same windows. Save/reopen, choose the original and confirm that only the visual preference persists. Write failure must neither change active appearance nor create authorizations.
+- Test each level against light/dark backgrounds, at 100/150/200% DPI, across monitors, with long text and system text size/zoom. Contrast, DSR and legibility still require testing; do not claim measurements or a completed accessibility rating.
+- Toggle high contrast, Windows transparency and reduced motion. Require opacity when imposed, preserve the personal preference for later, and check that only audio bars move while listening, never the icon or frame. Confirm refusal/stop controls remain visible.
+- Open the menu before a confirmation is queued and try selecting an appearance as the request arrives. Refuse the change; neither reuse nor dismiss the decision. Native confirmation and training retain system controls without adopting this alpha.
+- Select the three training scenarios in succession: explicit labels, synthetic summary, no real effects, new identifier for each choice; an old scenario reply must not replace the current one. Try training while busy and confirm refusal does not change focus or open a window. Esc/Close affects only the demo.
 
-Este trabalho foi revisto por leitura dos ficheiros e do diff. Não se compilou, correu a aplicação, alteraram preferências num Windows real ou executaram os ensaios acima.
+This work was reviewed by reading the files and diff. No build, application run, real Windows preference changes or trials listed above were performed.

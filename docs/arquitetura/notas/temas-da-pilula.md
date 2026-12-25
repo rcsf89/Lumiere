@@ -1,8 +1,8 @@
-# Temas da pílula
+# Pill themes
 
-A pílula e o painel do atalho têm três temas: Liquid Glass (padrão), Escuro e Claro. A escolha fica em `UserDefaults` (`Lumiere.pillTheme`, ver `PillThemeSettings`); as vistas observam a chave, então a troca é imediata.
+The pill and shortcut panel have three themes: Liquid Glass (default), Dark, and Light. The choice lives in `UserDefaults` (`Lumiere.pillTheme`; see `PillThemeSettings`). Views observe the key, so changes take effect immediately.
 
-- No macOS 26+ o Liquid Glass usa `glassEffect`; antes disso, material regular.
-- Evitamos `.glassEffectID` na animação de largura: no macOS 27.3, o cache de forma do contêiner deixava um rastro retangular no recolhimento.
-- Reduzir Transparência troca Liquid Glass e Claro por superfícies sólidas; Aumentar Contraste reforça as bordas.
-- `DobraThemeTests` exige contraste de pelo menos 4,5:1 para textos e botões e 3:1 para ícones, nos três temas, em claro e escuro. Medido em pixels no estado de erro (macOS 27.3): de 8,7:1 a 17,3:1.
+- On macOS 26+, Liquid Glass uses `glassEffect`; earlier releases use regular material.
+- We avoid `.glassEffectID` when animating width: on macOS 27.3 the container's shape cache left a rectangular trail on collapse.
+- Reduce Transparency replaces Liquid Glass and Light with solid surfaces; Increase Contrast strengthens borders.
+- `DobraThemeTests` requires contrast of at least 4.5:1 for text and buttons and 3:1 for icons in all three themes, in light and dark appearances. Error-state pixel measurements on macOS 27.3 ranged from 8.7:1 to 17.3:1.

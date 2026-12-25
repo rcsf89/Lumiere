@@ -1,26 +1,24 @@
-# Relatar falha: relatório local, sem envio automático
+# Reporting a failure: local reports, no automatic submission
 
-O Lumiere não tem servidor de relatos nem envia relatórios pela rede. A pessoa monta o
-relatório no app, revê todo o conteúdo e decide se o copia ou guarda como arquivo para
-partilhar onde quiser (por exemplo, numa issue que ela própria abra).
+Lumiere has no reporting server and does not send reports over the network. Users prepare a report in the app, review its full contents, then decide whether to copy it or save it as a file to share wherever they choose (for example, in an issue they open themselves).
 
-## O que está pronto no app
+## What the app implements
 
-A parte portátil fica em `Sources/LumiereRuntime/FailureReporting/`:
+The portable component lives in `Sources/LumiereRuntime/FailureReporting/`:
 
-- o registro local começa **desligado** e só grava depois de aceite explícito;
-- no Mac, a pasta é `~/Library/Logs/Lumiere/`;
-- há no máximo três arquivos de 512 KB, com rotação; desligar a opção apaga esses arquivos;
-- cada registro tem data, versão, área, código e mensagem curta, já sem dados pessoais;
-- o pacote junta versão do app e do sistema, idioma, modelo do Mac (nunca número de série), últimos erros, comentário opcional limpo e anexo de log limitado;
-- `PreparedFailureReport.preview()` mostra exatamente os bytes JSON que serão copiados ou guardados, com limite de 256 KB;
-- não há código de envio, endereço configurável nem token no app: os botões são apenas **Copiar relatório** e **Salvar como arquivo…**.
+- Local logging is **off** initially and only starts after explicit consent.
+- On the Mac, the directory is `~/Library/Logs/Lumiere/`.
+- Logs rotate across at most three 512 KB files. Turning logging off deletes those files.
+- Each entry contains a date, version, area, code and short message with personal data already removed.
+- The package contains the app and OS versions, language, Mac model (never the serial number), recent errors, an optional sanitized comment and a size-limited log attachment.
+- `PreparedFailureReport.preview()` shows the exact JSON bytes that will be copied or saved, with a 256 KB limit.
+- The app has no submission code, configurable endpoint or token. The only buttons are **Copiar relatório** (Copy report) and **Salvar como arquivo…** (Save as file…).
 
-## Fluxo
+## Workflow
 
-1. A pessoa aceita guardar erros localmente ou mantém a opção desligada.
-2. Em **Relatar falha…**, o app monta o pacote e mostra todo o conteúdo.
-3. A pessoa copia o relatório ou guarda o arquivo JSON.
-4. Se quiser, partilha esse conteúdo manualmente — nada sai do computador sem essa ação.
+1. The user agrees to save errors locally or leaves the option off.
+2. In **Relatar falha…** (Report a failure…), the app assembles the package and displays its entire contents.
+3. The user copies the report or saves the JSON file.
+4. Sharing is manual and optional; nothing leaves the computer without that action.
 
-Formato do arquivo: o JSON de `FailureReportPackage`, esquema versão 1.
+File format: `FailureReportPackage` JSON, schema version 1.

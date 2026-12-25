@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -59,25 +59,25 @@
 </svg></div>
 <main inert>
 <header>
- <button id="close" class="circle" aria-label="Fechar" title="Fechar"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M5 15L15 5"/></svg></button>
+ <button id="close" class="circle" aria-label="Close" title="Close"><svg viewBox="0 0 20 20"><path d="M5 5l10 10M5 15L15 5"/></svg></button>
  <div id="brand"><svg><use href="#dobra"/></svg>Lumiere</div>
  <div id="progress" role="img"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 </header>
-<section id="page" aria-label="Conteúdo da etapa"></section>
+<section id="page" aria-label="Step content"></section>
 <footer>
- <button id="prev" class="circle" aria-label="Voltar" title="Voltar"><svg viewBox="0 0 20 20"><path d="M17 10H3m6-6-6 6 6 6"/></svg></button>
+ <button id="prev" class="circle" aria-label="Back" title="Back"><svg viewBox="0 0 20 20"><path d="M17 10H3m6-6-6 6 6 6"/></svg></button>
  <span id="hint"></span><span class="stretch"></span>
  <button id="later" class="quiet"></button>
  <button id="go"><span></span><svg viewBox="0 0 20 20"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></button>
 </footer>
 </main>
-<aside aria-label="Controles do protótipo">
-<button id="again" title="Repetir abertura"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>Repetir abertura</button>
+<aside aria-label="Prototype controls">
+<button id="again" title="Replay opening"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>Replay opening</button>
 <b></b>
-<button id="theme" aria-label="Modo escuro" title="Modo escuro"><svg viewBox="0 0 24 24"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.1 9.1 0 1 0 11 11Z"/></svg></button>
-<button id="still" aria-label="Reduzir movimento" title="Reduzir movimento"><svg viewBox="0 0 24 24"><path d="M2 7h5M1 12h4m-3 5h5"/><circle cx="14" cy="12" r="7"/><path d="M13 10v4m3-4v4"/></svg></button>
-<button id="opaque" aria-label="Reduzir transparência" title="Reduzir transparência"><svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7"/><path d="m10 8 3 8m-5-4 3 6"/></svg></button>
-<button id="audio" title="Som" aria-label="Som"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path class="muted" d="m16 10 5 5m0-5-5 5"/><path class="loud" d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg></button>
+<button id="theme" aria-label="Dark mode" title="Dark mode"><svg viewBox="0 0 24 24"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.1 9.1 0 1 0 11 11Z"/></svg></button>
+<button id="still" aria-label="Reduce motion" title="Reduce motion"><svg viewBox="0 0 24 24"><path d="M2 7h5M1 12h4m-3 5h5"/><circle cx="14" cy="12" r="7"/><path d="M13 10v4m3-4v4"/></svg></button>
+<button id="opaque" aria-label="Reduce transparency" title="Reduce transparency"><svg viewBox="0 0 24 24"><circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7"/><path d="m10 8 3 8m-5-4 3 6"/></svg></button>
+<button id="audio" title="Sound" aria-label="Sound"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path class="muted" d="m16 10 5 5m0-5-5 5"/><path class="loud" d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg></button>
 </aside>
 <div id="message" role="status"></div>
 <script src="glass.js"></script>

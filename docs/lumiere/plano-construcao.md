@@ -1,50 +1,50 @@
-# Plano de construção — Lumière
+# Development plan — Lumière
 
-**Objetivo:** construir um assistente pessoal nativo para Windows que supere a base original, com português europeu de raiz, suporte local e controlo explícito de acesso ao ecrã, microfone e ações.
+**Goal:** build a native Windows personal assistant that improves on the original baseline, with first-class European Portuguese, local support and explicit control over screen access, microphone access and actions.
 
-## Origem e âmbito
+## Origin and scope
 
-- Repositório privado: https://github.com/rcsf89/Lumiere.
-- Base Windows: `8bd9566f19f9fcd37a89172a530d1c38cf81b608`, do ramo `danjour/Versailles:feat/windows-port` (PR #406).
-- Referência Mac: `b5c519000b333ba0259d691f64eaaf6d7ba2d00f`, de `graseeel/Versailles:main`, no ramo `upstream-mac`.
-- Preservar histórico, LICENSE e NOTICE (Apache-2.0). A aplicação chama-se Lumière; os nomes técnicos herdados podem permanecer enquanto forem necessários para a compatibilidade.
-- **Proibição nesta fase:** não compilar, executar testes que corram código da aplicação, instalar, criar instaladores, correr scripts do projeto ou ativar GitHub Actions até revisão de segurança e autorização específica de Rui. Nada será publicado como aplicação pronta.
+- Private repository: https://github.com/rcsf89/Lumiere.
+- Windows baseline: `8bd9566f19f9fcd37a89172a530d1c38cf81b608`, from `danjour/Versailles:feat/windows-port` (PR #406).
+- Mac reference: `b5c519000b333ba0259d691f64eaaf6d7ba2d00f`, from `graseeel/Versailles:main`, on `upstream-mac`.
+- Preserve history, LICENSE and NOTICE (Apache-2.0). The application is named Lumière; inherited technical names may remain while necessary for compatibility.
+- **Prohibited in this phase:** do not build, run tests that execute application code, install, create installers, run project scripts or enable GitHub Actions until a security review and specific authorization from Rui. Nothing is to be published as a finished application.
 
-## Fase A — segurança e base estática (alterações integradas; sem execução)
+## Phase A — security and static baseline (changes integrated; no execution)
 
-1. Desativar histórico por defeito, permitir opt-in explícito, limpar índice ao revogar, separar credenciais e configurações do projeto de origem.
-2. Reforçar confirmação de instalações/eliminação de ficheiros e proteção contra instruções contidas em páginas ou notas; incorporar correções do Mac seletivamente.
-3. Recusar âmbito de captura inválido/ambíguo em vez de trocar de monitor/janela; proteger credenciais e metadados; delimitar claramente o que ainda não é uma sandbox de ações.
-4. Empacotamento sem eliminação recursiva de pasta indicada, sem downloads automáticos, com inventário e hashes de artefactos; não executar o instalador nesta fase.
-5. PT-PT: interface, idioma selecionável, pedidos escritos, comandos de voz, seleção de voz local sem fallback brasileiro; criar testes sem executar.
-6. Modelos locais: avaliar Ollama e LM Studio em loopback, texto/visão, sem chaves cloud ou fallback remoto neste modo; não prometer funcionamento offline de voz antes de implementar e validar STT local. A escolha de fornecedor remoto deve ser explícita.
-7. Integração e revisão estática dos commits. Guardar as alterações e listar testes ainda por fazer; nada de alegar segurança certificada por mera leitura.
+1. Disable history by default, allow explicit opt-in, clear the index on revocation and separate credentials and configuration from the original project.
+2. Strengthen confirmation of installations/file deletion and safeguards against instructions embedded in pages or notes; incorporate selected Mac fixes.
+3. Reject an invalid or ambiguous capture scope rather than switching monitors/windows; protect credentials and metadata; clearly identify what is not yet an action sandbox.
+4. Package without recursively deleting a specified folder or downloading files automatically; record an artifact inventory and hashes. Do not run the installer in this phase.
+5. PT-PT: interface, selectable language, written requests, voice commands and local voice selection without a Brazilian fallback; write tests without running them.
+6. Local models: assess Ollama and LM Studio over loopback for text/vision, without cloud keys or remote fallback in this mode. Do not promise offline speech before implementing and validating local STT. Remote provider selection must be explicit.
+7. Integrate and statically review the commits. Save the changes and list outstanding tests; code inspection alone does not certify security.
 
-## Fase B — validação controlada da base (aguarda aprovação)
+## Phase B — controlled validation of the baseline (awaiting approval)
 
-Windows 11 x64 isolado, utilizador normal, dados fictícios, sem contas pessoais. Validar build reproduzível, teste de comandos locais, janela restrita, ações perigosas recusadas, paragem e ausência de tráfego inesperado. Só usar rede de teste/local, fornecedor simulado e credenciais fictícias; qualquer acesso real deve ser autorizado. Testar dois monitores, escalas diferentes, janelas do mesmo browser, mudança de foco e perda de monitor. Não testar no PC pessoal antes do ensaio isolado ser aprovado.
+Use isolated Windows 11 x64, a standard user, synthetic data and no personal accounts. Validate reproducible builds, local commands, the window boundary, refusal of dangerous actions, stopping and the absence of unexpected traffic. Use only a local/test network, mock provider and fictitious credentials; any real access requires authorization. Test two monitors, different scales, windows in the same browser, focus changes and monitor loss. Do not test on the personal PC before the isolated trial is approved.
 
-## Fase C — português europeu e modo local
+## Phase C — European Portuguese and local mode
 
-Concluir léxico PT-PT, interface, STT offline opcional e TTS PT-PT escolhido por nome/pré-escuta. Validar reconhecimento de voz, resposta, interrupção, latência e ambiente com ruído. Testar Ollama/LM Studio com um modelo de visão e fornecedores locais ou simulados; modo local sem deslocação de dados à cloud, sem fallback; indicar claramente quando só texto está disponível. O apoio a modelo local não garante que o software externo do modelo seja offline; testar a rede.
+Complete the PT-PT vocabulary and interface, optional offline STT and PT-PT TTS with voice selection by name/preview. Validate speech recognition, replies, interruption, latency and use in noise. Test Ollama/LM Studio with a vision model and local or mock providers. In local mode, do not move data to the cloud or fall back to another provider; indicate clearly when only text is available. Local model support does not guarantee offline operation of external model software: test its network behavior.
 
-## Fase D — superar o Mac
+## Phase D — go beyond the Mac version
 
-Acrescentar menus/separadores por UI Automation e alternativas semânticas, melhor recuperação de sessão, seleção da janela e monitor nativas, atalhos configuráveis, pausa/paragem de emergência, confirmação acessível (Narrador e teclado), modo de treino inofensivo, escolha explícita de leitor multimédia, métricas de latência e resumo de ações local sem segredos. Acrescentar voz com palavra de ativação opcional, filtro de eco e música e interrupção durante fala. Atualizar o motor comum com testes a cada mudança, sem merge cego de upstream.
+Add menus/tabs through UI Automation and semantic alternatives, better session recovery, native window and monitor selection, customizable shortcuts, pause/emergency stop, accessible confirmation (Narrator and keyboard), harmless training mode, explicit media player choice, latency metrics and a local action summary free of secrets. Add speech with an optional wake word, echo and music filtering, and interruption during playback. Update the shared engine with tests for every change rather than merging upstream blindly.
 
-## Fase E — distribuição e QA
+## Phase E — distribution and QA
 
-Após aprovação e testes, inventariar dependências e hashes, garantir origem e assinatura Authenticode antes de distribuição, validar instalação/atualização/desinstalação em Windows limpo sem toolchain, estabilidade, privacidade e PT-PT. Não forçar arranque automático, privilégios elevados ou rede externa. ARM64, Windows anteriores e acessibilidade têm matriz própria.
+After approval and testing, inventory dependencies and hashes, verify provenance and Authenticode signing before distribution, and validate installation/upgrade/uninstallation on clean Windows without the toolchain. Check stability, privacy and PT-PT. Do not force automatic startup, elevated privileges or external networking. ARM64, earlier Windows versions and accessibility have their own matrix.
 
-## Critérios de conclusão
+## Completion criteria
 
-- Fase A: revisão estática integrada, diferenças identificadas, nenhuma compilação nem execução.
-- Fase B: testes de build e QA isolados demonstrados com resultados conservados; falta de prova nunca deve ser indicada como sucesso.
-- Fases C/D: escolhas de idioma/fornecedor preservadas, confidencialidade verificada e tarefas reais controladas com cancelamento fiável.
-- Fase E: pacote validado e assinado, sem permissões inesperadas nem segredos no repositório, e aprovação de Rui antes de instalar/distribuir.
+- Phase A: integrated static review, differences identified, no build or execution.
+- Phase B: isolated build and QA tests demonstrated with retained results; absence of evidence must never be reported as success.
+- Phases C/D: language/provider choices preserved, confidentiality verified and controlled real tasks with reliable cancellation.
+- Phase E: validated, signed package with no unexpected permissions or secrets in the repository; Rui's approval before installing/distributing.
 
-Consultar também [relatório inicial](relatorio-comparacao.md) e [documento de distribuição](../lumiere-distribuicao-windows.md).
+See also the [initial report](relatorio-comparacao.md) and [distribution document](../lumiere-distribuicao-windows.md).
 
-## Estado de execução — 23/12/2026, 21h45 UTC
+## Execution status — 23/12/2026, 21:45 UTC
 
-A autorização inicial permitiu compilar e ensaiar na VM dedicada. QA3 compilou e Rui confirmou uma resposta escrita pelo OpenCode Go. Os testes automáticos não chegaram a executar; a voz audível, o controlo nativo real, a privacidade do modo local e o instalador continuam sem validação. A autorização mais recente suspende os ensaios: completar primeiro o código nas fases C, D e E, sem compilar, testar, instalar ou activar CI. A rede completa da VM não é prova de isolamento. Aplicar esta instrução mais recente às referências históricas às etapas de autorização acima.
+The initial authorization allowed building and testing in the dedicated VM. QA3 built successfully and Rui confirmed a written response from OpenCode Go. The automated tests did not run; audible speech, real native control, local-mode privacy and the installer remain unvalidated. The latest authorization suspends trials: complete the code in phases C, D and E first, without building, testing, installing or enabling CI. The VM's full network access is not proof of isolation. Apply this latest instruction when reading the historical authorization steps above.

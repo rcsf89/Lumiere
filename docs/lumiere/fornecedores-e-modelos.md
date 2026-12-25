@@ -1,51 +1,51 @@
-# Escolher um modelo no Lumière para Windows
+# Choosing a model in Lumière for Windows
 
-O campo da chave fica vazio quando voltas às definições. Se a interface indicar que há uma chave guardada, deixa-o vazio para a manter. Nunca introduzas uma chave num endereço diferente do fornecedor que a emitiu.
+The key field is blank when you return to settings. If the interface says a key is saved, leave it blank to keep that key. Never enter a key at an address other than that of the provider that issued it.
 
-### OpenCode Go ou saldo da API?
+### OpenCode Go or API balance?
 
-Se queres usar a subscrição **OpenCode Go**, escolhe esse plano, não «OpenCode» com saldo da API nem «OpenRouter». Nas definições, a verificação de Go consulta a utilização da subscrição e o catálogo de modelos dessa mesma conta. São duas consultas de leitura, com a mesma chave: não enviam uma mensagem, não abrem o microfone e não recorrem ao saldo alternativo para testar.
+To use an **OpenCode Go** subscription, choose that plan, not “OpenCode” with API balance or “OpenRouter”. In settings, the Go check queries subscription usage and the model catalog for the same account. These are two read-only requests with the same key: they do not send a message, open the microphone or use another balance for testing.
 
-Um modelo constar de uma página pública não significa que esteja disponível para a tua chave ou seja compatível com este cliente. Se a escolha for recusada, mantém a chave e escolhe outro identificador permitido. Kimi K3 (kimi-k3) respondeu por escrito na configuração do Rui; isto não é uma garantia para outras contas nem para voz ou visão. A consulta do catálogo não demonstra que o modelo respondeu.
+A model listed on a public page is not necessarily available to your key or compatible with this client. If the selection is rejected, keep the key and choose another permitted identifier. Kimi K3 (kimi-k3) returned a written response in Rui's configuration; this is not a guarantee for other accounts or for speech or vision. A catalog lookup does not prove that the model responded.
 
-O fornecedor descreve o Go como um plano para agentes de programação, não como garantia de aceitação de todos os pedidos de um assistente de secretária. O Lumière identifica-se pelo próprio nome. Se não quiseres que o fornecedor cobre pedidos para lá dos limites, verifica que a opção **Use balance** está desligada na consola do OpenCode. A aplicação não altera essa definição da conta.
+The provider describes Go as a plan for coding agents; it does not guarantee that it will accept all requests from a desktop assistant. Lumière identifies itself by its own name. To avoid charges beyond your plan limits, check that **Use balance** is off in the OpenCode console. The application does not change that account setting.
 
-- [Planos, modelos, utilização e limites do OpenCode Go](https://opencode.ai/docs/console/go/)
-- [Catálogo público de Go](https://opencode.ai/inference/go/v1/models)
+- [OpenCode Go plans, models, usage and limits](https://opencode.ai/docs/console/go/)
+- [Public Go catalog](https://opencode.ai/inference/go/v1/models)
 
-### Ollama e LM Studio
+### Ollama and LM Studio
 
-Os modelos locais não vêm incluídos na aplicação. Escolhe um servidor que já tenhas instalado no mesmo Windows e indica o identificador que esse servidor anuncia. No Ollama, um nome sem etiqueta corresponde também à sua entrada literal «:latest»; no LM Studio, usa o identificador exacto. O teste lê o catálogo: não carrega nem descarrega um modelo e não invoca a geração. Um servidor que apenas devolva HTTP 200 já não chega para confirmar o modelo.
+The application does not bundle local models. Select a server already installed on the same Windows machine and enter the identifier it advertises. For Ollama, an untagged name also matches its literal “:latest” entry; for LM Studio, use the exact identifier. The test reads the catalog: it does not load or download a model or invoke generation. HTTP 200 from the server alone is no longer enough to confirm the model.
 
-A opção de imagens continua separada. A presença de um modelo no catálogo não demonstra que aceite imagens. Se houver um proxy no ambiente do processo, o pedido ao servidor local é recusado; o endereço do proxy não é mostrado. Uma ligação de loopback restringe o destino da aplicação, mas não garante que o próprio servidor nunca encaminhe dados para fora.
+Image support is a separate option. A catalog entry does not prove that the model accepts images. If the process environment specifies a proxy, the request to the local server is refused without displaying the proxy address. A loopback connection restricts the application's destination, but does not guarantee that the server itself never forwards data elsewhere.
 
-### Azure AI Speech (Voz Neural TTS + Ditado STT — Plano F0 gratuito)
+### Azure AI Speech (neural TTS and STT dictation — free F0 plan)
 
-Para quem procura uma voz neural menos genérica do que a síntese clássica local SAPI/WinRT **e/ou** reconhecimento de voz sem ocupar disco, o Lumière integra o fornecedor opcional (*opt-in*) **Azure AI Speech**, compatível com o plano gratuito permanente **Free F0** da Microsoft, usando a **mesma chave e a mesma região** para ambos os serviços:
+For a neural voice that sounds less generic than classic local SAPI/WinRT synthesis **and/or** speech recognition without local model storage, Lumière integrates the optional (**opt-in**) **Azure AI Speech** provider. It supports Microsoft's ongoing **Free F0** tier and uses the **same key and region** for both services:
 
-- **Quota mensal gratuita (Free F0):** **500 000 caracteres/mês** de Voz Neural (TTS) + **5 horas/mês** de Reconhecimento de Voz (STT).
-- **Catálogo explícito (16 vozes neurais):**
-  - **Português de Portugal (`pt-PT`):** `pt-PT-RaquelNeural` (por omissão), `pt-PT-DuarteNeural`, `pt-PT-FernandaNeural`
-  - **Inglês — Reino Unido (`en-GB`):** `en-GB-SoniaNeural`, `en-GB-RyanNeural`
-  - **Inglês — EUA (`en-US`):** `en-US-AvaMultilingualNeural`, `en-US-AndrewMultilingualNeural`, `en-US-AriaNeural`, `en-US-GuyNeural`
-  - **Espanhol — Espanha (`es-ES`):** `es-ES-ElviraNeural`, `es-ES-AlvaroNeural`, `es-ES-AbrilNeural`
-  - **Francês — França (`fr-FR`):** `fr-FR-DeniseNeural`, `fr-FR-HenriNeural`, `fr-FR-VivienneMultilingualNeural`, `fr-FR-RemyMultilingualNeural`
-- **Configuração e nota prática de região:**
-  - Em **Definições → Voz**, activa **Voz Azure Neural** (TTS) e/ou **Ouvir com Azure (STT)** com a mesma região e chave F0 (guardada apenas no **Cofre de Credenciais do Windows**).
-  - Caso `westeurope` devolva `locationineligible` ao criar o recurso no Portal Azure, escolhe **`francecentral`** (ou outra região europeia elegível).
-- **Regras de segurança e fidelidade:**
-  - Exige *opt-in* explícito, região Azure oficial validada (anti-SSRF) e chave de subscrição própria (`Ocp-Apim-Subscription-Key`, nunca exposta em logs ou erros e nunca guardada no repositório Git).
-  - Fica desactivado automaticamente em **Modo Local (`.localOnly`)**.
-  - Em Português, aceita exclusivamente `pt-PT`; pedidos `pt-BR` ou pares voz/idioma incoerentes são recusados sem *fallback* silencioso.
-  - Todo o texto é escapado em XML/SSML antes do envio, com *streaming* directo em PCM 24 kHz mono e preservação da resposta escrita em caso de erro ou limite de quota (HTTP 429).
+- **Free monthly allowance (Free F0):** **500,000 characters/month** of neural speech (TTS) and **5 hours/month** of speech recognition (STT).
+- **Explicit catalog (16 neural voices):**
+  - **European Portuguese (`pt-PT`):** `pt-PT-RaquelNeural` (default), `pt-PT-DuarteNeural`, `pt-PT-FernandaNeural`
+  - **British English (`en-GB`):** `en-GB-SoniaNeural`, `en-GB-RyanNeural`
+  - **US English (`en-US`):** `en-US-AvaMultilingualNeural`, `en-US-AndrewMultilingualNeural`, `en-US-AriaNeural`, `en-US-GuyNeural`
+  - **Spanish (Spain, `es-ES`):** `es-ES-ElviraNeural`, `es-ES-AlvaroNeural`, `es-ES-AbrilNeural`
+  - **French (France, `fr-FR`):** `fr-FR-DeniseNeural`, `fr-FR-HenriNeural`, `fr-FR-VivienneMultilingualNeural`, `fr-FR-RemyMultilingualNeural`
+- **Setup and region selection:**
+  - In **“Definições → Voz”**, enable **“Voz Azure Neural”** (TTS) and/or **“Ouvir com Azure (STT)”**, using the same F0 region and key (stored only in the **Windows Credential Manager**).
+  - If `westeurope` returns `locationineligible` when you create the resource in the Azure portal, choose **`francecentral`** (or another eligible European region).
+- **Security and fidelity:**
+  - Requires explicit opt-in, a validated official Azure region (SSRF protection) and the user's own subscription key (`Ocp-Apim-Subscription-Key`, never exposed in logs or errors or stored in Git).
+  - Automatically disabled in **local mode (`.localOnly`)**.
+  - For Portuguese, only `pt-PT` is accepted; `pt-BR` requests or mismatched voice/language pairs are refused without silent fallback.
+  - All text is XML/SSML-escaped before transmission. Audio streams directly as mono 24 kHz PCM and the written answer remains available on failure or if the quota is reached (HTTP 429).
 
-### Whisper Local Offline (`whisper.cpp`)
+### Offline local Whisper (`whisper.cpp`)
 
-Para ditado **100% offline** e sem limites mensais (compatível com Modo Local `.localOnly`), o Lumière permite configurar um modelo Whisper GGML local nas **Definições → Voz → Whisper Local (Offline)**:
+For **100% offline** dictation without monthly limits (compatible with `.localOnly`), Lumière can store settings for a local GGML Whisper model under **“Definições → Voz → Whisper Local (Offline)”**:
 
-- **Sem binários nem pesos no repositório Git:** o utilizador descarrega apenas o motor `whisper.cpp` e o perfil de modelo pretendido para uma pasta local (ex.: `C:\LumiereWhisper`).
-- **Três perfis suportados nas Definições:** `ggml-base.bin` (~155 MB), `ggml-small-q5_1.bin` (~195 MB) e `ggml-large-v3-turbo-q5_0.bin` (~560 MB, qualidade excelente em `pt-PT`, `en-GB`, `en-US`, `es-ES` e `fr-FR`, com 0% CPU em repouso).
+- **No binaries or weights in Git:** the user downloads just the `whisper.cpp` engine and the desired model profile to a local folder (e.g. `C:\LumiereWhisper`).
+- **Three profiles supported in Settings:** `ggml-base.bin` (~155 MB), `ggml-small-q5_1.bin` (~195 MB) and `ggml-large-v3-turbo-q5_0.bin` (~560 MB; described as providing excellent quality in `pt-PT`, `en-GB`, `en-US`, `es-ES` and `fr-FR`, with 0% CPU at idle).
 
-Para instruções passo a passo (Portal Azure, tabela comparativa de modelos Whisper, CPU vs. GPU e OpenAI/Groq `/audio/transcriptions`), consulta o **[Guia completo de Voz e Ditado](voz-e-ditado.md)**.
+For step-by-step instructions (Azure portal, Whisper model comparison, CPU vs. GPU and OpenAI/Groq `/audio/transcriptions`), see the **[complete speech and dictation guide](voz-e-ditado.md)**.
 
-Esta revisão é de código. Não constitui um ensaio da interface, da voz, da visão nem de uma instalação nova.
+This is a code revision, not a practical test of the interface, speech, vision or a fresh installation.

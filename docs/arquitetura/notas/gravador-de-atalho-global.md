@@ -1,16 +1,16 @@
-# Gravador de atalho global
+# Global shortcut recorder
 
-A pessoa clica no botão e pressiona o atalho; ele é aplicado na hora. Regras em `ShortcutRules` (`Sources/LumiereMac/AppShell/ShortcutRecorder.swift`).
+Click the button and press a shortcut to apply it immediately. Rules live in `ShortcutRules` (`Sources/LumiereMac/AppShell/ShortcutRecorder.swift`).
 
-- Tecla comum exige Command, Option ou Control; F1 a F20 valem sozinhas. Só modificadoras, exigem pelo menos duas. O Fn só vale junto de outras modificadoras, sem tecla.
-- Combinações do sistema (como ⌘Espaço, ⌘Tab e ⌘Q) são recusadas; só a combinação exata é reservada.
-- Esc cancela; Delete sem modificador também. O atalho anterior continua valendo.
+- An ordinary key requires Command, Option, or Control; F1 through F20 work alone. Modifier-only shortcuts require at least two modifiers. Fn is valid only with other modifiers and no ordinary key.
+- System combinations (e.g. ⌘Space, ⌘Tab, ⌘Q) are rejected; only the exact combination is reserved.
+- Esc cancels, as does Delete without a modifier. The previous shortcut remains active.
 
-## Como funciona
+## How it works
 
-- Usa `NSEvent.addLocalMonitorForEvents`, que só vê eventos do próprio app e não pede permissão. O monitor consome os eventos e ignora repetição de tecla.
-- `keyCode` é o código virtual, independente de layout. A tabela é filtrada pelo mesmo parser que registra o atalho, então uma tecla gravável não é recusada depois.
-- O atalho atual é suspenso durante a gravação e retomado em qualquer saída (aceitar, cancelar, fechar a janela, perder o foco, `deinit`).
-- O novo é registrado antes de soltar o antigo, então um conflito nunca deixa a pessoa sem atalho.
-- A validação do valor salvo é estrutural (lista fechada de modificadores e teclas). Uma heurística de segredos ali recusava combinações longas válidas.
-- O botão e os avisos são anunciados ao VoiceOver.
+- `NSEvent.addLocalMonitorForEvents` sees only events in this app and requests no permission. The monitor consumes events and ignores key repeats.
+- `keyCode` is a layout-independent virtual code. The key table is filtered by the same parser used for registration, so a recordable key is not rejected later.
+- The current shortcut is suspended during recording and restored on every exit (accept, cancel, close window, lose focus, `deinit`).
+- The new shortcut is registered before the old one is released, so a conflict never leaves the user without a shortcut.
+- Stored values are validated structurally (a fixed list of modifiers and keys). A secret-detection heuristic used here previously rejected valid long combinations.
+- The button and notices are announced to VoiceOver.

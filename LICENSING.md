@@ -1,83 +1,53 @@
-# Licenciamento do Lumière
+# Lumière licensing
 
-Este repositório contém material com mais do que uma licença. A MIT License
-aplica-se apenas ao código novo/original do Lumière; não substitui a Apache
-License 2.0 do Versailles nem as licenças de terceiros.
+This repository contains material under more than one license. The MIT License applies only to Lumière's new/original code; it does not replace Versailles' Apache License 2.0 or third-party licenses.
 
-## MIT: código novo do Lumière
+## MIT: new Lumière code
 
-Salvo indicação expressa em contrário num ficheiro ou acordo separado, a
-[MIT License](LICENSE-MIT) cobre as adições e modificações originais criadas
-por ou para Rui Ferreira para o Lumière, apenas na medida dos direitos detidos
-nessas contribuições e da sua parte original/separável. Exemplos incluem, nas
-suas partes originais:
+Unless expressly stated otherwise in a file or separate agreement, the [MIT License](LICENSE-MIT) covers the original additions and modifications created by or for Rui Ferreira for Lumière, only to the extent of the rights held in those contributions and their original/separable portions. Examples include, in their original portions:
 
-- código novo de segurança, privacidade, âmbito de janela e confirmações;
-- integrações novas de voz PT-PT, Azure Speech e modelos/fornecedores locais;
-- textos e documentação originais do Lumière;
-- testes novos escritos para comportamento novo do Lumière;
-- identidade visual e recursos originais do Lumière;
-- modificações originais introduzidas em ficheiros herdados, sem que isso
-  altere a licença do material herdado presente nesses ficheiros.
+- new security, privacy, window-scoping, and confirmation code;
+- new PT-PT voice, Azure Speech, and local model/provider integrations;
+- original Lumière texts and documentation;
+- new tests written for new Lumière behavior;
+- Lumière's original visual identity and assets;
+- original modifications introduced into inherited files, without changing the license of the inherited material present in those files.
 
-A data ou o autor de um commit, por si só, não determinam a licença. O que
-conta é a origem do material: código copiado ou adaptado de upstream continua
-a ser upstream mesmo quando é integrado num commit posterior do Lumière.
+The date or author of a commit does not, by itself, determine the license. The origin of the material is what matters: source code copied or adapted from upstream remains upstream material even when integrated into a later Lumière commit.
 
-## Apache-2.0: Versailles e base herdada
+## Apache-2.0: Versailles and the inherited base
 
-Continuam sujeitos à [Apache License 2.0](LICENSE), com as atribuições em
-[NOTICE](NOTICE):
+The following remain subject to the [Apache License 2.0](LICENSE), with attribution in [NOTICE](NOTICE):
 
-- o Versailles original (`graseeel/Versailles`);
-- a adaptação Windows do PR #406 (`danjour/Versailles:feat/windows-port`),
-  cuja base registada neste projeto é
-  `8bd9566f19f9fcd37a89172a530d1c38cf81b608`;
-- qualquer código Versailles Mac ou Windows integrado seletivamente depois
-  dessa base, incluindo as integrações upstream de 24–25 de dezembro de 2026;
-- ficheiros, estruturas, textos e recursos herdados, mesmo quando renomeados,
-  reformatados ou traduzidos, na medida em que derivem do material upstream.
+- the original Versailles (`graseeel/Versailles`);
+- the Windows adaptation in PR #406 (`danjour/Versailles:feat/windows-port`), whose base recorded in this project is `8bd9566f19f9fcd37a89172a530d1c38cf81b608`;
+- any Versailles Mac or Windows code selectively integrated after that base, including upstream integrations on December 24–25, 2026;
+- inherited files, structures, texts, and resources, even when renamed, reformatted, or translated, to the extent that they derive from upstream material.
 
-## Terceiros
+## Third parties
 
-Material de terceiros mantém sempre a licença do respetivo titular. Isto
-inclui, entre outros, FluidAudio/Parakeet, modelos e pesos referenciados,
-sherpa-onnx, ONNX Runtime e qualquer código, recurso ou dependência futura de
-terceiros. As atribuições conhecidas estão em [NOTICE](NOTICE). A referência
-ao Sotto não transfere código nem direitos desse projeto para o Lumière.
+Third-party material always retains the license of its respective rights holder. This includes, among others, FluidAudio/Parakeet, referenced models and weights, sherpa-onnx, ONNX Runtime, and any future third-party code, asset, or dependency. Known attributions are in [NOTICE](NOTICE). The reference to Sotto does not transfer code or rights from that project to Lumière.
 
-## Ficheiros mistos
+## Mixed files
 
-Muitos ficheiros contêm simultaneamente código herdado e modificações novas.
-Nesses casos:
+Many files contain both inherited code and new modifications. In these cases:
 
-1. a parte herdada ou adaptada de upstream permanece Apache-2.0;
-2. apenas a modificação original do Lumière é MIT;
-3. redistribuir o ficheiro ou uma obra derivada exige cumprir ambas as
-   licenças, incluindo preservar `LICENSE`, `NOTICE`, avisos de copyright e
-   assinalar alterações quando a Apache-2.0 o exige;
-4. renomear, mover, reformatar ou traduzir um ficheiro herdado não o torna,
-   por si só, um ficheiro MIT.
+1. the inherited or upstream-adapted portion remains Apache-2.0;
+2. only the original Lumière modification is MIT-licensed;
+3. redistributing the file or a derivative work requires compliance with both licenses, including preserving `LICENSE`, `NOTICE`, and copyright notices, and marking modifications when Apache-2.0 requires it;
+4. renaming, moving, reformatting, or translating an inherited file does not, by itself, turn it into an MIT-licensed file.
 
-Para ficheiros novos e integralmente originais do Lumière, recomenda-se o
-cabeçalho:
+For new and entirely original Lumière files, the following header is recommended:
 
 ```text
 Copyright (c) 2026 Rui Ferreira
 SPDX-License-Identifier: MIT
 ```
 
-Não se deve colocar esse cabeçalho, sem qualificação, num ficheiro misto ou
-derivado de upstream.
+That header must not be added, without qualification, to a mixed file or a file derived from upstream.
 
-## Contribuições futuras e marcas
+## Future contributions and trademarks
 
-Salvo acordo ou indicação expressa em contrário, contribuições originais
-submetidas para o Lumière são licenciadas sob MIT; contribuições copiadas ou
-adaptadas de terceiros têm de identificar a origem e manter a licença
-original. Nenhuma destas licenças concede direitos sobre nomes, marcas ou
-logótipos de Rui Ferreira, do Versailles ou de terceiros, além do uso
-permitido pela licença aplicável para descrever a origem do software.
+Unless expressly stated otherwise or agreed separately, original contributions submitted to Lumière are MIT-licensed; material copied or adapted from third parties must identify its origin and retain its original license. Neither of these licenses grants rights to names, trademarks, or logos belonging to Rui Ferreira, Versailles, or third parties, beyond the use permitted by the applicable license to describe the origin of the software.
 
-Em caso de dúvida sobre a origem de um excerto, deve tratar-se esse excerto
-como material upstream/terceiro até a proveniência ser demonstrada.
+If the origin of any excerpt is uncertain, it should be treated as upstream/third-party material until its provenance is established.

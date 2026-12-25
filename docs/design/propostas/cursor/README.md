@@ -1,7 +1,7 @@
-# Cursor do Lumiere
+# Lumiere cursor
 
-Abra `index.html` localmente e selecione Anil, Fio ou Pétala. As duas telas repetem a mesma criação de lembrete a cada 4,6 s. Cada deslocamento dura 210 ms.
+Open `index.html` locally and select Anil, Fio, or Pétala. Both screens repeat the same reminder-creation sequence every 4.6 s. Each movement takes 210 ms.
 
-Use **Repetir** para voltar ao início e **0,25×** para inspecionar o clique. **Reduzir movimento** acompanha a preferência inicial do sistema e troca o percurso e a digitação por mudanças instantâneas.
+Use **Replay** to start over and **0.25×** to inspect the click. **Reduce motion** initially follows the system preference and replaces movement and typing with instant changes.
 
-A opção preferida é Anil. A borda branca separa a seta do botão azul e a gota mantém a ligação com o Azougue. Proposta visual independente do aplicativo.
+Anil is the preferred option. Its white edge separates the arrow from the blue button, and the drop connects it visually to Azougue. This is a visual proposal independent of the app.

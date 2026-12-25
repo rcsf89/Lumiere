@@ -1,13 +1,13 @@
 # Lumiere · Dobra
 
-Uma fita de vidro se dobra em V. A voz faz a fita vibrar e a ponta se solta para virar cursor.
+A glass ribbon folds into a V. Speech makes it vibrate, and its tip separates to become the cursor.
 
-Abra [index.html](index.html) direto no navegador, sem servidor ou rede. **Ver animação** ou **⌥ Espaço** inicia a cena. **Esc** interrompe. Para examinar a gota, selecione **0.25x** e desative **Reduzir movimento** se a preferência do sistema estiver ativa.
+Open [index.html](index.html) directly in a browser, without a server or network. **Play animation** or **⌥ Space** starts the scene. **Esc** interrupts it. To inspect the drop, choose **0.25x** and disable **Reduce motion** if the system preference is enabled.
 
-O campo aceita texto. Ao digitar, a demonstração aguarda **Enter** ou um clique no microfone para retomar o roteiro de e-mail. O envio depende de confirmação.
+The field accepts text. Once you type, the demo waits for **Enter** or a click on the microphone to resume the email sequence. Sending requires confirmation.
 
-Os cinco SVGs são independentes. A página incorpora as próprias cópias. Os sete estados em `menubar-states.svg` seguem a ordem da tabela na página.
+The five SVGs are independent. The page embeds its own copies. The seven states in `menubar-states.svg` follow the order of the table on the page.
 
-## Escopo
+## Scope
 
-Protótipo visual. Voz, cursor, mensagem e envio são simulados. A versão nativa em SwiftUI e AppKit, o uso do microfone, o controle real do Mac e o empacotamento no Icon Composer ficam fora desta proposta.
+Visual prototype. Voice, cursor, message, and sending are simulated. The native SwiftUI and AppKit version, microphone use, actual Mac control, and Icon Composer packaging are outside this proposal.

@@ -1,19 +1,19 @@
-# FastPath: medição, e o formato dos provedores de decisão
+# FastPath: measurements and decision-provider formats
 
-O desenho do FastPath está em [`../fastpath.md`](../fastpath.md).
+The FastPath design is in [`../fastpath.md`](../fastpath.md).
 
-## Medição (19/12/2026, Mac de desenvolvimento)
+## Measurement (19/12/2026, development Mac)
 
-O corpus `../fastpath-corpus.jsonl` tinha então 254 falas (161 locais, 36 para o planejador, 33 ignoradas, 24 para decisão). Todas passaram, em cerca de 19 ms no total (~0,08 ms por fala). O teste falha acima de 5 ms por fala.
+At the time, the `../fastpath-corpus.jsonl` corpus contained 254 utterances (161 local, 36 planner, 33 ignored, 24 decision). All passed in about 19 ms total (~0.08 ms per utterance). The test fails above 5 ms per utterance.
 
-## Provedores de decisão (`Sources/LumiereProviders/Decision/`)
+## Decision providers (`Sources/LumiereProviders/Decision/`)
 
-| Provedor | Chamada | Imagens | Chave |
+| Provider | Request | Images | Key |
 |---|---|---|---|
-| Jev | `POST /v1/systemone`, corpo `{model, state, questions, assets?}` | `assets` em base64 puro (sem `data:`), com o cabeçalho `TypeSafe-Danger-Zone-Images` | cabeçalho |
-| Gemini Decision | `POST /v1beta/decisions`, corpo `{model, input, questions}` | blocos `{type, data, mime_type}`; só texto vai como string | cabeçalho `x-goog-api-key` |
+| Jev | `POST /v1/systemone`, body `{model, state, questions, assets?}` | `assets` in plain base64 (no `data:`), with the `TypeSafe-Danger-Zone-Images` header | Header |
+| Gemini Decision | `POST /v1beta/decisions`, body `{model, input, questions}` | `{type, data, mime_type}` blocks; text alone is a string | `x-goog-api-key` header |
 
-- Várias perguntas vão agrupadas em uma chamada, sobre uma conexão HTTP/2 reaproveitada (ver `../../pesquisa/latencia-jev.md`).
-- O limite de perguntas é validado antes de qualquer chamada.
-- O `criteria` de uma pergunta `noul` é anexado ao fim de `instructions` e o campo não é enviado. O Jev responde 422 quando `criteria` de `noul` é uma string.
-- Pings periódicos para manter a conexão quente não foram adotados: o ganho medido foi próximo de zero.
+- Multiple questions are grouped into one call over a reused HTTP/2 connection (see `../../pesquisa/latencia-jev.md`).
+- The question limit is validated before any call.
+- For a `noul` question, `criteria` is appended to `instructions` and the field is omitted. Jev returns 422 when `noul`'s `criteria` is a string.
+- Periodic keep-warm pings were not adopted: the measured gain was close to zero.

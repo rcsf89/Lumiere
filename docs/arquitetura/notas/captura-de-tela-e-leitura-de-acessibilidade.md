@@ -1,32 +1,32 @@
-# Captura de tela e leitura de acessibilidade
+# Screen capture and accessibility reading
 
-## Captura (`ScreenCaptureKitSource`)
+## Capture (`ScreenCaptureKitSource`)
 
-- A geometria usa pontos globais com origem no canto superior esquerdo, a mesma convenção de AX e `CGEvent`.
-- `maxDimension` é um orçamento de pixels de saída; a captura nunca amplia além do nativo.
-- O próprio Lumiere é excluído da imagem.
-- `idleFPS = 0` vira 0,2 fps, porque o ScreenCaptureKit não tem zero fps de verdade.
-- A sessão precisa reter o `SCStreamOutput`: o `SCStream` não o retém, e sem isso nenhum quadro chega.
-- Falha na partida do fluxo chega ao consumidor como erro, não como fim limpo.
+- Geometry uses global points with the origin at top left, as do AX and `CGEvent`.
+- `maxDimension` is an output-pixel budget; capture never upscales beyond native resolution.
+- Lumiere itself is excluded from the image.
+- `idleFPS = 0` becomes 0.2 fps because ScreenCaptureKit has no true zero-fps mode.
+- The session must retain `SCStreamOutput`: `SCStream` does not retain it, and otherwise no frames arrive.
+- A failure to start the stream reaches the consumer as an error, not a clean end.
 
-## Acessibilidade (`AXAccessibilityReader`)
+## Accessibility (`AXAccessibilityReader`)
 
-- Um snapshot cobre uma janela raiz (focada, principal ou a primeira). App sem janela devolve snapshot vazio.
-- Os IDs (`@e1`, `@e2`…) são atribuídos antes da poda e valem só até o próximo snapshot. Snapshots são serializados.
-- O orçamento é de 150 ms de ponta a ponta, contado desde antes de resolver o app e de esperar o lock; cada chamada AX recebe o menor entre 80 ms e o tempo restante. O teto de varredura é de 2.000 nós. O corte é sinalizado em `truncated`.
-- Em consultas só de interativos, a leitura de ações é pulada em papéis passivos (texto estático, imagem, barra de rolagem etc.).
-- `focus` só funciona quando `AXFocused` é configurável.
-- Os observadores de mudança são best-effort: depois de uma mudança relevante, tire outro snapshot.
+- A snapshot covers one root window (focused, main, or first). An app without windows returns an empty snapshot.
+- IDs (`@e1`, `@e2`…) are assigned before pruning and last only until the next snapshot. Snapshots are serialized.
+- The end-to-end budget is 150 ms, starting before app resolution and lock acquisition. Each AX call gets the lesser of 80 ms and the time remaining. Traversal stops at 2,000 nodes; `truncated` signals a cutoff.
+- Requests for interactive elements only skip action reads for passive roles (static text, images, scroll bars, etc.).
+- `focus` works only when `AXFocused` is settable.
+- Change observers are best-effort: take another snapshot after a relevant change.
 
-## Medições (19/12/2026)
+## Measurements (19/12/2026)
 
-| Cenário | p50 | p95 | Nós / elementos |
+| Scenario | p50 | p95 | Nodes / elements |
 |---|---:|---:|---|
-| Janela complexa, Mac Apple Silicon M1 8 GB, macOS 27.2.1 (truncado) | 147,2 ms | 152,2 ms | 244 / 48 |
-| Janela pequena, Mac de desenvolvimento, macOS 27.3 | 3,9 ms | 16,7 ms | 6 / 3 |
+| Complex window, Apple Silicon M1 Mac with 8 GB, macOS 27.2.1 (truncated) | 147.2 ms | 152.2 ms | 244 / 48 |
+| Small window, development Mac, macOS 27.3 | 3.9 ms | 16.7 ms | 6 / 3 |
 
-Poda pura de um fixture de e-mail, 1.000 iterações no M1 8 GB: p50 0,06 ms (só CPU, sem IPC de acessibilidade).
+Pure pruning of an email fixture, 1,000 iterations on the 8 GB M1: p50 0.06 ms (CPU only, no accessibility IPC).
 
-## Limitação do ScreenCaptureKit no macOS 27.3
+## ScreenCaptureKit limitation on macOS 27.3
 
-A primeira captura ou fluxo de um processo retém para sempre a primeira `NSWindow` visível naquele instante. Não há correção dentro da captura. A mitigação é do ciclo de vida do app: a primeira janela visível deve ser barata e reutilizada (o painel do overlay). No macOS 27.2.1 o comportamento não apareceu.
+A process's first capture or stream permanently retains the first `NSWindow` visible at that instant. There is no fix within capture itself. The mitigation belongs to the app lifecycle: the first visible window should be inexpensive and reusable (the overlay panel). This behavior was not observed on macOS 27.2.1.

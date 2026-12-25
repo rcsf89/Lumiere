@@ -1,31 +1,31 @@
 # Lumière
 
-Assistente pessoal para Windows, em desenvolvimento. Prioridades: português europeu, privacidade, controlo por voz e modelos locais.
+A personal assistant for Windows, under development. Priorities: European Portuguese, privacy, voice control, and local models.
 
-## Estado
+## Status
 
-A revisão anterior passou a compilação Windows e 4 081 testes automáticos, com uma exclusão. Esta renomeação ainda precisa de regressão completa e QA no Windows. Não há uma distribuição final aprovada. GitHub Actions deve permanecer desativado.
+The previous revision passed the Windows build and 4,081 automated tests, with one exclusion. The renaming still requires full regression testing and Windows QA. There is no approved final distribution. GitHub Actions must remain disabled.
 
-## Documentação
+## Documentation
 
-- [Plano de construção](docs/lumiere/plano-construcao.md)
-- [Distribuição Windows e QA](docs/lumiere-distribuicao-windows.md)
-- [Modelos locais](docs/lumiere-modelos-locais.md)
-- [Voz e ditado](docs/lumiere/voz-e-ditado.md)
-- [Histórico](docs/lumiere/alteracoes.md)
-- [Testes que faltam fazer](docs/lumiere/testes-que-faltam-fazer.md)
-- [Renomeação e passos para compilar](docs/lumiere/renomeacao-2026-12-25.md)
+- [Construction plan](docs/lumiere/plano-construcao.md)
+- [Windows distribution and QA](docs/lumiere-distribuicao-windows.md)
+- [Local models](docs/lumiere-modelos-locais.md)
+- [Voice and dictation](docs/lumiere/voz-e-ditado.md)
+- [Change history](docs/lumiere/alteracoes.md)
+- [Remaining tests](docs/lumiere/testes-que-faltam-fazer.md)
+- [Renaming and build steps](docs/lumiere/renomeacao-2026-12-25.md)
 
-## Compilação Windows
+## Building on Windows
 
-Com a toolchain aprovada e num ambiente de QA autorizado:
+With the approved toolchain and in an authorized QA environment:
 
 ```powershell
 scripts\build-windows.cmd build --build-system native --build-tests
 scripts\build-windows.cmd build --build-system native -c release --product LumiereWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
 ```
 
-A distribuição Windows usa `scripts/package-windows.ps1` e `Lumiere.exe`; não executar nem instalar a versão no computador pessoal sem autorização.
+Windows distribution uses `scripts/package-windows.ps1` and `Lumiere.exe`; do not run or install the version on a personal computer without authorization.
 
 ## Community and safety
 
@@ -35,10 +35,10 @@ A distribuição Windows usa `scripts/package-windows.ps1` e `Lumiere.exe`; não
 - [Agent risk warning](AGENT-RISK.md)
 - [Asset provenance](ASSET-PROVENANCE.md)
 
-## Licença e atribuição
+## Licensing and attribution
 
-O Lumière é derivado de [graseeel/Versailles](https://github.com/graseeel/Versailles) e da adaptação Windows [PR #406](https://github.com/graseeel/Versailles/pull/406). O código e os materiais upstream continuam sujeitos à Apache License 2.0 em [LICENSE](LICENSE), com as atribuições em [NOTICE](NOTICE).
+Lumière is derived from [graseeel/Versailles](https://github.com/graseeel/Versailles) and the Windows adaptation [PR #406](https://github.com/graseeel/Versailles/pull/406). Upstream code and material remain subject to the Apache License 2.0 in [LICENSE](LICENSE), with attribution in [NOTICE](NOTICE).
 
-As adições e modificações originais do Lumière, criadas por ou para Rui Ferreira, são licenciadas sob a MIT License em [LICENSE-MIT](LICENSE-MIT), apenas na medida dos direitos detidos e da parte original/separável dessas contribuições. Isto não relicencia código Versailles nem código de terceiros, incluindo código upstream integrado posteriormente.
+Original Lumière additions and modifications, created by or for Rui Ferreira, are licensed under the MIT License in [LICENSE-MIT](LICENSE-MIT), only to the extent of the rights held and the original/separable portions of those contributions. This does not relicense Versailles code or third-party code, including upstream code incorporated later.
 
-Em ficheiros mistos, as partes upstream permanecem Apache-2.0 e apenas as modificações originais do Lumière são MIT; quem redistribuir tem de cumprir ambas as licenças. A fronteira completa está definida em [LICENSING.md](LICENSING.md). Os créditos não representam a identidade nem o canal de atualizações do Lumière.
+In mixed files, upstream portions remain Apache-2.0, and only the original Lumière modifications are MIT-licensed; anyone redistributing them must comply with both licenses. The complete licensing boundary is defined in [LICENSING.md](LICENSING.md). The credits do not represent Lumière's identity or update channel.

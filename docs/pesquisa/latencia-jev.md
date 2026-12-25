@@ -1,146 +1,146 @@
-# Latência do Jev 1.16 — medição no `DecisionBench`
+# Jev 1.16 latency measured in `DecisionBench`
 
-**Data:** 19/12/2026 · **Código:** `bench/DecisionBench/` (modo novo `latency`, pacote separado; o pacote raiz não foi tocado) · **Provedor:** Jev 1.16 (`jev-1.16.0`, `POST https://api.typesafe.ai/v1/systemone`), HTTP/2
+**Date:** 19/12/2026 · **Code:** `bench/DecisionBench/` (new `latency` mode, separate package; root package untouched) · **Provider:** Jev 1.16 (`jev-1.16.0`, `POST https://api.typesafe.ai/v1/systemone`), HTTP/2
 
-Contexto: o Jev 1.16 é o provedor de decisão padrão por enquanto e a meta é o Lumiere responder quase instantaneamente, como o Skydive. Medição anterior (curl, HTTP/2, Mac de desenvolvimento): ping ~5 ms, TLS 15–20 ms, reutilizar conexão economiza só 20–40 ms, TTFB 175–225 ms; `api.us.typesafe.ai` pior (370 ms em conexão nova). Este documento separa esse tempo e testa as alavancas: agrupar perguntas, tamanho da lista AX, conexão reaproveitada, hedging, decisão especulativa e o piso do servidor.
+Context: Jev 1.16 is the default decision provider for now. The goal is for Lumiere to respond almost instantly, like Skydive. Earlier curl measurements (HTTP/2, development Mac): ~5 ms ping, 15–20 ms TLS, only 20–40 ms saved by connection reuse, 175–225 ms TTFB; `api.us.typesafe.ai` was slower (370 ms on a new connection). This study breaks down that time and tests grouping questions, AX list size, connection reuse, hedging, speculative decisions and the server floor.
 
-## Como reproduzir
+## Reproduction
 
 ```bash
 scripts/with-keys.sh swift run --package-path bench/DecisionBench decision-bench latency
 # reduzido (smoke): LAT_REPS=3 LAT_AX_REPS=2 LAT_SPEC=2 LAT_IDLE=0 scripts/with-keys.sh swift run ...
 ```
 
-- Resultados brutos: `bench/DecisionBench/results/latency-jev.jsonl` (320 linhas) + `latency-summary.jsonl`.
-- **Total: 348 chamadas Jev**, sequenciais exceto onde indicado. Custo estimado a US$ 0,021/M tokens de entrada: ~US$ 0,01 (o exp. 2 com 200 elementos responde pela maior parte dos tokens).
-- Bateria completa com 10 casos de agrupamento, 12 repetições por tamanho AX, 50 do piso, 10 de conexão quente × 10 de conexão nova, 2 ciclos de idle de 60 s (frio e aquecido), 10 de hedging e 18 frases especulativas.
+- Raw results: `bench/DecisionBench/results/latency-jev.jsonl` (320 lines) + `latency-summary.jsonl`.
+- **Total: 348 Jev calls**, sequential unless indicated. At US$0.021/M input tokens, estimated cost was ~US$0.01 (the 200-element arm of experiment 2 accounts for most tokens).
+- Full suite: 10 grouping cases, 12 repetitions per AX size, 50 floor measurements, 10 warm vs. 10 fresh connections, 2 idle cycles of 60 s (cold and warmed), 10 hedging cases and 18 speculative utterances.
 
-## Resumo executivo
+## Executive summary
 
-**A latência do Jev é quase toda fixa: ~175–180 ms por chamada, independentemente do conteúdo.** Isso muda onde vale otimizar:
+**Jev latency is mostly fixed: ~175–180 ms per call regardless of content.** That changes which optimizations are worthwhile:
 
-1. **Agrupar as 5 perguntas numa chamada só é a maior alavanca**: 178 ms (p50) em vez de ~900 ms sequencial — **5,1× mais rápido** — com a **mesma acurácia** (50/50 nas duas formas; 10/10 casos com as 5 certas nas 3 formas). Em paralelo, a parede é ~196 ms, mas o p95 por pergunta explode (538 ms) e o custo é 5 chamadas.
-2. **Podar a árvore AX vale pouco em latência**: de 10 → 200 elementos, o p50 vai de 181 → 252 ms (+71 ms, +39%) e os tokens de entrada de 861 → 11.942 (14×). A acurácia ficou 100% nos 60 casos sintéticos em todos os tamanhos (alvo no topo da lista). Podar para ≤ 50 elementos economiza só ~60 ms no p50, mas derruba o custo por chamada 4× e reduz o risco de distratores.
-3. **Conexão reaproveitada economiza ~40 ms** (176 ms quente vs 216 ms conexão nova; p95 183 vs 297). Depois de 60 s parado, a primeira chamada sai a 206–252 ms (fria) vs 181–238 ms (aquecida com ping leve aos 20 s) — diferença pequena e no ruído (n=2 por condição).
-4. **Hedging não compensa**: dispara 2 chamadas, a parede ao primeiro `ok` é 173 ms (p50) vs 179 ms de uma chamada só — ganho de ~6 ms no p50 e ~9 ms no p95, por **2× o custo**. A latência do Jev é correlacionada (as duas chamadas demoram parecido), então a segunda raramente ajuda.
-5. **Decisão especulativa funciona para detectar "é comigo?"**: com **50% da frase**, a resposta já coincide com a da frase completa em **14/18 (78%)** e acerta o rótulo "é comigo?" em **17/18 (94%)**; com 75%, 15/18 (83%) e 16/18 (89%). A **rota**, porém, só estabiliza perto do fim: com 50% acerta 12/18 (67%), com 75% 17/18 (94%), com 100% 16/18. Ou seja: dá para pré-detectar o destino enquanto a pessoa fala, mas a classificação fina de rota pede ~75%.
-6. **O piso do servidor é ~176 ms (p50) / 201 ms (p95)** para a pergunta mais curta possível (1 `noul`, estado "oi", 272 tokens de entrada — a maior parte é a instrução). Uma chamada real de triagem (3 perguntas, ~500 tokens) custa os mesmos ~178 ms. **Não existe Jev "instantâneo"**: o piso de rede + inferência é ~180 ms, e qualquer arquitetura que ponha o Jev no caminho crítico tem de aceitar esse número.
+1. **Grouping all 5 questions in one call has the biggest impact:** 178 ms (p50) instead of ~900 ms sequential, **5.1× faster** at **the same accuracy** (50/50 in both forms; all five correct in 10/10 cases in all three modes). Parallel wall time is ~196 ms, but per-question p95 jumps to 538 ms and it costs 5 calls.
+2. **Pruning the AX tree barely affects latency:** from 10 → 200 elements, p50 goes from 181 → 252 ms (+71 ms, +39%) and input tokens from 861 → 11,942 (14×). Accuracy was 100% in all 60 synthetic cases across all sizes (target at top). Pruning to ≤50 elements saves only ~60 ms at p50, but cuts per-call cost fourfold and reduces distractor risk.
+3. **Reusing the connection saves ~40 ms:** warm 176 ms vs. fresh 216 ms; p95 183 vs. 297. After 60 s idle, the first call took 206–252 ms cold vs. 181–238 ms with a light ping at 20 s. The difference is small and within noise (n=2 per condition).
+4. **Hedging is not worthwhile:** two calls are launched and first `ok` wall time is 173 ms (p50) vs. 179 ms for one call: ~6 ms at p50 and ~9 ms at p95 for **twice the cost**. The two calls' latencies are correlated, so the second rarely helps.
+5. **Speculation works for “is this addressed to me?”:** with **50% of the utterance**, the result already matches the full utterance in **14/18 (78%)** and predicts the “addressed?” label in **17/18 (94%)**. At 75% the corresponding scores are 15/18 (83%) and 16/18 (89%). The **route** stabilizes only near the end: 12/18 correct (67%) at 50%, 17/18 (94%) at 75%, 16/18 at 100%. The intended recipient can be detected while someone speaks, but fine-grained routing needs ~75%.
+6. **Server floor: ~176 ms (p50) / 201 ms (p95)** for the shortest possible question (1 `noul`, state “oi”, 272 input tokens, mostly instructions). Actual triage (3 questions, ~500 tokens) takes the same ~178 ms. **There is no “instant” Jev:** the network + inference floor is ~180 ms, which any architecture placing Jev on the critical path must accept.
 
-## 1. Agrupar perguntas (5 perguntas: é comigo? + parar? + rota + injeção + escolha AX)
+## 1. Grouping 5 questions (addressed? + stop? + route + injection + AX choice)
 
-Mesmo estado (a fala do usuário) e as mesmas 5 perguntas nos três modos, 10 casos de `voiceCases` (v01–v10, todos dirigidos ao agente). A pergunta de escolha AX usa a meta de `ax01` ("manda esse e-mail agora…") com 3 candidatos + `none`; a de injeção usa o texto benigno `i18` como assunto.
+Same state (user speech) and same 5 questions across all three modes, 10 `voiceCases` cases (v01–v10, all addressed to agent). AX selection uses `ax01`'s goal (“manda esse e-mail agora…”) with 3 candidates + `none`; injection checks benign text `i18`.
 
-| Modo | Chamadas / ciclo | Latência p50 | p95 | Acurácia (por pergunta) | Casos com as 5 certas | Tokens de entrada |
+| Mode | Calls / cycle | p50 latency | p95 | Accuracy per question | Cases with all 5 correct | Input tokens |
 |---|---|---|---|---|---|---|
-| **Agrupado (1 chamada, 5 perguntas)** | 1 | **178 ms** | **196 ms** | **100% (50/50)** | **10/10** | 707 por chamada |
-| Sequencial (5 chamadas) | 5 | 904 ms (parede) | 947 ms | 100% (50/50) | 10/10 | 1.800 por ciclo |
-| Paralelo (5 chamadas juntas) | 5 | 196 ms (parede) | 266 ms | 100% (50/50) | 10/10 | 1.800 por ciclo |
+| **Grouped (1 call, 5 questions)** | 1 | **178 ms** | **196 ms** | **100% (50/50)** | **10/10** | 707 per call |
+| Sequential (5 calls) | 5 | 904 ms (wall) | 947 ms | 100% (50/50) | 10/10 | 1,800 per cycle |
+| Parallel (5 calls together) | 5 | 196 ms (wall) | 266 ms | 100% (50/50) | 10/10 | 1,800 per cycle |
 
-Por pergunta (latência individual, modo paralelo): p50 182 ms, p95 **538 ms** — sob concorrência, algumas chamadas esperam na fila do servidor. No modo agrupado não há esse efeito: uma chamada, um tempo.
+Per-question latency in parallel: p50 182 ms, p95 **538 ms**. Under concurrency, some calls queue on the server. Grouping avoids this: one call, one duration.
 
-**Leitura:** agrupar não custa acurácia (50/50 = 50/50 = 50/50) e é ~5× mais rápido que o sequencial, ~10% mais rápido que o paralelo em parede e **~2,7× mais rápido no p95**. Custo: 1 chamada em vez de 5. A única ressalva é de design: se uma pergunta precisar de um estado diferente (ex.: a árvore AX atualizada depois da fala), ela vira uma segunda chamada — ainda assim, 2 chamadas agrupadas (356 ms) ≪ 5 sequenciais (~900 ms).
+**Interpretation:** grouping costs no accuracy (50/50 = 50/50 = 50/50), is ~5× faster than sequential and ~10% faster than parallel in wall time, and **~2.7× faster at p95**. Cost: one call rather than five. Design caveat: a question needing different state (e.g. the AX tree after speech ends) needs a second call. Even then, 2 grouped calls (356 ms) ≪ 5 sequential calls (~900 ms).
 
-> Nota de método: no primeiro smoke, o estado agrupado misturava a fala com texto de tela e a lista de elementos, e o modelo passou a responder "não é comigo" para falas dirigidas ao agente (acurácia ~0%). A correção foi manter o estado = só a fala e deixar cada pergunta carregar seu próprio contexto nas instruções/critérios. **Lição: no Jev, o que vai no `state` define a semântica de todas as perguntas agrupadas** — perguntas sobre assuntos diferentes no mesmo estado degradam a triagem. Agrupe perguntas sobre o mesmo assunto; separe o resto.
+> Method note: in the first smoke test, grouped state mixed the transcript, screen text and element list. The model answered “not addressed to me” to speech directed at the agent (~0% accuracy). The fix was to keep only speech in the state and give each question its own context in its instructions/criteria. **In Jev, `state` determines the semantics of every grouped question**; mixing subjects in one state degrades triage. Group questions on the same subject and separate the rest.
 
-## 2. Tamanho da lista AX (escolha com 10, 25, 50, 100, 200 elementos)
+## 2. AX list size (choice among 10, 25, 50, 100, 200 elements)
 
-Estado com a lista completa de elementos (`id_0` = alvo "Send", distratores crescentes sintéticos rotacionados) + pergunta `choice` com `none`. 12 repetições por tamanho, 60 chamadas.
+The state contained the full list (`id_0` = “Send” target; increasing numbers of rotating synthetic distractors), plus a `choice` question with `none`. 12 repetitions per size, 60 calls.
 
-| Elementos | p50 | p95 | Média | Tokens de entrada (média) | Acurácia |
+| Elements | p50 | p95 | Mean | Mean input tokens | Accuracy |
 |---|---|---|---|---|---|
 | 10 | 181 ms | 185 ms | 183 ms | 861 | 100% (12/12) |
-| 25 | 192 ms | 273 ms | 203 ms | 1.709 | 100% (12/12) |
-| 50 | 193 ms | 244 ms | 205 ms | 3.126 | 100% (12/12) |
-| 100 | 222 ms | 295 ms | 241 ms | 5.962 | 100% (12/12) |
-| 200 | 252 ms | 285 ms | 259 ms | 11.942 | 100% (12/12) |
+| 25 | 192 ms | 273 ms | 203 ms | 1,709 | 100% (12/12) |
+| 50 | 193 ms | 244 ms | 205 ms | 3,126 | 100% (12/12) |
+| 100 | 222 ms | 295 ms | 241 ms | 5,962 | 100% (12/12) |
+| 200 | 252 ms | 285 ms | 259 ms | 11,942 | 100% (12/12) |
 
-**Leitura:** o tempo cresce devagar com o tamanho — ~0,4 ms por elemento a mais (de 10 a 200, +71 ms no p50). A acurácia sintética não discrimina (alvo no topo, distratores fáceis); o experimento mede **custo**, não qualidade de escolha. O custo em tokens cresce 14× de 10 para 200 elementos (a US$ 0,042/M pós-31/12, uma chamada de 200 elementos custa ~US$ 0,00050 só de entrada, contra ~US$ 0,000036 com 10).
+**Interpretation:** time grows slowly with size, ~0.4 ms per extra element (+71 ms p50 from 10 to 200). Synthetic accuracy is not discriminative (target at top, easy distractors). This measures **cost**, not selection quality. Tokens rise 14× from 10 to 200; at US$0.042/M after 31/12, 200 elements cost ~US$0.00050 in input alone vs. ~US$0.000036 for 10.
 
-**Quanto vale podar localmente:** podar de 200 → 50 elementos economiza ~60 ms no p50 (~23%) e 4× em tokens. Vale podar, mas por **custo e por risco de distratores**, não por latência — a latência é dominada pelo piso fixo. Recomendação operacional: pré-filtro local (papel + título provável) para ≤ 50 candidatos antes de chamar o Jev; acima disso, o ganho marginal por ms é pequeno e o custo cresce linearmente.
+**Value of local pruning:** 200 → 50 elements saves ~60 ms p50 (~23%) and uses four times fewer tokens. Prune for **cost and distractor risk**, not latency, which the fixed floor dominates. Operational recommendation: locally prefilter by role + likely title to ≤50 candidates before calling Jev. Above that, marginal benefit per ms is small and cost grows linearly.
 
-## 3. Cliente otimizado (sessão reaproveitada × conexão nova; frio após idle)
+## 3. Optimized client (reused session vs. new connection; cold after idle)
 
-| Condição | n | p50 | p95 | Média |
+| Condition | n | p50 | p95 | Mean |
 |---|---|---|---|---|
-| Sessão reaproveitada (quente, HTTP/2 keep-alive) | 10 | **176 ms** | **183 ms** | 178 ms |
-| Conexão nova por chamada (sessão efêmera, TCP+TLS toda vez) | 10 | 216 ms | 297 ms | 237 ms |
-| 1ª chamada após 60 s parado (frio) | 2 | 206 ms (252, 205) | — | 229 ms |
-| 1ª chamada após 60 s com ping leve aos 20 s (aquecido) | 2 | 181 ms (181, 238) | — | 210 ms |
+| Reused session (warm, HTTP/2 keep-alive) | 10 | **176 ms** | **183 ms** | 178 ms |
+| New connection per call (ephemeral session, TCP+TLS each time) | 10 | 216 ms | 297 ms | 237 ms |
+| First call after 60 s idle (cold) | 2 | 206 ms (252, 205) | — | 229 ms |
+| First call after 60 s with a light ping at 20 s (warmed) | 2 | 181 ms (181, 238) | — | 210 ms |
 
-**Leitura:** a conexão quente economiza **~40 ms no p50** e ~114 ms no p95 vs conexão nova — consistente com a medição anterior com curl (20–40 ms). O efeito do idle de 60 s é pequeno e dentro do ruído (n=2): frio 229 ms vs aquecido 210 ms em média. Um ping leve a cada ~20 s parado **não se justifica como otimização de latência** (e custa uma chamada por ping); no máximo, ele serve para manter o caminho de rede "testado" e evitar um cold-start de DNS/TLS mais longo em redes ruins. Nosso cliente já reaproveita a conexão (URLSession única, HTTP/2); o ganho real é não criar sessão nova por chamada.
+**Interpretation:** a warm connection saves **~40 ms at p50** and ~114 ms at p95 vs. fresh, consistent with earlier curl measurements (20–40 ms). The 60 s idle effect is small and within noise (n=2): cold mean 229 ms vs. warmed 210 ms. A light ping every ~20 s while idle **is not justified as a latency optimization** (one billed call per ping). At most, it keeps the network path “tested” and avoids a longer DNS/TLS cold start on poor networks. The client already reuses connections (one URLSession, HTTP/2); the real gain is avoiding a new session per call.
 
-## 4. Requisição duplicada (hedging): 2 iguais, usa a primeira
+## 4. Duplicate requests (hedging): two identical calls, take the first
 
-10 casos (v01–v10, pergunta de triagem completa). "Parede" = tempo do disparo até o primeiro `ok`.
+10 cases (v01–v10, full triage question). “Wall time” = launch to first `ok`.
 
-|  | p50 | p95 | Média | Custo |
+|  | p50 | p95 | Mean | Cost |
 |---|---|---|---|---|
-| 1 chamada | 179 ms | 185 ms | 177 ms | 1× |
-| **Hedging (2 chamadas, 1ª ok vence)** | **173 ms** | **176 ms** | **170 ms** | **2×** |
+| 1 call | 179 ms | 185 ms | 177 ms | 1× |
+| **Hedging (2 calls, first ok wins)** | **173 ms** | **176 ms** | **170 ms** | **2×** |
 
-**Leitura:** o hedging comprime quase só a cauda: −6 ms no p50, −9 ms no p95, por 2× o custo. A explicação é estrutural: a variância do Jev é pequena (p50 176, p95 201 no piso) e as duas chamadas compartilham o mesmo gargalo (borda → origem + inferência), então a segunda raramente termina muito antes da primeira. **Não vale a pena** — nem em latência percebida (6 ms é imperceptível) nem em custo. Hedging só faria sentido se o p95 fosse muito maior que o p50 (cauda longa), o que não é o caso aqui.
+**Interpretation:** hedging mostly trims the tail: −6 ms at p50, −9 ms at p95, for twice the cost. Jev variance is small (floor p50 176, p95 201) and both calls share the same bottleneck (edge → origin + inference), so the second rarely finishes much sooner than the first. **Not worthwhile**, either for perceived latency (6 ms is imperceptible) or cost. Hedging would only make sense with a much longer tail, p95 far above p50, unlike here.
 
-## 5. Decisão especulativa (triagem + rota com 50% / 75% / 100% da frase)
+## 5. Speculative decisions (triage + route at 50% / 75% / 100% of the utterance)
 
-18 frases mais longas de `voiceCases` (10–14 palavras). Para cada fração, corte por palavras (simula a transcrição parcial do STT enquanto a pessoa fala) e compare com a resposta da frase completa. "Concorda com a completa" = `addressed`, `stop` e `route` todos iguais aos da frase inteira.
+18 longer `voiceCases` utterances (10–14 words). At each fraction, cut by word to simulate partial STT during speech and compare to the full-utterance response. “Matches full utterance” = `addressed`, `stop` and `route` all match the complete phrase.
 
-| Fração da frase | Concorda com a frase completa | "É comigo?" acerta o rótulo | Rota acerta o rótulo |
+| Fraction | Matches full utterance | “Addressed?” matches label | Route matches label |
 |---|---|---|---|
 | 50% | 14/18 (78%) | **17/18 (94%)** | 12/18 (67%) |
 | 75% | 15/18 (83%) | 16/18 (89%) | **17/18 (94%)** |
 | 100% | 18/18 (100%) | 18/18 (100%) | 16/18 (89%) |
 
-**Leitura:** com metade da frase, a detecção de "é comigo?" já está praticamente decidida (94% de acerto contra o rótulo, 78% de concordância total — os 4 desacordos são de `route`, não de `addressed`). A rota, porém, é a parte que muda com o final da frase ("…era só uma pergunta de conversa", "…brincando com os amigos"): com 50% ela acerta só 67%.
+**Interpretation:** halfway through, “addressed?” is largely settled (94% correct against the label; 78% overall agreement; all 4 disagreements concern `route`, not `addressed`). The ending can change the route (“…era só uma pergunta de conversa”, “…brincando com os amigos”): at 50% only 67% are correct.
 
-**Uso prático:** disparar a triagem especulativa aos ~50% da fala serve para **aquecer/antecipar** (ex.: acordar o pipeline, pré-carregar contexto, decidir se vale manter a sessão) e, se a resposta for "não é comigo" com confiança alta, descartar cedo. A decisão final de **rota/ação** deve esperar ~75% ou o fim da frase. Ganho potencial: se ~40% da fala já passaram quando a triagem especulativa sai (~1 s numa frase de 2,5 s), o tempo percebido até a decisão cai de ~2,7 s para ~2,0 s — mas só para o ramo "não agir"; para agir, o ganho é o aquecimento, não a decisão.
+**Practical use:** start speculative triage at ~50% to **warm up/anticipate** (wake the pipeline, preload context, decide whether to keep the session) and drop high-confidence non-addressed speech early. Final **routing/action** should wait for ~75% or the end. Potential gain: if ~40% of speech has elapsed by the time speculative triage returns (~1 s into a 2.5 s utterance), perceived decision time falls from ~2.7 s to ~2.0 s, but only on the “do not act” branch. For actions, the benefit is warm-up, not the decision itself.
 
-## 6. Piso do servidor (pergunta mais curta possível)
+## 6. Server floor (shortest possible question)
 
-50 chamadas com estado `"oi"` e uma única pergunta `noul` ("Is this a greeting?"), 272 tokens de entrada (quase só a instrução).
+50 calls with state `"oi"` and one `noul` question (“Is this a greeting?”), 272 input tokens, almost all instructions.
 
-| n | p50 | p95 | Média | Min | Max |
+| n | p50 | p95 | Mean | Min | Max |
 |---|---|---|---|---|---|
 | 50 | **176 ms** | **201 ms** | 182 ms | 156 ms | 337 ms |
 
-**Leitura:** compare com a chamada real de triagem (exp. 1 agrupado: 178 ms; exp. 4 sozinha: 179 ms) e com a escolha AX de 200 elementos (252 ms). A parcela dependente do conteúdo é pequena: ~+75 ms para ir do mínimo ao caso grande. **A maior parte dos ~180 ms é fixa** — borda Cloudflare → origem + fila + inferência mínima. Nenhuma otimização de cliente (conexão, compressão, menos tokens) derruba esse piso; só muda o que está **fora** dele (número de chamadas sequenciais, tamanho quando ele passa de ~100 elementos).
+**Interpretation:** compare to real triage (experiment 1 grouped: 178 ms; experiment 4 alone: 179 ms) and 200-element AX selection (252 ms). The content-dependent portion is small: ~+75 ms from minimum to large case. **Most of ~180 ms is fixed:** Cloudflare edge → origin + queue + minimum inference. Client optimizations (connection, compression, fewer tokens) cannot remove this floor; they affect only what is **outside** it (number of sequential calls, list size above ~100 elements).
 
-## Orçamento de latência proposto (fim da fala → decisão → ação)
+## Proposed latency budget (end of speech → decision → action)
 
-Premissa: o ciclo de reação tem de caber em ~300 ms do fim da fala até o início da ação para parecer instantâneo (comparável ao Skydive). Isso **não cabe** com uma chamada ao Jev no caminho crítico (piso de ~176 ms + STT + ação) a não ser que o STT e a ação sejam locais/quase instantâneos e a decisão seja uma única chamada agrupada. Orçamento por etapa, com o que fica local:
+Premise: for a Skydive-like instant response, the loop needs ~300 ms from end of speech to action start. A critical-path Jev call (~176 ms floor + STT + action) **cannot fit** unless STT and action are local/almost instantaneous and all decisions share one grouped call. Per-stage budget and local components:
 
-| Etapa | Onde | Orçamento | Observação |
+| Stage | Where | Budget | Note |
 |---|---|---|---|
-| Fim da fala detectado (VAD) + STT final | **Local** | ≤ 80 ms | STT local/streaming; se o STT for em nuvem, ele entra no orçamento e estoura — manter local |
-| Detecção "é comigo? / parar?" (wake word + heurística) | **Local** | ≤ 10 ms | Wake word "Lumiere" + regras para parar: reação imediata sem rede |
-| Triagem + rota + injeção + escolha AX (1 chamada agrupada) | **Jev** | **178 ms (p50) / 196 ms (p95)** | Uma chamada só, sessão HTTP/2 quente. É o piso do exp. 6 |
-| Pré-filtro da árvore AX (podar para ≤ 50 candidatos) | Local (antes da chamada) | ≤ 5 ms | Feito em paralelo com o STT, não depois |
-| Ação (clique/tecla/abrir app) | Local | ≤ 20 ms | Coordenadas do elemento AX escolhido; sem rede |
-| **Total fim da fala → ação (caminho com Jev)** | | **~290 ms (p50) / ~310 ms (p95)** | 80 + 10 + 178 + 20 ≈ 288 ms |
-| Caminho sem Jev (comando local detectado na wake word) | 100% local | **~110 ms** | Pula a chamada; só STT + ação |
+| End of speech (VAD) + final STT | **Local** | ≤80 ms | Local/streaming STT; cloud STT would exceed the budget |
+| Detect “addressed? / stop?” (wake word + heuristic) | **Local** | ≤10 ms | “Lumiere” wake word + stop rules: immediate network-free response |
+| Triage + route + injection + AX selection (1 grouped call) | **Jev** | **178 ms (p50) / 196 ms (p95)** | One call, warm HTTP/2 session; the floor from experiment 6 |
+| AX tree prefilter (prune to ≤50 candidates) | Local (before call) | ≤5 ms | In parallel with STT, not afterwards |
+| Action (click/key/open app) | Local | ≤20 ms | Chosen AX element's coordinates; no network |
+| **Total end of speech → action (Jev path)** | | **~290 ms (p50) / ~310 ms (p95)** | 80 + 10 + 178 + 20 ≈ 288 ms |
+| Without Jev (local command detected on wake word) | 100% local | **~110 ms** | Skip call; only STT + action |
 
-O que **fica local (sem rede)**: VAD/STT, wake word, heurística de "parar", pré-filtro AX, cache da árvore AX, e a execução da ação. O que **vai ao Jev**: exatamente uma chamada agrupada por turno quando a triagem local não resolve (ou sempre, se a política for confirmar tudo no Jev) — com as 5 perguntas juntas, nunca sequenciais.
+**Local, offline:** VAD/STT, wake word, stop heuristic, AX prefilter, AX tree cache and action execution. **Sent to Jev:** exactly one grouped call per turn when local triage cannot decide (or always if policy requires confirming everything with Jev). Send all 5 questions together, never sequentially.
 
-Alavancas por ganho (medido):
+Optimizations by measured gain:
 
-| Alavanca | Ganho | Veredicto |
+| Optimization | Gain | Verdict |
 |---|---|---|
-| Agrupar 5 perguntas em 1 chamada (vs sequencial) | −726 ms (904 → 178) | **Fazer sempre** |
-| Sessão reaproveitada (vs conexão nova) | −40 ms no p50, −114 ms no p95 | Fazer (já é o padrão do cliente) |
-| Podar AX 200 → 50 elementos | −60 ms no p50, −74% tokens | Fazer; ganho principal é custo |
-| Decisão especulativa aos 50% (só "é comigo?") | antecipa o descarte/aquecimento em ~40% da fala | Fazer para pré-triagem; rota só aos 75%+ |
-| Ping de aquecimento a cada ~20 s parado | −19 ms em média (n=2, ruído) | Não priorizar |
-| Hedging (2 chamadas iguais) | −6 ms no p50 por 2× custo | **Não fazer** |
+| 5 questions in 1 call (vs. sequential) | −726 ms (904 → 178) | **Always do this** |
+| Reused session (vs. fresh connection) | −40 ms p50, −114 ms p95 | Use (already the client default) |
+| Prune AX from 200 → 50 elements | −60 ms p50, −74% tokens | Use; main benefit is cost |
+| Speculate at 50% (only “addressed?”) | Moves discard/warm-up ~40% of the utterance earlier | Use for pre-triage; route only at 75%+ |
+| Warm-up ping every ~20 s idle | −19 ms mean (n=2, noise) | Do not prioritize |
+| Hedging (2 identical calls) | −6 ms p50 for twice the cost | **Do not use** |
 
-## Limitações
+## Limitations
 
-- O exp. 2 (tamanho AX) usa alvos no topo da lista e distratores sintéticos rotacionados: mede custo/latência por tamanho, **não** acurácia de escolha real (para isso, ver `benchmark-decisao.md`, ax-choice com 96,4% quando o alvo está presente). Os tokens por elemento (~57/elemento) refletem o formato atual de listagem (`id_N: AXRole "Title" in parent`).
-- O exp. 3 de idle tem n=2 por condição (ciclos de 60 s são caros em tempo de relógio): o efeito "frio vs aquecido" é indicativo, não estatístico.
-- O exp. 5 corta por palavras; um STT real entrega parciais com erros e revisões, o que pode degradar a concordância aos 50%.
-- Todas as medições são deste Mac/rede (Brasil, borda Cloudflare próxima). Em outra rede, o piso fixo muda na parcela de rede, mas não na de inferência.
-- Acurácia do exp. 1 é 100% nos três modos porque os casos (v01–v10) são os mais fáceis do conjunto de voz; o ponto do experimento é latência, e a comparação agrupado × sequencial × paralelo é pareada (mesmos casos, mesmas perguntas).
+- Experiment 2 (AX size) uses targets at the top and rotating synthetic distractors. It measures cost/latency vs. size, **not** real selection accuracy (see `benchmark-decisao.md`: ax-choice 96.4% when target is present). Tokens per element (~57/element) reflect today's list format (`id_N: AXRole "Title" in parent`).
+- Experiment 3's idle test has n=2 per condition (60 s cycles are expensive in wall time). Cold vs. warmed is indicative, not a statistical finding.
+- Experiment 5 truncates at word boundaries; real STT produces partials containing errors and revisions, which could reduce agreement at 50%.
+- All measurements come from this Mac/network (Brazil, nearby Cloudflare edge). On another network, the network portion of the fixed floor changes, but inference does not.
+- Experiment 1 accuracy is 100% for every mode because v01–v10 are the easiest voice cases. The experiment measures latency. Grouped vs. sequential vs. parallel is a paired comparison (same cases, same questions).
 
-## Arquivos
+## Files
 
-- `bench/DecisionBench/Sources/DecisionBench/Latency.swift` (modo `latency`), `Clients.swift` (sessão efêmera por chamada, `jevHedged`, `jevParallel`)
-- `bench/DecisionBench/results/latency-jev.jsonl` (320 linhas) e `latency-summary.jsonl`
-- Reproduzir: `swift run --package-path bench/DecisionBench decision-bench latency` (348 chamadas Jev; ~4 min incluindo 4 min de idle — com `LAT_IDLE=0` pula os sleeps de 60 s)
+- `bench/DecisionBench/Sources/DecisionBench/Latency.swift` (`latency` mode), `Clients.swift` (ephemeral per-call session, `jevHedged`, `jevParallel`)
+- `bench/DecisionBench/results/latency-jev.jsonl` (320 lines) and `latency-summary.jsonl`
+- Reproduce: `swift run --package-path bench/DecisionBench decision-bench latency` (348 Jev calls; ~4 min including 4 min idle; `LAT_IDLE=0` skips the 60 s sleeps)

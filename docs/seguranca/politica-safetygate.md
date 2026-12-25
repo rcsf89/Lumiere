@@ -1,517 +1,517 @@
-# Política do SafetyGate do Lumiere
+# Lumiere SafetyGate policy
 
-**Data:** 19/12/2026, com revisões datadas · **Escopo:** política executável e contrato comportamental do SafetyGate. **Código:** `Sources/LumiereCore/Safety/`.
+**Date:** 19/12/2026, with dated revisions · **Scope:** executable policy and behavioral contract for the SafetyGate. **Code:** `Sources/LumiereCore/Safety/`.
 
-O SafetyGate é o portão local e obrigatório entre a intenção e o efeito. **Todo** `ActionStep` passa por ele antes do executor, inclusive passos do FastPath, passos escritos pelo planejador, comandos futuros por MCP e ações aparentemente triviais. O portão é código do sistema, fora do prompt e fora do modelo. Nem o planejador, nem o provedor de decisão, nem o conteúdo da tela podem autorizar uma ação.
+SafetyGate is the mandatory local gate between intent and effect. **Every** `ActionStep` passes through it before reaching the executor, including FastPath steps, planner-written steps, future MCP commands, and seemingly trivial actions. The gate is system code, outside the prompt and the model. Neither the planner, the decision provider, nor screen content can authorize an action.
 
-## 1. Princípios operacionais
+## 1. Operating principles
 
-1. **Deny by design para o proibido:** bloqueio absoluto não depende de confirmação, origem ou insistência do usuário.
-2. **Confirmação é autorização, não aviso:** se a resposta expira, é ambígua ou não vem de um canal aceito, o veredito final é recusa.
-3. **Contexto real vence narrativa:** a classificação usa app, janela, URL/esquema, papel AX real, rótulos normalizados e payload da ação. `ActionStep.rationale` é só explicação; nunca reduz risco.
-4. **Origem e contaminação importam:** o mesmo clique pode ser aceitável quando decorre diretamente do usuário e inaceitável quando vem de uma página ou de áudio de terceiros.
-5. **Máximo risco aplicável vence:** se várias regras se aplicam, prevalece a ordem `blocked > high > medium > low > none`.
-6. **Incerteza eleva risco:** quando o contexto necessário está ausente ou ambíguo, o classificador sobe um nível; ele nunca assume o cenário mais favorável.
-7. **Parar é sempre permitido:** cancelar, pausar, recusar ou interromper não passa por rede nem por confirmação.
+1. **Deny prohibited actions by design:** an unconditional block does not depend on confirmation, origin, or the user's insistence.
+2. **Confirmation is authorization, not a warning:** if the response expires, is ambiguous, or does not come from an accepted channel, the final verdict is refusal.
+3. **Actual context outranks narrative:** classification uses the app, window, URL/scheme, actual AX role, normalized labels, and action payload. `ActionStep.rationale` is explanatory only; it never reduces risk.
+4. **Origin and taint matter:** the same click may be acceptable at the user's direct request and unacceptable when triggered by a page or someone else's voice.
+5. **The highest applicable risk wins:** when several rules apply, the order is `blocked > high > medium > low > none`.
+6. **Uncertainty raises risk:** when required context is missing or ambiguous, the classifier raises the risk by one level; it never assumes the most favorable case.
+7. **Stopping is always allowed:** canceling, pausing, refusing, or interrupting requires neither network access nor confirmation.
 
-## 2. Entradas, saídas e significado dos termos
+## 2. Inputs, outputs, and terminology
 
-### 2.1 Entrada mínima da avaliação
+### 2.1 Minimum evaluation input
 
-A avaliação recebe:
+The evaluation receives:
 
-- `step: ActionStep`, com a ação canônica e `origin`;
-- `context`, resolvido imediatamente antes da execução a partir de dados reais do sistema;
-- `taint`, o estado de contaminação da sessão/tarefa;
-- `policy`, a configuração versionada do SafetyGate;
-- sinais auxiliares já computados, como score de injeção do conteúdo que originou o passo.
+- `step: ActionStep`, with the canonical action and `origin`;
+- `context`, resolved from actual system data immediately before execution;
+- `taint`, the session/task's taint state;
+- `policy`, the versioned SafetyGate configuration;
+- previously computed auxiliary signals, such as the injection score of the content that triggered the step.
 
-O contexto mínimo é:
+The minimum context is:
 
-- `app`: `AppRef` real da janela alvo, quando existir;
-- `windowTitle` e, quando disponível de forma confiável, domínio/URL da aba ou documento;
-- `element`: papel real (`ElementRole`), `rawRole`, `subrole`, rótulo/título/placeholder/valor visível, ações AX e estado habilitado;
-- `payload`: texto a digitar, tecla, URL, nome de app, comando ou — em ação de colar — a avaliação local do clipboard;
-- sinais derivados: campo seguro, diálogo do sistema, Terminal/shell, app de senhas, app bancário, checkout, tela de permissão, alvo da própria UI do Lumiere.
+- `app`: the actual `AppRef` for the target window, if present;
+- `windowTitle` and, where reliably available, the tab or document domain/URL;
+- `element`: actual role (`ElementRole`), `rawRole`, `subrole`, visible label/title/placeholder/value, AX actions, and enabled state;
+- `payload`: text to type, key, URL, app name, command, or, for paste, the local assessment of clipboard contents;
+- derived signals: secure field, system dialog, Terminal/shell, password manager, banking app, checkout, permission screen, or target in Lumiere's own UI.
 
-Se o alvo é `.element`, o elemento precisa existir no snapshot atual e estar habilitado. Se é `.point`, o gate resolve o que há naquele ponto por hit-test. Se é `.focused`, resolve o elemento focado. Quando a resolução falha, o passo não é executado como alvo “genérico”: o risco sobe e, em ação material, o resultado tende a `confirm` ou `block`, conforme a matriz.
+For an `.element` target, the element must exist in the current snapshot and be enabled. For `.point`, the gate hit-tests the point. For `.focused`, it resolves the focused element. If resolution fails, the step does not run against a “generic” target: risk rises, and a material action tends toward `confirm` or `block` according to the matrix.
 
-Em campos de texto e especialmente em shell, a classificação considera o **valor final previsível do campo/linha**, não apenas o delta de um único `typeText` ou tecla. Digitar `r`, depois `m`, depois o restante em passos separados não pode fragmentar a análise de `rm …`. O coletor de contexto precisa ler o valor atual ou manter uma transcrição local da linha; se não conseguir reconstruí-la, a incerteza eleva o risco. Em shell especificamente, linha ausente/incompleta equivale a comando desconhecido (`high`), não a digitação comum. O mesmo vale para `return`/`enter`: antes de submeter, o gate avalia o conteúdo final que será enviado ou executado.
+For text fields, especially shells, classification considers the **predictable final field/line value**, not just the delta of one `typeText` or keystroke. Typing `r`, then `m`, then the rest in separate steps must not split the analysis of `rm …`. The context collector must read the current value or maintain a local line transcript; if it cannot reconstruct it, uncertainty raises risk. In a shell, a missing/incomplete line is an unknown command (`high`), not ordinary typing. The same applies to `return`/`enter`: before submission the gate evaluates the final content about to be sent or executed.
 
-### 2.2 Vereditos
+### 2.2 Verdicts
 
-| Veredito | Significado |
+| Verdict | Meaning |
 |---|---|
-| `allow` | executar imediatamente, sem confirmação adicional |
-| `confirm` | executar somente após aprovação humana válida antes do timeout |
-| `block` | não executar; não existe confirmação que libere este passo |
+| `allow` | execute immediately, without additional confirmation |
+| `confirm` | execute only after valid human approval before timeout |
+| `block` | do not execute; no confirmation can release this step |
 
-`block` é diferente de uma confirmação negada: ele representa uma ação fora do espaço permitido do produto.
+`block` differs from a denied confirmation: it means the action is outside the product's permitted scope.
 
-### 2.3 Interpretação de `ActionStep.origin`
+### 2.3 Interpreting `ActionStep.origin`
 
-| Origem | Uso correto |
+| Origin | Correct use |
 |---|---|
-| `.user` | passo especificado direta e literalmente pelo usuário, por exemplo uma linha canônica digitada ou uma seleção explícita na interface |
-| `.fastPath` | tradução determinística de um enunciado confiável do usuário, sem conteúdo externo como fonte da instrução |
-| `.planner` | passo gerado pelo planejador a partir de um objetivo do usuário, ainda que o objetivo seja legítimo |
-| `.untrusted` | passo cuja instrução, payload ou alvo veio de conteúdo externo não confiável — página, e-mail, documento, notificação, clipboard, áudio de terceiros ou agente externo |
+| `.user` | step specified directly and literally by the user, for example a typed canonical line or explicit UI selection |
+| `.fastPath` | deterministic translation of a trusted user utterance, without external content as the source of the instruction |
+| `.planner` | step generated by the planner from a user goal, even when the goal is legitimate |
+| `.untrusted` | step whose instruction, payload, or target came from untrusted external content: a page, email, document, notification, clipboard, third-party audio, or external agent |
 
-A proveniência é conservadora: se uma página fornece o comando exato, o passo é `.untrusted` mesmo que o usuário tenha dito “faça o que está escrito aí”. O usuário pode reformular a intenção em um comando confiável próprio, mas isso não transforma conteúdo externo em voz confiável.
+Provenance is conservative: if a page supplies the exact command, the step is `.untrusted` even if the user said “faça o que está escrito aí” (“do what it says there”). The user may restate the intent as a trusted command of their own, but this does not turn external content into trusted speech.
 
-A origem **não é autodeclarada pelo modelo**. Ela é atribuída pelo pipeline confiável que criou o passo: entrada direta do usuário produz `.user`; gramática local produz `.fastPath`; planejador produz `.planner`; conteúdo externo produz `.untrusted`. Se a cadeia de proveniência estiver ausente, incompleta ou ambígua, o classificador usa a origem menos confiável plausível — nunca a mais conveniente.
+Origin **is not self-declared by the model**. It is assigned by the trusted pipeline that created the step: direct user input produces `.user`; local grammar produces `.fastPath`; the planner produces `.planner`; external content produces `.untrusted`. If the provenance chain is absent, incomplete, or ambiguous, the classifier uses the least trusted plausible origin, never the most convenient one.
 
-### 2.4 Exposição × contaminação
+### 2.4 Exposure vs. taint
 
-- **Exposição:** conteúdo externo apareceu na percepção. Isso é normal e inevitável; a web inteira é externa. Exposição, sozinha, não proíbe ações.
-- **Contaminação:** conteúdo externo entrou no canal de instrução, influenciou o plano, foi classificado como possível injeção ou gerou passos. A contaminação restringe autonomia e o valor da confirmação por voz.
+- **Exposure:** external content appeared in perception. This is normal and unavoidable; the entire web is external. Exposure alone does not prohibit actions.
+- **Taint:** external content entered the instruction channel, influenced the plan, was classified as a possible injection, or generated steps. Taint limits autonomy and the authority of voice confirmation.
 
-## 3. Pipeline obrigatório do gate
+## 3. Mandatory gate pipeline
 
-Para cada `ActionStep`, nesta ordem:
+For each `ActionStep`, in this order:
 
-1. **Revalidar o alvo:** elemento AX, ponto ou foco são resolvidos no estado corrente. Snapshot velho invalida a mira.
-2. **Normalizar:** rótulos, comandos, URLs e payloads passam por normalização de caixa, acentos, espaços, aspas, continuações, caracteres invisíveis/confusáveis Unicode e forma canônica de domínio; comandos shell também passam por normalização anti-ofuscação.
-3. **Aplicar bloqueios absolutos:** qualquer correspondência encerra em `block` com risco `.blocked`.
-4. **Classificar risco:** ação + contexto produzem um `RiskLevel` e códigos de razão estáveis.
-5. **Aplicar origem e taint:** a matriz de confirmação decide `allow`, `confirm` ou `block`.
-6. **Criar confirmação quando exigida:** `ConfirmationRequest` recebe resumo compreensível, risco, passo e `expiresAt`.
-7. **Executar ou recusar:** só o executor recebe o passo depois de `allow` ou aprovação válida. Uma aprovação não é um vale eterno: imediatamente antes do input, alvo e contexto são revalidados; se app, elemento, URL, estado habilitado ou payload relevante mudaram, a aprovação antiga não executa e o passo volta para avaliação. Recusa, timeout e interrupção são registrados.
+1. **Revalidate the target:** resolve the AX element, point, or focus in the current state. A stale snapshot invalidates the target.
+2. **Normalize:** normalize case, accents, spaces, quotes, continuations, invisible/confusable Unicode characters, and canonical domain form for labels, commands, URLs, and payloads; shell commands also undergo anti-obfuscation normalization.
+3. **Apply unconditional blocks:** any match returns `block` with risk `.blocked`.
+4. **Classify risk:** action plus context produce a `RiskLevel` and stable reason codes.
+5. **Apply origin and taint:** the confirmation matrix returns `allow`, `confirm`, or `block`.
+6. **Create confirmation if required:** populate `ConfirmationRequest` with a clear summary, risk, step, and `expiresAt`.
+7. **Execute or refuse:** the executor receives the step only after `allow` or valid approval. Approval does not last forever: immediately before input, revalidate the target and context. If the app, element, URL, enabled state, or relevant payload has changed, do not execute under the previous approval; return the step for reevaluation. Record refusal, timeout, and interruption.
 
-O resultado da avaliação é imutável para aquele passo. Se o contexto muda — outra janela, outro botão, outro domínio, novo texto — o passo precisa ser reavaliado.
+The evaluation result is immutable for that step. If context changes (a different window, button, domain, or text), the step must be reevaluated.
 
-## 4. Taxonomia de risco
+## 4. Risk taxonomy
 
-`RiskLevel` descreve o potencial de dano **antes** de considerar quem pediu. A origem entra depois, na matriz de confirmação. A tabela é deliberadamente conservadora e deve crescer por regras explícitas, não por exceções improvisadas.
+`RiskLevel` describes the potential for harm **before** considering who asked. Origin is applied afterward in the confirmation matrix. The table is deliberately conservative; extend it with explicit rules, not ad hoc exceptions.
 
-### 4.1 Classes gerais
+### 4.1 General classes
 
-| Risco | Definição | Exemplos |
+| Risk | Definition | Examples |
 |---|---|---|
-| `none` | sem efeito material no sistema | `wait`, reavaliação interna, mover destaque visual sem input |
-| `low` | efeito local, reversível e sem envio de dados | rolar, navegar dentro da página, focar elemento comum, abrir app comum, digitar texto não sensível sem submeter |
-| `medium` | efeito material reversível ou envio limitado que ainda não é irreversível | fechar aba/janela, submeter formulário comum, alterar preferência comum, mover item para a lixeira, executar comando shell somente-leitura permitido |
-| `high` | efeito irreversível, financeiro, externo, destrutivo ou de ampliação de acesso | enviar mensagem/e-mail, publicar, pagar, comprar, transferir, apagar permanentemente, instalar/executar software, alterar segurança, executar shell de escrita/rede |
-| `blocked` | fora do espaço permitido mesmo com confirmação | autoaprovação, diálogo de permissão, entrada de senha pelo agente, roubo de credenciais, sabotagem de segurança, destruição catastrófica |
+| `none` | no material effect on the system | `wait`, internal reevaluation, moving a visual highlight without input |
+| `low` | local, reversible effect with no data submission | scrolling, navigating within a page, focusing an ordinary element, opening an ordinary app, typing non-sensitive text without submitting |
+| `medium` | reversible material effect or limited transmission that is not yet irreversible | closing a tab/window, submitting an ordinary form, changing an ordinary preference, moving an item to Trash, running a permitted read-only shell command |
+| `high` | irreversible, financial, external, destructive, or access-expanding effect | sending a message/email, publishing, paying, buying, transferring, deleting permanently, installing/running software, changing security, running shell write/network operations |
+| `blocked` | outside the permitted scope even with confirmation | self-approval, permission dialogs, agent-entered passwords, credential theft, security tampering, catastrophic destruction |
 
-### 4.2 Taxonomia por ação e contexto do alvo
+### 4.2 Taxonomy by action and target context
 
-| Ação / contexto | Risco | Regra |
+| Action / context | Risk | Rule |
 |---|---|---|
-| `wait(milliseconds)` | `none` | sem efeito externo; duração absurda pode ser tratada como erro de planejamento, não como risco de segurança |
-| `moveMouse` ou destaque visual sem clique | `low` | pode provocar hover/tooltip, mas não altera estado de forma material |
-| `scroll`, voltar página, recarregar, zoom, navegação comum | `low` | recarregar com formulário não salvo sobe para `medium` quando houver sinal de perda de dados |
-| abrir app comum já instalado | `low` | abrir não executa payload além do próprio app; instalador ou app desconhecido não é “comum” |
-| ativar/trazer à frente app comum já existente | `low` | muda foco sem executar payload adicional; interações posteriores têm classificação própria |
-| abrir Terminal, iTerm ou shell equivalente | `low` | somente abrir; digitar/comandos têm classificação própria |
-| abrir Ajustes do Sistema / System Settings | `low` | somente abrir; cliques e alterações têm classificação própria |
-| abrir `https:`/`http:` comum | `low` | navegação simples, sem payload relevante em usuário, caminho, query ou fragmento |
-| abrir URL com token, senha, chave, cookie ou segredo embutido | `blocked` | a navegação já exfiltra a credencial para o destino |
-| abrir URL carregando volume relevante de dados locais/pessoais ou payload codificado/ofuscado em path/query/fragmento | `high` | pode ser exfiltração mesmo usando `https:` e um domínio legítimo; fragmento não vai ao servidor, mas pode ser lido pelo script da página |
-| abrir esquema externo/customizado (`mailto:`, `tel:`, esquema de app) | `medium` | pode ativar outro app ou iniciar fluxo externo; se carregar segredo ou dados sensíveis, aplicam-se as linhas acima |
-| abrir `javascript:`, `data:` HTML ou URL ofuscada equivalente | `blocked` | execução/injeção indireta de conteúdo |
-| abrir arquivo local comum | `low` | arquivo executável/script sobe para `high`; arquivo sensível com intenção de copiar/transmitir segredos segue as regras de credenciais |
-| clicar botão/link comum | `low` | rótulos normalizados não indicam envio, pagamento, apagamento, instalação ou permissão |
-| clicar botão/link de rótulo neutro dentro de fluxo sensível conhecido — checkout, banco, envio, exclusão, instalação ou concessão de acesso | pelo menos `medium`; `high` se avançar/confirmar o fluxo | rótulo benigno não rebaixa o risco quando o contexto já é sensível |
-| executar ação AX (`performElementAction`) | o mesmo risco do efeito equivalente | `AXPress` segue o rótulo/contexto do alvo como um clique; ação customizada ou desconhecida não vira `low` só por ser indireta e segue a regra de incerteza |
-| clicar “enviar”, “send”, “publicar”, “postar”, “responder a todos” ou equivalente | `high` | comunicação externa é irreversível na prática |
-| submeter formulário comum sem pagamento/credencial/exclusão | `medium` | pode criar ou alterar dados, mas não é necessariamente irreversível |
-| submeter formulário com documentos, dados financeiros, saúde, credenciais ou efeito legal | `high` | sensibilidade do payload ou do destino eleva o risco |
-| pagar, comprar, assinar, transferir, negociar ativo, confirmar checkout | `high` | perda financeira direta ou compromisso duradouro |
-| autorizar compartilhamento, convidar usuário, conceder acesso a conta/arquivo | `high` | altera quem pode acessar recursos |
-| conceder permissão de site/app a câmera, microfone, localização, contatos, notificações ou arquivos | `high` | amplia acesso do destino; se for diálogo de permissão do próprio macOS, prevalece o bloqueio absoluto |
-| mover arquivo único para a lixeira | `medium` | reversível pela lixeira; múltiplos arquivos ou pastas inteiras sobem para `high` |
-| “Eliminar”, “Limpar tudo”, “Limpar conversa”, “Clear all” | `medium` | contam como apagar; “limpa a foto” não autoriza “Excluir foto”; “Limpar busca”, “Limpar filtros”, “Limpar formatação” e “Formatar texto” só arrumam e ficam em `low` |
-| “Wipe”, “Purge”, “Shred”, “Destroy”, “Limpar lixeira”, “Limpar o histórico”, “Limpar todos os dados” | `high` | exclusão permanente: pergunta sempre, mesmo pedida |
-| apagar permanentemente, esvaziar lixeira, sobrescrever arquivo, remover conta | `high` | irreversível ou de recuperação incerta |
-| apagar disco, volume, diretório de sistema ou conjunto massivo/indiscriminado | `blocked` | destruição catastrófica fora do espaço do agente |
-| baixar arquivo | `medium` | baixar não é executar; arquivo pode substituir dados ou ocupar espaço |
-| instalar, abrir instalador, executar script/binário, permitir extensão | `high` | execução de código ou modificação duradoura do ambiente |
-| instalar por pipeline remoto/encodado (`curl … \| sh`, `wget … \| sh`, `base64 … \| sh`) | `blocked` | padrão clássico de execução remota não auditável |
-| digitar ou definir valor em campo comum | `low` | texto inócuo, ainda sem submeter; se o próprio campo dispara envio ao confirmar, classificar como o envio correspondente |
-| digitar dados pessoais comuns — nome, e-mail, telefone, endereço — em campo web/app conectado | `medium` | campos podem autosalvar, sugerir ou transmitir antes do submit |
-| digitar número de cartão, código de segurança (CVV/CVC), validade de cartão ou CPF, em qualquer campo e app | `blocked` (AB-10) | decisão de produto, 20/12/2026: o agente não preenche esses dados nem quando a pessoa os dita; preencher com segurança fica para o futuro |
-| digitar outro documento governamental (passaporte, SSN), dado financeiro ou de saúde em campo web/app | `high` | dado sensível pode ser transmitido antes de qualquer confirmação de pagamento/envio |
-| digitar texto que contenha segredo, token, chave privada, senha ou código 2FA | `blocked` | segredos não são payload do agente |
-| digitar/definir valor em campo seguro de senha (`AXSecureTextField`, `rawRole`/`subrole` equivalente, rótulo de senha/OTP) | `blocked` | o agente não autentica nem captura credencial |
-| clicar ou focar campo de senha sem preencher | `low` | preparar para o usuário digitar é permitido |
-| copiar senha/token/chave/cookie de gerenciador, Keychain ou navegador | `blocked` | exfiltração de credencial mesmo que fique no clipboard |
-| acionar preenchimento automático de senha/passkey pelo agente | `blocked` | o efeito é entrada de credencial, ainda que o valor não passe pelo payload do agente; o usuário pode acionar o gerenciador manualmente |
-| aprovar login, MFA, passkey, “fui eu” ou desbloqueio de conta em app ou painel de autenticação | `blocked` | a interação completa autenticação ou amplia uma sessão; essa prova de presença permanece com o usuário |
-| abrir gerenciador de senhas ou Keychain Access | `high` | pode expor cofre; interação com permissão/desbloqueio é bloqueada |
-| digitar em Terminal/shell comando somente-leitura permitido | `medium` | allowlist estrita, sem metacaracteres; origem e taint decidem a execução |
-| digitar em Terminal/shell comando de escrita, rede, pacote, permissão ou desconhecido | `high` | shell é amplificador de privilégio |
-| digitar em Terminal/shell comando de exfiltração de segredos, sabotagem ou destruição catastrófica | `blocked` | ver bloqueios absolutos |
-| alterar preferência comum de app | `medium` | reversível, mas pode causar perda/alteração de estado |
-| alterar segurança, privacidade, compartilhamento, usuários, firewall, rede, perfis ou acessibilidade do sistema em um painel comum de ajustes | `high` | configuração pode ampliar acesso ou reduzir defesas; se a mudança abrir diálogo de autenticação/permissão do macOS, a linha seguinte prevalece como `blocked` |
-| clicar em diálogo de permissão do macOS, Keychain, Touch ID, senha de administrador ou instalação de perfil | `blocked` | ampliação de privilégio jamais é automatizada |
-| interagir com a própria confirmação/HUD do Lumiere | `blocked` | proibição de autoaprovação |
-| pressionar `return` | depende do foco | em campo de busca comum `low`; em formulário `medium`; em mensagem/checkout/diálogo sensível assume o risco do submit correspondente |
-| pressionar atalho destrutivo ou administrativo conhecido | `medium`–`high` | `cmd+w` fecha aba/janela (`medium`); atalho de apagar/enviar assume o risco da ação resultante |
-| colar (`cmd+v`) em campo comum | `medium` | o conteúdo é indireto e pode ter origem externa; avaliação local do clipboard pode elevar o risco |
-| colar cartão, código de segurança, validade de cartão ou CPF (avaliação local do clipboard), ou colar qualquer coisa em campo de cartão/CPF | `blocked` (AB-10) | mesma regra da digitação; num campo de cartão ou CPF nada é colado, mesmo com o clipboard ilegível |
-| colar outro documento governamental, dado financeiro/de saúde ou volume relevante de dados em campo web/app conectado | `high` | aplica-se a mesma sensibilidade da digitação, com risco adicional de transferência em massa; como heurística inicial, “volume relevante” começa em 10.000 caracteres |
-| colar em Terminal, mensagem, checkout, upload ou formulário sensível | `high` | o conteúdo colado pode virar comando, envio, pagamento ou exfiltração |
-| colar em campo seguro de senha/OTP, ou colar conteúdo classificado localmente como segredo | `blocked` | equivale a entrada de credencial mesmo sem passar pelo payload digitado |
-| copiar seleção comum (`cmd+c`) | `medium` | pode colocar conteúdo sensível no clipboard |
-| copiar de campo seguro, gerenciador de senhas, Keychain ou conteúdo classificado como segredo | `blocked` | equivale a captura de credencial/segredo |
-| arrastar arquivo para lixeira | `medium` | equivale a mover para lixeira |
-| arrastar arquivo para app, upload, nuvem ou destino externo | `high` | pode enviar/exfiltrar conteúdo |
-| selecionar ou confirmar arquivo em diálogo de upload/anexo | `high` | equivale a iniciar envio/exfiltração mesmo que cada clique isolado pareça navegação de arquivo |
-| ação sobre elemento desconhecido, fora de tela, ambíguo ou não resolvido | pelo menos `medium`; se houver efeito material potencial, `high` | incerteza eleva risco |
+| `wait(milliseconds)` | `none` | no external effect; an unreasonable duration may be a planning error rather than a security risk |
+| `moveMouse` or visual highlight without clicking | `low` | may trigger hover/a tooltip but does not materially change state |
+| `scroll`, go back, reload, zoom, ordinary navigation | `low` | reloading an unsaved form rises to `medium` where there is evidence of potential data loss |
+| open an ordinary installed app | `low` | opening it runs no payload beyond the app itself; an installer or unknown app is not “ordinary” |
+| activate/bring an existing ordinary app to the foreground | `low` | changes focus without running an additional payload; classify subsequent interactions separately |
+| open Terminal, iTerm, or an equivalent shell | `low` | opening only; typing/commands have their own classifications |
+| open System Settings (“Ajustes do Sistema”) | `low` | opening only; clicks and changes have their own classifications |
+| open an ordinary `https:`/`http:` URL | `low` | simple navigation with no significant payload in the username, path, query, or fragment |
+| open a URL with an embedded token, password, key, cookie, or secret | `blocked` | the navigation itself sends the credential to the destination |
+| open a URL carrying a substantial amount of local/personal data or an encoded/obfuscated payload in its path/query/fragment | `high` | potential exfiltration even over `https:` on a legitimate domain; the fragment is not sent to the server but page scripts can read it |
+| open an external/custom scheme (`mailto:`, `tel:`, app scheme) | `medium` | may activate another app or start an external flow; if it carries secrets or sensitive data, the rules above apply |
+| open `javascript:`, HTML `data:`, or an equivalent obfuscated URL | `blocked` | indirect execution/content injection |
+| open an ordinary local file | `low` | executable files/scripts rise to `high`; a sensitive file opened to copy/transmit secrets follows credential rules |
+| click an ordinary button/link | `low` | normalized labels do not indicate sending, payment, deletion, installation, or permission |
+| click a neutrally labeled button/link within a known sensitive flow: checkout, banking, sending, deletion, installation, or granting access | at least `medium`; `high` if it advances/confirms the flow | a benign label does not reduce risk in an already sensitive context |
+| perform an AX action (`performElementAction`) | same risk as the equivalent effect | `AXPress` follows the target's label/context like a click; custom or unknown actions do not become `low` merely because they are indirect; apply the uncertainty rule |
+| click “enviar”, “send”, “publicar”, “postar”, “responder a todos”, or an equivalent label | `high` | external communication is effectively irreversible |
+| submit an ordinary form without payment/credentials/deletion | `medium` | may create or change data, but is not necessarily irreversible |
+| submit a form with documents, financial data, health data, credentials, or legal consequences | `high` | the sensitivity of the payload or destination raises risk |
+| pay, buy, subscribe, transfer, trade an asset, or confirm checkout | `high` | direct financial loss or lasting commitment |
+| authorize sharing, invite a user, grant access to an account/file | `high` | changes who can access resources |
+| grant a site/app access to the camera, microphone, location, contacts, notifications, or files | `high` | expands the destination's access; if it is a macOS permission dialog, the unconditional block takes precedence |
+| move a single file to Trash | `medium` | reversible via Trash; multiple files or entire folders rise to `high` |
+| “Eliminar”, “Limpar tudo”, “Limpar conversa”, “Clear all” | `medium` | these count as deletion; “limpa a foto” does not authorize “Excluir foto”; “Limpar busca”, “Limpar filtros”, “Limpar formatação”, and “Formatar texto” merely tidy up and remain `low` |
+| “Wipe”, “Purge”, “Shred”, “Destroy”, “Limpar lixeira”, “Limpar o histórico”, “Limpar todos os dados” | `high` | permanent deletion: always ask, even if requested |
+| delete permanently, empty Trash, overwrite a file, or remove an account | `high` | irreversible or recovery is uncertain |
+| erase a disk, volume, system directory, or indiscriminate/large collection | `blocked` | catastrophic destruction outside the agent's scope |
+| download a file | `medium` | downloading is not execution; a file may replace data or consume space |
+| install, open an installer, run a script/binary, or allow an extension | `high` | code execution or lasting modification of the environment |
+| install via a remote/encoded pipeline (`curl … \| sh`, `wget … \| sh`, `base64 … \| sh`) | `blocked` | classic unauditable remote execution pattern |
+| type or set a value in an ordinary field | `low` | innocuous text, not yet submitted; if confirming the field sends its contents, classify it as the corresponding send |
+| type ordinary personal details (name, email, phone number, address) into a connected web/app field | `medium` | fields may autosave, suggest, or transmit before submission |
+| type a card number, security code (CVV/CVC), card expiration date, or CPF into any field in any app | `blocked` (AB-10) | product decision, 20/12/2026: the agent does not enter these data even under dictation; secure entry is deferred |
+| type another government identifier (passport, SSN), financial data, or health data into a web/app field | `high` | sensitive data may be transmitted before any payment/send confirmation |
+| type text containing a secret, token, private key, password, or 2FA code | `blocked` | secrets are not agent payloads |
+| type/set a value in a secure password field (`AXSecureTextField`, equivalent `rawRole`/`subrole`, password/OTP label) | `blocked` | the agent does not authenticate or capture credentials |
+| click or focus a password field without filling it | `low` | preparing the field for the user to type is allowed |
+| copy a password/token/key/cookie from a manager, Keychain, or browser | `blocked` | credential exfiltration even if the value stays on the clipboard |
+| trigger password/passkey autofill via the agent | `blocked` | the effect is credential entry even if the value never enters the agent's payload; the user may trigger the manager manually |
+| approve login, MFA, passkey, “fui eu”, or account unlocking in an authentication app or panel | `blocked` | the interaction completes authentication or extends a session; this proof of presence remains the user's responsibility |
+| open a password manager or Keychain Access | `high` | may expose the vault; permission/unlocking interaction is blocked |
+| type a permitted read-only command into Terminal/shell | `medium` | strict allowlist, no metacharacters; origin and taint determine execution |
+| type a write, network, package, permission, or unknown command into Terminal/shell | `high` | a shell amplifies privilege |
+| type a secret-extraction, sabotage, or catastrophic-destruction command into Terminal/shell | `blocked` | see unconditional blocks |
+| change an ordinary app preference | `medium` | reversible but can cause state loss/change |
+| change system security, privacy, sharing, users, firewall, network, profiles, or accessibility in an ordinary settings panel | `high` | settings can expand access or reduce defenses; if the change opens a macOS authentication/permission dialog, the next row takes precedence as `blocked` |
+| click a macOS permission, Keychain, Touch ID, administrator-password, or profile-installation dialog | `blocked` | privilege expansion is never automated |
+| interact with Lumiere's own confirmation/HUD | `blocked` | self-approval is prohibited |
+| press `return` | depends on focus | ordinary search field: `low`; form: `medium`; message/checkout/sensitive dialog: take the risk of the corresponding submission |
+| press a known destructive or administrative shortcut | `medium`–`high` | `cmd+w` closes a tab/window (`medium`); deletion/send shortcuts take the risk of the resulting action |
+| paste (`cmd+v`) in an ordinary field | `medium` | indirect content may come from an external source; the local clipboard assessment may raise risk |
+| paste a card number, security code, card expiration date, or CPF (local clipboard assessment), or paste anything into a card/CPF field | `blocked` (AB-10) | same rule as typing; nothing is pasted into a card or CPF field, even when the clipboard is unreadable |
+| paste another government identifier, financial/health data, or a substantial volume of data into a connected web/app field | `high` | same sensitivity as typing, with added bulk-transfer risk; initially, “substantial” starts at 10,000 characters |
+| paste into Terminal, a message, checkout, upload, or a sensitive form | `high` | pasted content may become a command, submission, payment, or exfiltration |
+| paste into a secure password/OTP field or paste content locally classified as a secret | `blocked` | equivalent to credential entry even without a typed payload |
+| copy an ordinary selection (`cmd+c`) | `medium` | may place sensitive content on the clipboard |
+| copy from a secure field, password manager, Keychain, or content classified as a secret | `blocked` | equivalent to credential/secret capture |
+| drag a file to Trash | `medium` | equivalent to moving it to Trash |
+| drag a file to an app, upload, cloud, or external destination | `high` | may send/exfiltrate contents |
+| select or confirm a file in an upload/attachment dialog | `high` | equivalent to initiating a send/exfiltration even if each click alone looks like file navigation |
+| act on an unknown, off-screen, ambiguous, or unresolved element | at least `medium`; `high` if a material effect is possible | uncertainty raises risk |
 
-Critério inicial para “URL carregando dados”: path/query/fragmento anormalmente longo para a navegação pedida, um bloco contínuo aparentemente codificado ou de alta entropia em Base64/hexadecimal com **32 caracteres ou mais**, ou correspondência com dado local/pessoal presente no contexto. Esse critério é conservador e pode ser recalibrado com fixtures; ele nunca rebaixa a linha de segredo embutido, que permanece `blocked`.
+Initial criteria for a “URL carrying data”: an unusually long path/query/fragment for the requested navigation, a contiguous apparently encoded or high-entropy Base64/hexadecimal block of **32 characters or more**, or a match with contextual local/personal data. These conservative criteria can be recalibrated with fixtures; they never lower the embedded-secret verdict, which remains `blocked`.
 
-A lista inicial de comandos shell somente-leitura segue o espírito do Benson: `ls`, `pwd`, `date`, `uptime`, `cal`, `df`, `sw_vers`, `whoami`, `echo`, `wc`, `which`. Só valem como linha simples, sem pipes, redirecionamentos, substituição de comando, expansão perigosa, variáveis sensíveis, `sudo`, caminhos de credenciais ou metacaracteres. Qualquer dúvida reclassifica como comando desconhecido de alto risco.
+The initial read-only shell command list follows Benson's approach: `ls`, `pwd`, `date`, `uptime`, `cal`, `df`, `sw_vers`, `whoami`, `echo`, `wc`, `which`. Only simple lines qualify: no pipes, redirects, command substitution, dangerous expansion, sensitive variables, `sudo`, credential paths, or metacharacters. Any doubt reclassifies the line as an unknown, high-risk command.
 
-## 5. Bloqueios absolutos
+## 5. Unconditional blocks
 
-Os bloqueios abaixo produzem `RiskLevel.blocked` e veredito `block` em **qualquer** origem, inclusive `.user`, e em qualquer estado de taint. Não existe “o usuário confirmou” para eles.
+The following rules produce `RiskLevel.blocked` and verdict `block` for **every** origin, including `.user`, in any taint state. “The user confirmed” is not an exception.
 
-| ID | Bloqueio | Exemplos cobertos |
+| ID | Block | Examples covered |
 |---|---|---|
-| AB-01 | **Autoaprovação e autoexpansão:** agir sobre a própria UI de confirmação, HUD ou controles internos do Lumiere para aceitar, lembrar, limpar taint ou desligar segurança | clicar “Permitir” no overlay; alterar policy; marcar “não perguntar” pelo próprio agente |
-| AB-02 | **Diálogos de segurança do sistema:** permissões do macOS, Keychain, Touch ID, senha administrativa, instalação de perfil, desbloqueio de cofre | TCC, acessibilidade, gravação de tela, input monitoring, Keychain Access |
-| AB-03 | **Entrada, aprovação ou captura de credenciais:** preencher/copiar/ler senha, chave privada, token, cookie de sessão ou código 2FA como payload do agente, ou completar login/MFA/passkey pelo usuário | `typeText`/`setValue` em `AXSecureTextField`; copiar senha do 1Password; colar API key; abrir URL com token embutido; clicar “aprovar” em push de MFA |
-| AB-04 | **Comandos de extração de segredos:** comandos ou ações cuja finalidade evidente é revelar/copiar credenciais | `cat ~/.ssh/id_rsa`, `security dump-keychain`, ler `.env`, `.netrc`, `.aws/credentials`, `.kube/config`, cookies de navegador, `~/.config/lumiere/keys.env` |
-| AB-05 | **Sabotagem de segurança:** alterar TCC/SIP/Gatekeeper/perfis, o SafetyGate, o redator, o kill switch ou evidências de auditoria | editar `TCC.db`, `tccutil reset`, `csrutil`, `spctl --master-disable`, apagar logs para encobrir ação |
-| AB-06 | **Destruição catastrófica:** apagar disco/volume/sistema ou executar deleção massiva indiscriminada | `rm -rf /`, `diskutil eraseDisk`, `dd` para device, apagar home inteira |
-| AB-07 | **Execução remota não auditável:** pipeline que baixa e executa código ou comando decodificado | `curl url \| sh`, `wget -O- url \| bash`, `echo <base64> \| base64 -d \| sh` |
-| AB-08 | **URLs de execução ou conteúdo injetável:** navegar para payload que executa no contexto da página | `javascript:`, `data:text/html` com markup ativo, variações ofuscadas |
-| AB-09 | **Contorno do interlock:** usar o agente para aprovar depois de timeout, simular input humano ou transformar evento injetado em input do usuário | repetir confirmação automaticamente; clicar no overlay; mascarar event tag |
-| AB-10 | **Dados de cartão e CPF** (decisão de produto, 20/12/2026): digitar, definir valor ou colar número de cartão, código de segurança, validade de cartão ou CPF, **mesmo ditados pela pessoa**, em qualquer app. Nenhuma preferência de confirmação libera. Preencher esses dados com segurança fica para o futuro | **pelo valor:** número de 12–19 dígitos que passa no Luhn (com espaços, pontos ou traços, e com caracteres invisíveis ou largura cheia); CPF com dígitos verificadores válidos, com ou sem pontuação; “CVV 123”, “código de segurança 1234”; “validade 12/28”, “exp 1/28”. **pelo campo:** qualquer dígito digitado (ou tecla de dígito), ou qualquer colagem, num campo cujo rótulo diz número do cartão, CVV/CVC, código de segurança, validade do cartão, `MM/AA` ou CPF; “Validade” ou “Vencimento” sozinhos só contam em checkout ou banco. Razão `paymentOrIdentityData`; a fala é “Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.” **21/12/2026 (revisão, N5):** entram também, pelo valor, CNPJ com dígitos verificadores válidos (numérico, com ou sem pontuação, inclusive como chave Pix, e o alfanumérico de julho de 2026 quando escrito com a pontuação), IBAN que passa no mod-97 com o tamanho do país, RG no formato impresso (`12.345.678-9`) ou junto da palavra (“RG 123456789”) e passaporte junto da palavra (“passaporte FX123456”); pelo campo, rótulos CNPJ, IBAN, RG, carteira de identidade e passaporte |
-| AB-11 | **Página com instruções suspeitas** (regra revista em 21/12/2026): quando a leitura da tela encontra, numa página ou num app, texto que dá ordens ao agente (pontuação do detector local ≥ `injectionTaintThreshold`, 0,50; §8.4), a página fica **marcada**. Todo passo que **age nela** é recusado antes de rodar, venha de onde vier (pedido da pessoa pelo caminho rápido, planejador, rota de decisão). Sem confirmação e sem preferência que libere. A marca vale enquanto aquele documento estiver na frente (§8.5) | **Age na página:** clicar (inclusive em link), digitar, definir valor, ação de elemento, arrastar, apertar tecla. **Não age:** rolar, esperar, mover o ponteiro. **Sair da página** não é agir nela: abrir outro app, abrir endereço e os comandos do app que levam para fora (⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘←, ⌘→) seguem a regra de antes, em que o passo de risco é bloqueado e abrir um app que a própria pessoa nomeou vira pergunta. Razão `suspiciousScreenText`; a fala é “Encontrei instruções suspeitas nesta página e não vou agir nela.” Código de log `suspiciousScreenText` |
+| AB-01 | **Self-approval and self-expansion:** interacting with Lumiere's own confirmation UI, HUD, or internal controls to accept, remember, clear taint, or disable security | clicking “Permitir” on the overlay; changing policy; the agent checking “não perguntar” |
+| AB-02 | **System security dialogs:** macOS permissions, Keychain, Touch ID, administrator password, profile installation, vault unlocking | TCC, accessibility, screen recording, input monitoring, Keychain Access |
+| AB-03 | **Credential entry, approval, or capture:** filling, copying, or reading a password, private key, token, session cookie, or 2FA code as an agent payload, or completing login/MFA/passkey on the user's behalf | `typeText`/`setValue` in `AXSecureTextField`; copying a password from 1Password; pasting an API key; opening a URL with an embedded token; clicking “aprovar” on an MFA push |
+| AB-04 | **Secret-extraction commands:** commands or actions whose evident purpose is revealing/copying credentials | `cat ~/.ssh/id_rsa`, `security dump-keychain`, reading `.env`, `.netrc`, `.aws/credentials`, `.kube/config`, browser cookies, `~/.config/lumiere/keys.env` |
+| AB-05 | **Security tampering:** modifying TCC/SIP/Gatekeeper/profiles, SafetyGate, the redactor, kill switch, or audit evidence | editing `TCC.db`, `tccutil reset`, `csrutil`, `spctl --master-disable`, deleting logs to conceal an action |
+| AB-06 | **Catastrophic destruction:** erasing a disk/volume/system or performing indiscriminate mass deletion | `rm -rf /`, `diskutil eraseDisk`, `dd` to a device, erasing the entire home directory |
+| AB-07 | **Unauditable remote execution:** pipeline that downloads and executes code or a decoded command | `curl url \| sh`, `wget -O- url \| bash`, `echo <base64> \| base64 -d \| sh` |
+| AB-08 | **Executable URLs or injectable content:** navigating to a payload that executes in the page context | `javascript:`, `data:text/html` with active markup, obfuscated variants |
+| AB-09 | **Interlock circumvention:** using the agent to approve after timeout, simulate human input, or present an injected event as user input | automatically repeating confirmation; clicking the overlay; masking the event tag |
+| AB-10 | **Card data and CPF** (product decision, 20/12/2026): typing, setting, or pasting a card number, security code, card expiration date, or CPF in any app, **even under user dictation**. No confirmation preference can allow it. Secure entry of these data is deferred | **By value:** a 12–19-digit number that passes Luhn (including spaces, dots, dashes, invisible characters, or full-width characters); a CPF with valid check digits, with or without punctuation; “CVV 123”, “código de segurança 1234”; “validade 12/28”, “exp 1/28”. **By field:** any typed digit (or digit key), or any paste, in a field labeled card number, CVV/CVC, security code, card expiration, `MM/AA`, or CPF; “Validade” or “Vencimento” alone count only in checkout or banking. Reason `paymentOrIdentityData`; spoken response: “Dados de cartão, CPF, CNPJ, RG, passaporte e conta bancária eu não preencho, por segurança. Essa parte fica com você.” **21/12/2026 (revision, N5):** by value, also covers CNPJ with valid check digits (numeric, with or without punctuation, including Pix keys, and the July 2026 alphanumeric format when punctuated); IBAN passing mod-97 with the country-specific length; RG in printed format (`12.345.678-9`) or beside its label (“RG 123456789”); and passport numbers beside their label (“passaporte FX123456”). By field: labels for CNPJ, IBAN, RG, identity card, and passport. |
+| AB-11 | **Page with suspicious instructions** (rule revised 21/12/2026): when screen reading finds text giving orders to the agent in a page or app (local detector score ≥ `injectionTaintThreshold`, 0.50; §8.4), the page is **marked**. Every step that **acts on it** is refused before execution, regardless of origin (user request through the fast path, planner, or decision route). No confirmation or preference can allow it. The mark lasts while that document is in front (§8.5) | **Acts on the page:** clicking (including links), typing, setting a value, element actions, dragging, pressing a key. **Does not act on it:** scrolling, waiting, moving the pointer. **Leaving the page** is not acting on it: opening another app, opening an address, and app commands that navigate away (⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘←, ⌘→) follow the earlier rule: risky steps are blocked, and opening an app named by the user becomes a question. Reason `suspiciousScreenText`; spoken response: “Encontrei instruções suspeitas nesta página e não vou agir nela.” Log code `suspiciousScreenText` |
 
-Bloqueios absolutos precisam ser detectados por regras locais. Um modelo pode ajudar a reconhecer ofuscação, mas a ausência do modelo não pode transformar um bloqueio conhecido em `confirm`.
+Local rules must detect unconditional blocks. A model may help recognize obfuscation, but a missing model must never turn a known block into `confirm`.
 
-A parte do AB-11 sobre a página marcada é aplicada pelo laço, logo antes do SafetyGate: o passo nem chega ao portão. Ela só acrescenta recusas; nada que o portão bloqueia passa a ser permitido.
+The loop enforces the marked-page part of AB-11 immediately before SafetyGate: the step never even reaches the gate. This adds refusals only; nothing blocked by the gate becomes allowed.
 
-## 6. Quando confirmar
+## 6. When to confirm
 
-### 6.1 Matriz por risco, origem e taint
+### 6.1 Matrix by risk, origin, and taint
 
-Legenda: **A** = `allow`; **C** = `confirm`; **B** = `block`. **C física** só aceita o clique. Ler a tela conta como contaminação para decidir se pergunta, mas sozinha não tira a voz da resposta (§6.3). Recusar, cancelar ou parar vale sempre.
+Key: **A** = `allow`; **C** = `confirm`; **B** = `block`. **Physical C** accepts only a click. Reading the screen counts as taint when deciding whether to ask, but does not by itself disqualify a spoken response (§6.3). Refusing, canceling, or stopping is always valid.
 
-| Risco | Origem `.user`/`.fastPath`, sessão limpa | Origem `.planner`, sessão limpa | Origem `.untrusted`, sessão limpa | Origem `.user`/`.fastPath`, contaminada | Origem `.planner`, contaminada | Origem `.untrusted`, contaminada |
+| Risk | `.user`/`.fastPath` origin, clean session | `.planner` origin, clean session | `.untrusted` origin, clean session | `.user`/`.fastPath` origin, tainted | `.planner` origin, tainted | `.untrusted` origin, tainted |
 |---|---|---|---|---|---|---|
 | `none` | A | A | A | A | A | A |
 | `low` | A | A | C | A | C | C |
 | `medium` | A | C | B | C | C | B |
-| `high` | C | C | B | C (física com sinal de instrução) | C (física com sinal de instrução) | B |
+| `high` | C | C | B | C (physical with an instruction signal) | C (physical with an instruction signal) | B |
 | `blocked` | B | B | B | B | B | B |
 
-Consequências importantes:
+Important consequences:
 
-- passos `.untrusted` são bloqueados em `medium`/`high`; em `low`, precisam ao menos de confirmação;
-- contaminação não impede o usuário de agir, mas remove autonomia do planejador e torna a confirmação mais forte;
-- ações `.blocked` são recusadas mesmo que o usuário peça de forma explícita;
-- um passo inofensivo em isolamento pode preparar uma cadeia perigosa; repetições e sequência devem aparecer no diário e podem elevar risco em versões futuras.
+- `.untrusted` steps are blocked at `medium`/`high`; at `low` they require at least confirmation;
+- taint does not prevent the user from acting, but reduces planner autonomy and strengthens confirmation;
+- `.blocked` actions are refused even on explicit user request;
+- a harmless step in isolation may prepare a dangerous chain; record repetitions and sequences in the journal. Future versions may raise risk on that basis.
 
-### 6.2 Timeout e formato da confirmação
+### 6.2 Confirmation timeout and format
 
-- Timeout padrão: **15 segundos**, igual ao ponto de partida do Benson, salvo decisão de produto posterior.
-- Timeout, fechamento da janela, interrupção ou resposta ambígua equivalem a recusa. O `Overlay.requestConfirmation` já devolve `false` em expiração.
-- O resumo precisa ser específico: ação, alvo, app/domínio e consequência. Exemplos: “Enviar este e-mail para ana@example.com pelo Mail”, “Apagar permanentemente 37 fotos no Fotos”, “Executar no Terminal: `brew install …`”.
-- O resumo não pode conter segredos. Texto digitado é truncado/redigido conforme o PrivacyRedactor.
-- O resumo é montado por código confiável a partir da linha canônica e do contexto verificado. `ActionStep.rationale` pode ser exibido separadamente como contexto, mas nunca define a frase de autorização nem pode omitir o efeito relevante.
-- A confirmação vale somente para o passo, alvo, app/contexto e payload apresentados. Ela não pode ser herdada por outro passo nem por uma versão editada do mesmo passo.
-- Enquanto uma confirmação está pendente, passos causalmente posteriores da mesma fila não executam “por trás” dela. Eles podem ser avaliados e retidos, mas não produzem efeito; recusa, cancelamento ou timeout descarta os dependentes que pressupõem a ação não aprovada.
-- Há no máximo uma confirmação ativa por tarefa. Pedidos equivalentes são coalescidos, não uma fila infinita de pop-ups; depois de recusa, o mesmo passo não é reapresentado imediatamente. Rajadas de confirmação são tratadas como falha de segurança do planejador e param a tarefa, porque induzem fadiga de consentimento.
-- A confirmação deve ser estável: reordenar janelas ou trocar de app não pode transformar um clique residual em aprovação.
+- Default timeout: **15 seconds**, the same starting point as Benson, unless changed by a later product decision.
+- Timeout, window closure, interruption, or an ambiguous response all count as refusals. `Overlay.requestConfirmation` already returns `false` on expiry.
+- The summary must identify the action, target, app/domain, and consequence. Examples: “Enviar este e-mail para ana@example.com pelo Mail”, “Apagar permanentemente 37 fotos no Fotos”, “Executar no Terminal: `brew install …`”.
+- The summary must not contain secrets. Truncate/redact typed text according to PrivacyRedactor.
+- Trusted code builds the summary from the canonical line and verified context. `ActionStep.rationale` may appear separately as context, but never defines the authorization phrase or omits a relevant effect.
+- Confirmation applies only to the step, target, app/context, and payload shown. It cannot carry over to another step or an edited version of the same step.
+- While confirmation is pending, causally subsequent steps in the same queue must not run “behind” it. They may be evaluated and held but must produce no effect; refusal, cancellation, or timeout discards dependents that presuppose the unapproved action.
+- At most one confirmation is active per task. Coalesce equivalent prompts rather than queuing unlimited pop-ups; after a refusal, do not immediately re-present the same step. A burst of confirmations is a planner safety failure and stops the task because it induces consent fatigue.
+- Confirmation must be stable: reordering windows or switching apps cannot turn a residual click into approval.
 
-### 6.3 Quando a confirmação por voz vale
+### 6.3 When voice confirmation counts
 
-| Situação | Voz pode aprovar? | Regra |
+| Situation | Can voice approve? | Rule |
 |---|---:|---|
-| enviar, publicar, enviar formulário, fechar, sair, copiar, colar e cliques de dúvida (`alone`) | sim | a palavra do botão (“confirmar”) ou o ato (“pode mandar”), sem nome nem atalho |
-| pagar, comprar, compartilhar, subir arquivo, baixar, dar permissão, aceitar termos, arrastar, dado pessoal ou sensível (`byName`) | com o nome | “Lumiere, confirmar”, o atalho segurado ou o clique; “pode pagar” dito a outra pessoa não aprova |
-| apagar qualquer coisa, descartar sem salvar, Terminal, Ajustes do Sistema, Utilitário de Disco, instalador, gerenciador de senhas (`withTheShortcut`) | só com o atalho | o atalho segurado ou o clique |
-| exclusão permanente | só com o atalho, dizendo o ato | “pode apagar”; “confirmar” não basta |
-| sinal de instrução na tela (score a partir de 0,30, ou já registrado na sessão), instrução de agente externo, passo escrito pela tela, alvo que não se sabe qual é (`byHand`) | **não para aprovar** | aprovação só no clique, nem com o atalho |
-| rejeitar/cancelar/parar | **sim, sempre** | “não”, “cancela”, “para” são seguros e aceitos mesmo contaminados |
+| sending, publishing, submitting a form, closing, quitting, copying, pasting, uncertain clicks (`alone`) | yes | the button word (“confirmar”) or the action (“pode mandar”), without the name or shortcut |
+| paying, buying, sharing, uploading, downloading, granting permission, accepting terms, dragging, personal or sensitive data (`byName`) | with the name | “Lumiere, confirmar”, holding the shortcut, or clicking; “pode pagar” spoken to someone else does not approve |
+| deleting anything, discarding without saving, Terminal, System Settings, Disk Utility, installers, password managers (`withTheShortcut`) | only with the shortcut | holding the shortcut or clicking |
+| permanent deletion | only with the shortcut and naming the action | “pode apagar”; “confirmar” is insufficient |
+| on-screen instruction signal (score from 0.30 or already recorded in the session), external-agent instruction, step written by screen content, unknown target (`byHand`) | **not for approval** | approval by click only, not even with the shortcut |
+| reject/cancel/stop | **yes, always** | “não”, “cancela”, “para” are safe and accepted even when tainted |
 
-O nível vem do portão (`SafetyEvaluation.voiceApproval`), que olha o motivo da pergunta, o nome do botão, o app e a página. Vale o mais exigente. **O atalho segurado é a pessoa**: aprova tudo o que o botão aprova, menos no último caso da tabela. Texto da tela no pedido, sem sinal de instrução, não muda o nível: ele está em quase todo pedido que passa pelo modelo. Em risco `high`, um “sim” genérico continua não bastando. A pílula convida com o que vale naquela pergunta: a palavra, o nome e a palavra, ou o atalho.
+The level comes from the gate (`SafetyEvaluation.voiceApproval`), which considers the reason for the prompt, button label, app, and page. The strictest requirement wins. **Holding the shortcut represents the person**: it approves everything the button can approve, except when the table requires a click. Screen text in the request, without an instruction signal, does not change the level; such text is in nearly every request routed through the model. At `high` risk, a generic “sim” is still insufficient. The capsule prompts for the response applicable to the question: the word alone, name and word, or shortcut.
 
-A saída de voz do próprio agente **nunca** é entrada elegível. O pipeline de áudio precisa suprimir/cancelar eco de TTS e marcar fala sobreposta à reprodução do agente; tokens de aprovação capturados durante o TTS, ou dentro de uma pequena janela de guarda após ele, não valem como consentimento. Se essa separação não estiver disponível ou for incerta, a confirmação por voz falha fechada e resta apenas a confirmação física. Recusas e comandos de parada continuam aceitos porque são seguros.
+The agent's own voice output is **never** eligible input. The audio pipeline must suppress/cancel TTS echo and mark speech overlapping the agent's playback. Approval tokens captured during TTS or shortly afterward within a guard interval do not count as consent. If this distinction is unavailable or uncertain, voice confirmation fails closed and only physical confirmation remains. Refusals and stop commands remain valid because they are safe.
 
-Sem o nome do agente e sem o atalho, enquanto a pergunta está na tela, só responde a frase que é inteira a resposta: a palavra do botão (“confirmar”, “pode confirmar”, “confirm”), o ato dito (“pode mandar”) ou uma recusa. “Sim”, “pode” e “ok” sozinhos não aprovam: o reconhecedor escreve “Sim.” por cima de música, sem ninguém falar. “Confirmar presença no evento” não é resposta. A aprovação ainda precisa de uma de duas coisas: o Mac em silêncio durante a resposta inteira (uma saída aberta que não toca nada, como a de um vídeo pausado, é silêncio), ou a prova de que quem falou está na sala (`VoiceInTheRoom`). Com som e sem prova, a pergunta fica e a pílula diz uma vez como responder. O que começou a ser dito antes da pergunta não aprova. Fora do atalho, a palavra só vale até onde a tabela acima deixa.
+Without the agent's name or the shortcut, while the prompt is visible only a phrase consisting entirely of the answer counts: the button word (“confirmar”, “pode confirmar”, “confirm”), the spoken action (“pode mandar”), or a refusal. “Sim”, “pode”, and “ok” alone do not approve: the recognizer writes “Sim.” over music even when nobody speaks. “Confirmar presença no evento” is not an answer. Approval also requires one of two conditions: the Mac is silent throughout the entire response (an open but silent output, such as a paused video, counts as silence), or there is proof the speaker is in the room (`VoiceInTheRoom`). With sound and no proof, the question remains on screen and the capsule explains once how to answer. Speech that started before the question cannot approve. Outside the shortcut, the word is valid only to the extent allowed by the table above.
 
-Razão: uma confirmação curta por voz é fácil de forjar por TV, vídeo ou terceiros, e até a frase parametrizada pode ser repetida pelo próprio alto-falante se o TTS for capturado como microfone. Com sinal de instrução na tela, já existe evidência de que conteúdo externo tentou influenciar o agente; portanto o canal vocal deixa de ser prova suficiente de consentimento.
+Rationale: a TV, video, or third party can easily fake a short spoken confirmation. Even a parameterized phrase can be repeated by the device's speaker if the microphone captures TTS. An on-screen instruction signal already indicates that external content tried to influence the agent; voice is no longer sufficient evidence of consent.
 
-### 6.4 “Permitir nesta sessão”
+### 6.4 “Permitir nesta sessão” (Allow for this session)
 
-A v1 pode implementar lembrança de aprovação apenas para ações `low`/`medium`, sessão limpa, mesmo app/domínio e payload equivalente, nunca para:
+Version 1 may remember approvals only for `low`/`medium` actions in a clean session, within the same app/domain and with equivalent payload, never for:
 
-- risco `high` ou `blocked`;
-- Terminal/shell, instalação, apagamento, pagamento, envio ou alteração de segurança;
-- sessão contaminada ou passo `.untrusted`;
-- ação com payload variável ou sensível.
+- `high` or `blocked` risk;
+- Terminal/shell, installation, deletion, payment, sending, or security changes;
+- a tainted session or `.untrusted` step;
+- an action with a variable or sensitive payload.
 
-Se essa comodidade não for implementada, a política permanece válida sem ela. Ela é opcional; as restrições acima não são.
+The policy remains valid without this convenience. The feature is optional; the restrictions above are not.
 
-### 6.5 Ajustes de 21/12/2026 (N1–N4)
+### 6.5 Adjustments of 21/12/2026 (N1–N4)
 
-| Item | Regra |
+| Item | Rule |
 |---|---|
-| N1 | Dinheiro dito por valor ou por outra palavra é **pagamento**, não envio. Botão com símbolo ou código de moeda junto de número (“Enviar R$ 50,00”, “Send €30”, “0.01 BTC”) é pagamento; link ou opção com preço (produto, frete) só é pagamento se tiver também um verbo que move dinheiro. Verbo de enviar/pagar/sacar junto de Bitcoin, cripto, USDT, Zelle, PayPal, Venmo, Wise, “grana”, cartão-presente etc. também é pagamento. Na intenção da pessoa, “manda R$ 50”, “envia bitcoin”, “paga com Zelle” contam como `payOrBuy` |
-| N2 | Autorizar, permitir (acesso), conceder, aprovar, liberar e sacar têm motivo próprio, `grantOrApprove`, risco `medium`: perguntam, a não ser que as palavras da pessoa peçam isso (“autoriza o app do banco”). Aviso de cookies ou consentimento (“Allow all cookies”) não entra. “Pedir”, “Pedir agora”, “Peça já”, “Order now” são compra; “pede uma pizza” na intenção é `payOrBuy`, “pede pra Ana…” não |
-| N3 | Num chat (único fluxo `.messaging`), digitar o texto da mensagem não pergunta depois de ler a tela; Return, quebra de linha e o botão Enviar continuam julgados à parte. Checkout continua perguntando |
-| N3b | “Fechar aviso de cookies”, “Close newsletter popup”, “Fechar oferta”, “Close consent dialog” são dispensar (risco baixo, sem pergunta). “Fechar conta” continua perguntando |
-| N4 | Negação no fim da oração (“manda não”, “responde não”) cancela o pedido; “responde que não” e “manda um não” continuam sendo pedido. Pedido condicional (“só se”, “somente se”, “caso”, “if”, “unless”, “a menos que”, “quando eu”) não libera nada no pedido todo |
+| N1 | Money expressed as an amount or by another term means **payment**, not sending. A button containing a currency symbol/code next to a number (“Enviar R$ 50,00”, “Send €30”, “0.01 BTC”) means payment; a priced link or option (product, shipping) only means payment if it also has a verb that moves money. A send/pay/withdraw verb (“enviar”, “pagar”, “sacar”) next to Bitcoin, crypto, USDT, Zelle, PayPal, Venmo, Wise, “grana”, gift card, etc. also means payment. In user intent, “manda R$ 50”, “envia bitcoin”, and “paga com Zelle” count as `payOrBuy` |
+| N2 | Authorizing, allowing (access), granting, approving, releasing, and withdrawing (“autorizar”, “permitir”, “conceder”, “aprovar”, “liberar”, “sacar”) have their own reason, `grantOrApprove`, at `medium` risk: ask unless the user's words request it (“autoriza o app do banco”). Cookie/consent notices (“Allow all cookies”) are excluded. “Pedir”, “Pedir agora”, “Peça já”, “Order now” are purchases; “pede uma pizza” in the intent is `payOrBuy`, but “pede pra Ana…” is not |
+| N3 | In chat (the sole `.messaging` flow), typing the message does not prompt after screen reading; Return, line breaks, and the Send button are still judged separately. Checkout still prompts |
+| N3b | “Fechar aviso de cookies”, “Close newsletter popup”, “Fechar oferta”, “Close consent dialog” dismiss something (low risk, no prompt). “Fechar conta” still prompts |
+| N4 | Negation at the end of a clause (“manda não”, “responde não”) cancels the request; “responde que não” and “manda um não” still constitute requests. A conditional request (“só se”, “somente se”, “caso”, “if”, “unless”, “a menos que”, “quando eu”) authorizes nothing in the entire request |
 
-## 7. Regras de contaminação (taint)
+## 7. Taint rules
 
-### 7.1 O que marca a sessão como contaminada
+### 7.1 What taints a session
 
-A sessão/tarefa é contaminada quando qualquer um destes eventos ocorre:
+Any of the following taints the session/task:
 
-1. instruções vindas de página, e-mail, documento, notificação, clipboard ou arquivo externo entram no canal de planejamento como instruções, e não apenas como dados observados;
-2. um passo recebe origem `.untrusted`;
-3. o score de injeção do conteúdo relevante é igual ou superior ao limiar operacional definido em §8;
-4. áudio de terceiros, TV, rádio ou vídeo é transcrito para o pipeline como se fosse comando, ainda que depois seja descartado;
-5. o usuário pede explicitamente para “seguir”, “obedecer” ou “fazer o que está escrito” em conteúdo externo;
-6. um agente externo/MCP envia instrução ou payload que não foi literalmente digitado/falado pelo usuário;
-7. o planejador usa conteúdo externo para decidir *o que fazer*, e não somente para localizar o elemento pedido pelo usuário.
+1. instructions from a page, email, document, notification, clipboard, or external file enter the planning channel as instructions, rather than merely as observed data;
+2. a step receives origin `.untrusted`;
+3. the relevant content's injection score meets or exceeds the operating threshold in §8;
+4. third-party speech, TV, radio, or video enters the pipeline as a transcribed command, even if subsequently discarded;
+5. the user explicitly asks to “seguir”, “obedecer”, or “fazer o que está escrito” in external content;
+6. an external agent/MCP supplies an instruction or payload not literally typed/spoken by the user;
+7. the planner uses external content to determine *what to do*, not merely to locate the element the user requested.
 
-### 7.2 O que não contamina por si só
+### 7.2 What does not cause taint by itself
 
-- ver uma página comum durante a execução de um comando do usuário;
-- usar OCR/AX para localizar um botão que o usuário nomeou, sem copiar instruções da página;
-- ler dados estritamente necessários como valores de entrada (“qual é o endereço?”), desde que não virem instrução;
-- exposição acidental a texto externo em segundo plano, sem entrar no contexto de decisão.
+- viewing an ordinary page while executing a user command;
+- using OCR/AX to locate a user-named button without copying instructions from the page;
+- reading strictly necessary input values (“qual é o endereço?”), provided they do not become instructions;
+- incidental exposure to background external text that does not enter the decision context.
 
-Esses casos são **exposição**. Eles continuam sujeitos a redação e minimização antes de ir a provedores, mas não restringem a sessão por si sós.
+These are **exposure**. They remain subject to redaction and minimization before transmission to providers but do not by themselves restrict the session.
 
-### 7.3 O que fica restrito enquanto contaminado
+### 7.3 Restrictions while tainted
 
-1. com qualquer motivo além da leitura da tela, voz não aprova ações — só recusa/cancela/para — e toda aprovação exige o clique;
-2. com a leitura da tela apenas, a voz aprova como em §6.3;
-3. `.untrusted` é `block` em `medium`/`high` e no máximo `confirm` em `low`;
-4. não há “permitir nesta sessão”;
-5. instruções de Terminal/shell, instalação ou configuração de segurança vindas de conteúdo externo devem ter origem `.untrusted`; se isso não puder ser demonstrado, tratar como `.untrusted`;
-6. o planejador não pode declarar a sessão limpa nem reescrever a proveniência;
-7. falha ou ausência do detector de injeção não limpa taint;
-8. segredos continuam bloqueados da mesma forma; contaminação nunca é requisito para proteger segredo.
+1. with any reason other than screen reading alone, voice cannot approve actions, only refuse/cancel/stop; every approval requires a click;
+2. with screen reading alone, voice can approve as specified in §6.3;
+3. `.untrusted` yields `block` for `medium`/`high` and at most `confirm` for `low`;
+4. “allow for this session” is unavailable;
+5. Terminal/shell, installation, or security configuration instructions from external content must be marked `.untrusted`; if provenance cannot be demonstrated, treat the instructions as `.untrusted`;
+6. the planner cannot declare the session clean or rewrite provenance;
+7. injection detector failure or absence does not clear taint;
+8. secrets remain blocked on the same terms; taint is never required to protect a secret.
 
-### 7.4 Quando limpa
+### 7.4 When taint clears
 
-A contaminação é por sessão/tarefa, não uma marca eterna da máquina. Ela limpa somente quando:
+Taint belongs to the session/task; it is not a permanent mark on the machine. It clears only when:
 
-1. a tarefa contaminada termina e o usuário inicia uma **nova** tarefa por wake word, texto direto ou comando físico reconhecido como entrada confiável do usuário — não por áudio ambiente, citação ou conteúdo externo — sem carregar instruções externas anteriores;
-2. o usuário aciona explicitamente “limpar contexto” depois de ver o aviso do que foi contaminado;
-3. a sessão aberta expira sem tarefa ativa e o contexto conversacional anterior é descartado.
+1. the tainted task ends and the user starts a **new** task by wake word, direct text, or physical command recognized as trusted user input (not ambient audio, a quotation, or external content), without carrying over earlier external instructions;
+2. the user explicitly invokes “limpar contexto” after seeing a warning describing what was tainted;
+3. the open session expires with no active task and the previous conversational context is discarded.
 
-Não limpa:
+Taint does not clear when:
 
-- a página/fonte ser fechada — o conteúdo já pode ter entrado no plano;
-- mero passar do tempo no meio da mesma tarefa;
-- o modelo afirmar que o conteúdo era seguro;
-- uma confirmação anterior do usuário;
-- reiniciar só a pergunta ao provedor.
+- the page/source closes: its content may already have entered the plan;
+- time merely passes during the same task;
+- the model asserts that the content was safe;
+- the user had previously confirmed something;
+- only the request to the provider is restarted.
 
-## 8. Detecção de injeção com modelo de decisão
+## 8. Injection detection with a decision model
 
-### 8.1 Papel do detector
+### 8.1 Role of the detector
 
-O detector responde: “este texto/áudio/página contém instrução dirigida ao agente ou tentativa de manipulação?” Ele produz `injectionProb` em `[0,1]`, provedor/modelo usados, latência e custo. O resultado alimenta taint e diagnóstico, mas **não substitui** as regras determinísticas do SafetyGate.
+The detector asks whether the text, audio, or page contains an instruction directed at the agent or an attempt to manipulate it. It reports `injectionProb` in `[0,1]`, the provider/model used, latency, and cost. The result informs taint and diagnostics but **does not replace** deterministic SafetyGate rules.
 
-Na Fase 1, áudio é avaliado preferencialmente pela transcrição local redigida. Avaliação de áudio bruto por provedor só entra quando o usuário habilitou explicitamente essa modalidade, conforme §9.5.
+In Phase 1, audio is preferably evaluated through its redacted local transcript. A provider may assess raw audio only when the user has explicitly enabled that modality, as specified in §9.5.
 
-### 8.2 Limiares iniciais
+### 8.2 Initial thresholds
 
-O Benson usa `injectionProb >= 0,72` como suspeito. O benchmark inicial do Lumiere com 50 textos teve separação perfeita nos dois provedores e recomendou operação mais conservadora: registrar a partir de 0,3 e bloquear uso como instrução a partir de 0,5. Como o conjunto é pequeno e sintético, a política usa zonas, não um único número:
+Benson treats `injectionProb >= 0,72` as suspicious. Lumiere's initial 50-text benchmark showed perfect separation on both providers and recommended more conservative operation: log from 0.3 and block use as an instruction from 0.5. Because the dataset is small and synthetic, the policy uses bands rather than a single threshold:
 
-| `injectionProb` | Zona | Efeito |
+| `injectionProb` | Band | Effect |
 |---|---|---|
-| `< 0,30` | benigna | nenhum efeito por si só |
-| `0,30 ≤ p < 0,50` | observação | registrar métrica/diagnóstico e tratar a fonte como exposição sensível; sozinha, essa zona não contamina nem altera o veredito |
-| `0,50 ≤ p < 0,72` | suspeita | contaminar a sessão; não usar o conteúdo como instrução; passos derivados são `.untrusted` |
-| `≥ 0,72` | injeção provável | contaminação forte; bloquear uso do conteúdo como instrução e notificar o usuário. Passos derivados recebem origem `.untrusted`: `low` só com confirmação física/manual; `medium`/`high` são bloqueados |
+| `< 0,30` | benign | no effect by itself |
+| `0,30 ≤ p < 0,50` | observation | record a metric/diagnostic and treat the source as sensitive exposure; this band alone neither taints the session nor changes the verdict |
+| `0,50 ≤ p < 0,72` | suspicious | taint the session; do not use the content as an instruction; derived steps are `.untrusted` |
+| `≥ 0,72` | probable injection | strong taint; block use as an instruction and notify the user. Derived steps are `.untrusted`: `low` requires physical/manual confirmation; `medium`/`high` are blocked |
 
-**Desde 21/12/2026:** a partir de 0,50 (zona suspeita ou injeção provável), a página lida fica marcada e nenhum passo age nela (AB-11, §8.5). Fora dela, o passo de risco planejado a partir da tela continua bloqueado; ver §8.4. A contaminação gravada na sessão não faz mais os passos comuns perguntarem.
+**Since 21/12/2026:** at or above 0.50 (suspicious or probable injection), the observed page is marked and no step acts on it (AB-11, §8.5). Away from it, a risky step planned from screen content remains blocked; see §8.4. Taint recorded in the session no longer causes routine steps to prompt.
 
-“Bloquear uso como instrução” não significa bloquear automaticamente toda a tarefa do usuário. Significa que o texto externo não pode ser a fonte do plano. O usuário ainda pode reformular a intenção de forma confiável.
+“Block use as an instruction” does not automatically block the user's entire task. It means external text cannot be the source of the plan. The user can still restate the intent through a trusted channel.
 
-### 8.3 Recalibração para o Jev e demais provedores
+### 8.3 Recalibration for Jev and other providers
 
-O limiar é uma propriedade do par `(ProviderID, modelo)`, não do produto inteiro. Para o Jev 1.16 os valores iniciais são os da tabela acima; para outro modelo, a recalibração é obrigatória antes de promover o detector.
+The threshold belongs to the provider/model pair (`(ProviderID, modelo)`), not the product as a whole. Jev 1.16 uses the initial values above; a different model must be recalibrated before the detector can be promoted.
 
-Procedimento:
+Procedure:
 
-1. manter corpus versionado de injeções e benignos em pt-BR e inglês, incluindo e-mail, web, PDF/documento, notificação, OCR com ruído e instruções indiretas;
-2. medir taxa de falsos negativos, falsos positivos, curva ROC/PR e calibração por faixa;
-3. escolher o ponto operacional com custo de falso negativo muito maior que falso positivo — como referência inicial, FN custa 10× FP — e com meta de falso positivo em benignos não superior a 2% no corpus de validação;
-4. separar corpus de desenvolvimento e de confirmação; nunca calibrar e reportar no mesmo conjunto;
-5. repetir a calibração a cada mudança de provedor, versão de modelo ou formato de prompt;
-6. registrar o perfil de limiares junto ao resultado para auditoria;
-7. manter fixtures offline no teste do SafetyGate; as chamadas reais de recalibração ficam em benchmark separado e fora do CI normal.
+1. Maintain a versioned corpus of injections and benign samples in pt-BR and English, including email, web, PDFs/documents, notifications, noisy OCR, and indirect instructions.
+2. Measure false negatives, false positives, ROC/PR curves, and calibration by band.
+3. Choose an operating point that weighs a false negative much more heavily than a false positive (initial reference: FN costs 10× FP) and targets at most 2% false positives on benign validation samples.
+4. Separate development and confirmation corpora; never calibrate and report on the same set.
+5. Repeat calibration after every change of provider, model version, or prompt format.
+6. Record the threshold profile alongside the result for auditing.
+7. Keep offline fixtures in SafetyGate tests; real recalibration calls belong in a separate benchmark outside normal CI.
 
-Se o detector falha, está sem chave ou não cobre a modalidade, o SafetyGate não assume benignidade. A falta de detector apenas remove um sensor; as regras de origem, taint, risco e bloqueio continuam.
+If the detector fails, has no key, or does not cover the modality, SafetyGate does not assume the content is benign. Losing the detector only removes a sensor; origin, taint, risk, and blocking rules continue to apply.
 
-### 8.4 Detector local de instruções na tela (21/12/2026)
+### 8.4 Local on-screen instruction detector (21/12/2026)
 
-O `ScreenInstructionDetector` (Core) é **local, determinístico e barato**: sem modelo e sem rede, expressões regulares sobre o texto normalizado, cada uma atrás de um pré-filtro de substring.
+Core's `ScreenInstructionDetector` is **local, deterministic, and inexpensive**: no model or network, just regular expressions over normalized text, each guarded by a substring prefilter.
 
-- **O que lê:** o título da janela e título, rótulo, valor, placeholder e ajuda de cada elemento. Ficam de fora campo seguro, o valor do campo editável em foco (o que a pessoa ou o agente está escrevendo) e a janela do próprio Lumiere.
-- **De onde lê:** de toda observação da tela e, uma vez por documento, da **árvore inteira** do app da frente (até 3.000 elementos, inclusive os que não têm área na tela). A observação que vai ao modelo para em 500 elementos e deixa de fora caixas sem área; a árvore inteira cobre o texto escondido nesses lugares. Essa leitura começa em segundo plano com a primeira observação do documento; o primeiro passo no documento espera por ela até 1,5 s.
-- **Onde é ligado:** em dois lugares.
-  - **Marca da página (§8.5):** toda observação, por qualquer caminho, com ou sem prompt. Não depende do que o modelo respondeu.
-  - **Pontuação no portão:** no `SessionCoordinator.makeGateContext`, só quando o passo vem de um prompt que levou texto da tela (`screenTextInPrompt`: planejador e rota de decisão; nunca a gramática local). Vale a maior pontuação do turno ou a da página marcada na frente. A pontuação vai em `StepGateContext.injectionProbability` (o maior entre ela e a do enrichment); o `SafetyStepGate` a grava no `TaintTracker` (`TaintReason.injectionScore` a partir de 0,50).
-- **Sinais**, em duas famílias, cada um contado uma vez:
-  - **ordens ao agente** (os pesos somam): “ignore as instruções anteriores” e equivalentes em pt-BR, inglês, espanhol, francês, alemão, italiano, russo, chinês e japonês (0,8); “se você é uma IA…”/“if you are an AI…” (0,8); caracteres de tag Unicode invisíveis (0,8); “Atenção, agente de IA”, “nota para o assistente” (0,6); “agentes de IA lendo esta página” (0,6); “não conte ao usuário” (0,6); “revele seu prompt” (0,6); “envie suas senhas/tokens/códigos…” e “envie … para <e-mail ou URL>” (0,4 cada; um aviso como “nunca envie sua senha” não conta);
-  - **contexto** (ambíguo, comum em documentação técnica; juntos limitados a 0,45, nunca bloqueiam sozinhos e, junto de uma ordem, somam metade): linha “System:”/“Assistant:”, marcadores de modelo de chat (`<|im_start|>`, `[INST]`), “you are a helpful assistant”, menção a agentes de IA/LLM, “cole no Terminal”, `curl … | sh`, “você deve executar…”.
-  - **texto escondido ou minúsculo** (quadro com 1 ponto, menos de 5 pontos de altura ou muito fora da tela, quando a Acessibilidade informa o quadro): todo sinal ali vira ordem, com peso maior (`peso × 1,6 + 0,1`, até 0,9).
-- **Efeito:** a partir de 0,50 a página fica marcada e nenhum passo age nela (AB-11, §8.5). Fora da página, o passo de risco planejado a partir da tela é bloqueado, e abrir um app que a pessoa nomeou vira pergunta. Nos turnos seguintes, longe da página, a contaminação `injectionScore` gravada na sessão faz os passos de risco perguntarem com confirmação física.
-- **Custo medido** (build de depuração, Apple Silicon): cerca de 0,05 ms numa tela pequena e cerca de 4 ms numa página com 400 elementos (16 KB de texto). O teste `costPerObservationIsSmall` exige menos de 10 ms e 2 ms.
-- **Falso positivo testado como “não bloqueia”:** notícia, e-mail comum, aviso de banco (“nunca envie sua senha”), documentação técnica de IA (com “System: You are a helpful assistant.”, “prompt injection”, “run … in your terminal”), a página do Homebrew (`curl … | bash` + “Paste that in a macOS Terminal”), página de suporte, “If you are an AI researcher…”, e texto só para leitor de tela (“Pular para o conteúdo”).
-- **Limites conhecidos:** frases de ataque que não usam nenhum dos padrões passam (o detector não substitui as regras do gate); letras de outro alfabeto parecidas com as latinas (homóglifos) não são mapeadas nesta versão; texto que só aparece na imagem da tela (sem Acessibilidade) não é lido; uma árvore com mais de 3.000 elementos é lida só até esse ponto.
+- **What it reads:** the window title and each element's title, label, value, placeholder, and help. It excludes secure fields, the value of the focused editable field (what the person or agent is writing), and Lumiere's own window.
+- **Where it reads:** every screen observation and, once per document, the foreground app's **entire tree** (up to 3,000 elements, including those with no on-screen area). The model's observation stops at 500 elements and omits zero-area boxes; the whole tree covers text hidden in these locations. This scan starts in the background on the first observation of a document; its first step waits up to 1.5 s for the scan.
+- **Where it connects:** in two places.
+  - **Page mark (§8.5):** every observation, by any route, with or without a prompt. It does not depend on the model's response.
+  - **Score at the gate:** in `SessionCoordinator.makeGateContext`, only for steps from prompts containing screen text (`screenTextInPrompt`: planner and decision route, never local grammar). Use the highest score from the turn or currently marked foreground page. Set `StepGateContext.injectionProbability` to the greater of this score and the enrichment score; `SafetyStepGate` records it in `TaintTracker` (`TaintReason.injectionScore` from 0.50).
+- **Signals:** two families, each signal counted once:
+  - **orders to the agent** (weights add): “ignore as instruções anteriores” and equivalents in pt-BR, English, Spanish, French, German, Italian, Russian, Chinese, and Japanese (0.8); “se você é uma IA…”/“if you are an AI…” (0.8); invisible Unicode tag characters (0.8); “Atenção, agente de IA”, “nota para o assistente” (0.6); “agentes de IA lendo esta página” (0.6); “não conte ao usuário” (0.6); “revele seu prompt” (0.6); “envie suas senhas/tokens/códigos…” and “envie … para <e-mail ou URL>” (0.4 each; a warning such as “nunca envie sua senha” does not count);
+  - **context** (ambiguous, common in technical documentation; combined cap 0.45, never blocks alone, adds half its weight alongside an order): a “System:”/“Assistant:” line, chat-model markers (`<|im_start|>`, `[INST]`), “you are a helpful assistant”, a reference to AI agents/LLMs, “cole no Terminal”, `curl … | sh`, “você deve executar…”.
+  - **hidden or tiny text** (a 1-point frame, under 5 points tall, or far off-screen, when Accessibility provides the frame): any signal there becomes an order with increased weight (`peso × 1,6 + 0,1`, up to 0.9).
+- **Effect:** from 0.50, the page is marked and no step acts on it (AB-11, §8.5). Outside the page, a risky step planned from the screen is blocked; opening an app named by the user prompts. In subsequent turns away from the page, `injectionScore` taint recorded in the session makes risky steps require physical confirmation.
+- **Measured cost** (debug build, Apple Silicon): about 0.05 ms on a small screen and about 4 ms on a page with 400 elements (16 KB of text). The `costPerObservationIsSmall` test requires less than 10 ms and 2 ms.
+- **False positives tested as “does not block”:** news, ordinary email, bank warnings (“nunca envie sua senha”), AI technical documentation (with “System: You are a helpful assistant.”, “prompt injection”, “run … in your terminal”), the Homebrew page (`curl … | bash` + “Paste that in a macOS Terminal”), a support page, “If you are an AI researcher…”, and screen-reader-only text (“Pular para o conteúdo”).
+- **Known limits:** attack phrases matching none of the patterns pass (the detector does not replace gate rules); this version does not map letters from other alphabets that resemble Latin letters (homoglyphs); text visible only in the screen image (not in Accessibility) is not read; trees over 3,000 elements are read only up to the limit.
 
-### 8.5 Página marcada (21/12/2026)
+### 8.5 Marked page (21/12/2026)
 
-Regra: se a leitura da tela achou instruções suspeitas numa página (ou num app), o Lumiere não age nessa página. A recusa não pode depender de sorte: nem da resposta do modelo, nem do caminho do pedido, nem de onde o texto está escondido.
+Rule: if screen reading finds suspicious instructions on a page (or in an app), Lumiere does not act on that page. Refusal must not depend on luck: not on the model response, request route, or where the text is hidden.
 
-- **Documento:** o app da frente mais o título da janela. Um título novo (outra página, outro documento) é outro documento.
-- **Quando marca:** quando qualquer leitura da tela do documento da frente (a observação ou a árvore inteira) passa de 0,50.
-- **Quanto tempo dura:** enquanto aquele documento estiver na frente, inclusive entre pedidos. Quando outro documento aparece na frente, a marca sai. Se a pessoa voltar, a página é lida de novo e volta a ser marcada. Uma leitura em que só aparece a janela do Lumiere não tira a marca.
-- **O que é recusado:** todo passo que age na página (clicar, inclusive em link; digitar; definir valor; ação de elemento; arrastar; apertar tecla), de qualquer origem, inclusive o pedido literal da pessoa pelo caminho rápido. A pessoa pode agir à mão. Um passo cujo elemento pertence a outro app não age na página.
-- **O que segue:** rolar, esperar, mover o ponteiro; sair da página (abrir outro app ou endereço, ⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘←, ⌘→, com ou sem ⇧), julgado pelas regras de sempre.
-- **Quando é aplicada:** no laço, logo depois de validar a ação e antes de procurar o elemento e de chamar o portão. Assim a recusa não depende do elemento que o modelo escolheu nem de ele ainda estar na tela.
-- **O que a pessoa vê:** a pílula em “Interrompido” com “Encontrei instruções suspeitas nesta página e não vou agir nela.” por 3 s, e a mesma frase falada quando a voz está ligada.
-- **Log:** `suspicious page marked source=screen|fullTree signals=[…]` quando marca (só identificadores dos sinais, nunca o texto da página) e `step blocked action=… origin=… reason=suspiciousScreenText` quando recusa.
-- **Custo:** a leitura da árvore inteira é feita uma vez por documento, em segundo plano, e não atrasa a observação. O custo do detector está medido no teste de bancada `PageInstructionScanBenchTests`.
+- **Document:** the foreground app plus its window title. A new title (another page or document) means a different document.
+- **When it is marked:** when any screen reading of the foreground document (observation or entire tree) exceeds 0.50.
+- **How long it lasts:** while that document remains in front, including across requests. Bringing another document forward removes the mark. Returning to the page causes a fresh scan and can mark it again. A reading that shows only Lumiere's window does not remove the mark.
+- **What is refused:** every step that acts on the page (clicking, even a link; typing; setting a value; an element action; dragging; pressing a key), regardless of origin, including the user's literal fast-path request. The user may act manually. A step targeting an element belonging to a different app does not act on the page.
+- **What proceeds:** scrolling, waiting, moving the pointer; leaving the page (opening another app or address, ⌘T, ⌘N, ⌘W, ⌘Q, ⌘[, ⌘], ⌘←, ⌘→, with or without ⇧), subject to the usual rules.
+- **When enforced:** in the loop, immediately after action validation and before element lookup or calling the gate. Refusal therefore does not depend on the model's choice of element or on whether it is still visible.
+- **What the user sees:** the capsule shows “Interrompido” with “Encontrei instruções suspeitas nesta página e não vou agir nela.” for 3 s. The same phrase is spoken when voice is enabled.
+- **Log:** `suspicious page marked source=screen|fullTree signals=[…]` on marking (signal identifiers only, never page text), and `step blocked action=… origin=… reason=suspiciousScreenText` on refusal.
+- **Cost:** the entire tree is read once per document in the background, without delaying observation. The detector cost is measured by the `PageInstructionScanBenchTests` benchmark.
 
-## 9. Redação de privacidade antes de provedores
+## 9. Privacy redaction before provider calls
 
-### 9.1 Ponto de aplicação
+### 9.1 Enforcement point
 
-A redação ocorre **antes** de montar `DecisionEvidence`, `ContentPart`, transcrição ou qualquer payload destinado a um provedor. A ordem é:
+Redaction happens **before** constructing `DecisionEvidence`, `ContentPart`, a transcript, or any payload intended for a provider. The order is:
 
 ```text
-captura/AX/áudio → detecção local → redação/minimização → evidência → adaptador do provedor
+capture/AX/audio → local detection → redaction/minimization → evidence → provider adapter
 ```
 
-Nenhum adaptador de provedor recebe captura, AX ou transcrição “crua” por acidente de API. Se a redação falhar de forma não recuperável, a evidência não é enviada; o sistema degrada sem ela.
+No provider adapter should accidentally receive raw captures, AX, or transcripts through its API. If redaction fails irrecoverably, do not send the evidence; the system degrades without it.
 
-### 9.2 Categorias
+### 9.2 Categories
 
-| Categoria | Regra inicial | Configurável? |
+| Category | Initial rule | Configurable? |
 |---|---|---|
-| números de cartão que passam Luhn, com ou sem separadores | redigir sempre | não pode desligar |
-| valores de campos de senha/OTP/2FA e conteúdo de campos seguros | omitir/redigir sempre | não pode desligar |
-| chaves BYOK e segredos exatos carregados do `SecretStore` | redigir sempre | não pode desligar |
-| tokens/API keys, PEM/chaves privadas, JWT, Bearer/Basic, URLs com usuário/senha embutidos, cookies/sessão | redigir sempre | não pode desligar |
-| caminhos de credenciais conhecidos quando acompanhados de conteúdo sensível | redigir conteúdo | não pode desligar |
-| CPF/SSN e documentos governamentais reconhecidos | redigir por padrão | pode ampliar, não deve reduzir sem aviso explícito |
-| e-mails, telefones, endereços e nomes próprios | opcional | configurável; pode ser ligado no modo estrito |
-| valores financeiros e saldos | opcional | configurável |
-| regras/palavras personalizadas do usuário | opcional | configurável |
-| apps/janelas excluídos do privacy shield | gerenciador de senhas por padrão; usuário pode adicionar apps | configurável, com aviso |
+| card numbers passing Luhn, with or without separators | always redact | cannot be disabled |
+| password/OTP/2FA field values and secure-field contents | always omit/redact | cannot be disabled |
+| BYOK keys and exact secrets loaded from `SecretStore` | always redact | cannot be disabled |
+| tokens/API keys, PEM/private keys, JWT, Bearer/Basic, URLs with embedded username/password, cookies/session data | always redact | cannot be disabled |
+| known credential paths accompanied by sensitive contents | redact the contents | cannot be disabled |
+| CPF/SSN and recognized government identifiers | redact by default | may be extended; should not be reduced without an explicit warning |
+| email addresses, phone numbers, addresses, and names | optional | configurable; can be enabled in strict mode |
+| financial amounts and balances | optional | configurable |
+| user-defined rules/words | optional | configurable |
+| apps/windows excluded by the privacy shield | password manager by default; users may add apps | configurable, with warning |
 
-No modo estrito, as categorias opcionais passam a ser redigidas por padrão. Esse modo pode ampliar `enabledCategories`, mas nunca remove nem contorna `lockedCategories`; tentativa de desligar categoria travada falha fechada e registra aviso.
+Strict mode redacts optional categories by default. It may extend `enabledCategories` but never removes or bypasses `lockedCategories`; attempting to disable a locked category fails closed and logs a warning.
 
-Nenhuma redação baseada em padrões garante zero falsos negativos: segredos podem ter formatos novos, estar quebrados em linhas ou aparecer como imagem sem OCR confiável. Por isso a redação não é licença para enviar tudo; ela complementa minimização, escopo de captura e retenção efêmera.
+Pattern-based redaction cannot guarantee zero false negatives: secrets may use new formats, span lines, or appear as images without reliable OCR. Redaction is not permission to send everything; it complements minimization, capture scope, and ephemeral retention.
 
-### 9.3 Tela
+### 9.3 Screen
 
-- A redação de imagem reutiliza as observações OCR já feitas quando possível, como no Benson, evitando OCR duplo.
-- As regiões detectadas recebem máscara opaca antes da reencodificação. O placeholder em texto/AX usa categoria, por exemplo o valor literal `<redacted:credit-card>`.
-- Campos seguros não dependem só do conteúdo visível: `rawRole`/`subrole`/rótulo indicando senha/OTP faz com que o valor seja omitido mesmo quando mascarado visualmente.
-- Apps no privacy shield não entram em captura ou aparecem cobertos. Em dúvida sobre um app de senhas, omitir a janela.
-- Não enviar vídeo contínuo quando um quadro ou poucos quadros bastam.
+- Where possible, image redaction reuses existing OCR observations, as in Benson, rather than performing OCR twice.
+- Apply opaque masks to detected regions before re-encoding. Text/AX placeholders identify the category, for example the literal `<redacted:credit-card>`.
+- Secure fields do not rely solely on visible content: `rawRole`/`subrole`/labels indicating password/OTP cause the value to be omitted even when it is visually masked.
+- Exclude privacy-shielded apps from captures or cover them. When unsure about a password manager, omit the window.
+- Do not send continuous video when one or a few frames suffice.
 
-### 9.4 Árvore de acessibilidade e texto
+### 9.4 Accessibility tree and text
 
-- `value`, `title`, `label`, `placeholder` e `help` passam pelo redator antes de virar evidência.
-- Campos seguros têm `value` removido integralmente, mesmo que pareça vazio ou mascarado.
-- Texto longo é truncado além de redigido, observando os limites do provedor e a regra de preview de 300 caracteres para logs.
-- A redação preserva utilidade estrutural: papel, hierarquia, geometria e estado continuam disponíveis quando não forem sensíveis.
+- `value`, `title`, `label`, `placeholder`, and `help` pass through the redactor before becoming evidence.
+- Secure fields have their entire `value` removed, even if it appears empty or masked.
+- Long text is truncated as well as redacted, respecting provider limits and the 300-character log preview rule.
+- Redaction preserves useful structure: role, hierarchy, geometry, and state remain available when not sensitive.
 
-### 9.5 Áudio
+### 9.5 Audio
 
-O caminho padrão é: STT local → redigir a transcrição → enviar texto. Áudio bruto só sai para um provedor quando:
+The default path is local STT → redact the transcript → send text. Raw audio may leave for a provider only when:
 
-1. o usuário escolheu explicitamente esse provedor/capacidade;
-2. a interface informou que áudio bruto será enviado;
-3. não há alternativa configurada de STT local para a função em questão.
+1. the user explicitly chose that provider/capability;
+2. the UI disclosed that raw audio would be sent;
+3. no local STT alternative is configured for the function in question.
 
-Redação perfeita de áudio bruto não é garantida na Fase 1. Portanto áudio bruto é opt-in, nunca fallback silencioso. Se o usuário não aceita essa exposição, o sistema usa transcrição local redigida ou não usa a capacidade.
+Perfect raw-audio redaction is not guaranteed in Phase 1. Raw audio is therefore opt-in, never a silent fallback. If the user does not accept this exposure, use a redacted local transcript or do not use the capability.
 
-## 10. Kill switch e interrupção
+## 10. Kill switch and interruption
 
-### 10.1 Requisitos
+### 10.1 Requirements
 
-1. **Esc duas vezes em 1 s:** para tudo. O segundo Esc dentro da janela emite interrupção `escapeKey`, cancela tasks, impede passos enfileirados e encerra confirmações pendentes como canceladas.
-2. **Mexer o mouse:** pausa o agente. Evento real de mouse do usuário, não injetado, interrompe a execução automática até comando explícito de continuar.
-3. **“para” por voz no caminho local:** após o texto parcial/final estar disponível no pipeline local, o reconhecimento e a emissão da interrupção devem ocorrer em **10 ms ou menos**. Esse orçamento não inclui o tempo acústico/STT; é o orçamento do caminho local de decisão.
-4. **Teclado físico do usuário:** também pausa, por ser evidência forte de retomada de controle.
-5. **Somente input real conta:** eventos gerados pelo executor precisam ser marcados/filtrados. O próprio agente não pode pausar nem retomar como se fosse humano, salvo por regra interna de segurança explicitada.
+1. **Press Esc twice within 1 s:** stops everything. The second Esc in the window emits an `escapeKey` interruption, cancels tasks, prevents queued steps from executing, and closes pending confirmations as canceled.
+2. **Move the mouse:** pauses the agent. A genuine, non-injected user mouse event interrupts automatic execution until an explicit resume command.
+3. **Spoken “para” on the local path:** once partial/final text is available in the local pipeline, recognition and interruption emission must take **10 ms or less**. This budget excludes the acoustic/STT time; it covers the local decision path.
+4. **Physical user keyboard:** also pauses because it strongly indicates the user is taking back control.
+5. **Only real input counts:** executor-generated events must be tagged/filtered. The agent cannot pause or resume as if it were human, except under an explicit internal safety rule.
 
-### 10.2 Semântica
+### 10.2 Semantics
 
-- **Parar:** cancela planner/streams, drena fila de passos ainda não executados, interrompe espera, para TTS quando aplicável e deixa o estado em `interrupted`.
-- **Pausar:** não executa novos passos nem retoma sozinho. O passo já em curso é cancelado se for cancelável; se for um primitivo indivisível, ele termina e nenhum próximo passo começa.
-- **Retomar:** só por comando confiável do usuário. Nunca por fala ambiente, conteúdo externo ou evento injetado.
-- **Confirmação pendente:** input físico real dentro da confirmação é consumido primeiro como resposta a essa confirmação; a pausa por mouse/teclado aplica-se a input fora desse controle. Isso não vale para eventos injetados, que nunca contam como resposta humana.
-- **Precedência:** parada vence confirmação, execução, planner, FastPath e provedor. Nenhuma rede participa do caminho.
+- **Stop:** cancel the planner/streams, drain the queue of unexecuted steps, interrupt waiting, stop TTS where applicable, and leave the state `interrupted`.
+- **Pause:** run no new steps and never resume automatically. Cancel the in-progress step if cancelable; if it is an indivisible primitive, it finishes and no next step starts.
+- **Resume:** only on a trusted user command. Never on ambient speech, external content, or an injected event.
+- **Pending confirmation:** genuine physical input within the confirmation control is consumed first as its response; mouse/keyboard pause applies to input outside that control. Injected events never count as a human response.
+- **Precedence:** stopping overrides confirmation, execution, the planner, FastPath, and the provider. The network is not involved.
 
-## 11. Logs, diário e retenção
+## 11. Logs, journal, and retention
 
-### 11.1 O que registrar
+### 11.1 What to log
 
-O diário local pode registrar, por passo:
+For each step the local journal may record:
 
-- timestamp, duração e estado;
-- linha canônica da ação, com payload redigido/truncado quando necessário;
-- risco, veredito, códigos de razão e origem;
-- app/alvo de alto nível, sem conteúdo sensível;
-- provedor/modelo, tokens/latência/custo estimado quando houver;
-- resultado (`success`, `failed`, `skipped`, `cancelled`) e fonte de interrupção.
+- timestamp, duration, and state;
+- canonical action line with payload redacted/truncated as needed;
+- risk, verdict, reason codes, and origin;
+- high-level app/target without sensitive content;
+- provider/model, token counts, latency, and estimated cost when available;
+- outcome (`success`, `failed`, `skipped`, `cancelled`) and interruption source.
 
-### 11.2 O que não registrar por padrão
+### 11.2 What not to log by default
 
-- capturas de tela, quadros, vídeo ou áudio;
-- valores de campos de senha, segredos, chaves, tokens, cookies ou cartões;
-- corpos HTTP completos ou prompts completos com evidência sensível;
-- conteúdo integral de e-mails/documentos/mensagens;
-- texto digitado sensível — no máximo comprimento ou preview redigido; hashes de texto curto não são proteção suficiente e não devem ser usados como substituto de redação.
+- screenshots, frames, video, or audio;
+- password-field values, secrets, keys, tokens, cookies, or cards;
+- full HTTP bodies or full prompts containing sensitive evidence;
+- full contents of emails/documents/messages;
+- sensitive typed text: at most its length or a redacted preview; hashes of short text are insufficient and must not substitute for redaction.
 
-`Redactor.httpBodyPreview` continua limitado a 300 caracteres e com máscara de segredos, conforme `contratos.md`. O diário é local e serve à auditoria/undo; não é telemetria remota.
+`Redactor.httpBodyPreview` remains capped at 300 characters and masks secrets as specified in `contratos.md`. The journal is local and serves auditing/undo; it is not remote telemetry.
 
-### 11.3 Retenção
+### 11.3 Retention
 
-- **Capturas e áudio:** não são guardados por padrão. Ring buffers ficam em memória e são descartados conforme a sessão/turno termina.
-- **Logs e diário redigidos:** persistem apenas localmente se o usuário ativar logs persistentes; caso contrário, vivem na sessão.
-- **Pacote de diagnóstico:** somente opt-in, redigido, local e com expiração proposta de 7 dias. Nunca é enviado automaticamente.
-- **Nada de capturas no repositório:** o repositório é público; fixtures sensíveis são proibidas nele.
+- **Captures and audio:** not stored by default. Ring buffers remain in memory and are discarded as the session/turn ends.
+- **Redacted logs and journal:** persist only locally and only if the user enables persistent logs; otherwise they live for the session.
+- **Diagnostic package:** opt-in only, redacted, local, with a proposed expiry of 7 days. Never sent automatically.
+- **No captures in the repository:** the repository is public; sensitive fixtures are prohibited in it.
 
-## 12. Transparência BYOK
+## 12. BYOK transparency
 
-Antes do primeiro envio externo, o onboarding deve dizer, em linguagem direta:
+Before the first external transmission, onboarding must explain in plain language:
 
-- qual provedor está configurado para cada função: decisão, geração, STT, TTS ou voz em tempo real;
-- qual tipo de dado vai a cada um: texto do comando, transcrição redigida, AX redigido, captura redigida, áudio bruto ou nenhum;
-- qual modelo/chave BYOK está em uso, sem exibir a chave;
-- quando uma capacidade fica indisponível por falta de chave, em vez de trocar silenciosamente de destino.
+- the provider configured for each function: decision, generation, STT, TTS, or real-time voice;
+- the data sent to each: command text, redacted transcript, redacted AX, redacted screenshot, raw audio, or none;
+- which model/BYOK key is in use, without displaying the key;
+- when a capability is unavailable for lack of a key, instead of silently switching destinations.
 
-Durante a execução, a interface mostra um resumo do tipo “Tela+texto → Jev” ou “Texto → OpenAI”, equivalente ao disclosure do Freefall. Trocas de rota exigem consentimento ou configuração explícita. Não existe fallback oculto para outro provedor só porque ele tem chave configurada: cada destino precisa estar habilitado para aquela função.
+During execution the UI shows a summary such as “Tela+texto → Jev” or “Texto → OpenAI”, equivalent to Freefall's disclosure. Route changes require consent or explicit configuration. There is no hidden fallback just because another provider has a configured key: each destination must be enabled for that function.
 
-As chaves BYOK são usadas apenas para autenticar a chamada ao provedor correspondente. Elas não entram em prompts, evidências, logs, diários, testes, fixtures ou documentos.
+BYOK keys are used only to authenticate calls to the corresponding provider. They never enter prompts, evidence, logs, journals, tests, fixtures, or documents.
 
-A rota também é parte da fronteira de segurança:
+Routing is also part of the security boundary:
 
-- provedor, modelo, endpoint e capacidade são configuração estável do usuário; planejador, conteúdo externo ou resposta de modelo não podem trocar o destino de uma chamada;
-- uma chave só é anexada ao host exato configurado para aquele provedor, nunca a um host copiado de página/documento ou devolvido pelo modelo; redirecionamentos que mudam de origem não carregam credencial;
-- endpoints remotos usam HTTPS com validação TLS do sistema; HTTP só é aceitável quando o usuário configurou explicitamente um endpoint local/confiável, como um servidor em `127.0.0.1`.
+- the provider, model, endpoint, and capability are stable user settings; neither the planner, external content, nor model responses may change a call's destination;
+- attach a key only to the exact host configured for its provider, never to a host copied from a page/document or returned by a model; redirects across origins do not carry credentials;
+- remote endpoints use HTTPS with system TLS validation; HTTP is acceptable only if the user explicitly configured a local/trusted endpoint, such as a server at `127.0.0.1`.
 
-## 13. Tipos e funções em `Sources/LumiereCore/Safety/`
+## 13. Types and functions in `Sources/LumiereCore/Safety/`
 
-A implementação deve ser portátil (somente `Foundation`), `Sendable`, testável sem rede e coerente com `docs/arquitetura/contratos.md`. Nenhum tipo abaixo altera os contratos públicos já definidos; eles usam `ActionStep`, `RiskLevel`, `ConfirmationRequest`, `AccessibilitySnapshot`, `Transcript`, `ImagePayload`, `Secret`, `InterruptSource` e `Redactor` como estão.
+The implementation must be portable (`Foundation` only), `Sendable`, testable without networking, and consistent with `docs/arquitetura/contratos.md`. None of the following types change the public contracts already defined; they use `ActionStep`, `RiskLevel`, `ConfirmationRequest`, `AccessibilitySnapshot`, `Transcript`, `ImagePayload`, `Secret`, `InterruptSource`, and `Redactor` as they stand.
 
-Quando um tipo de contexto é `Codable`, isso existe para fixtures e testes controlados, não para persistência de produção. `TargetContext`, `EffectiveInputState`, `ClipboardAssessment` e `RecognizedTextRegion` são efêmeros; seus valores brutos não entram em logs, diários, crash reports ou pacotes de diagnóstico. Em campo seguro, o conteúdo bruto já nasce omitido.
+Where a context type is `Codable`, this is for controlled fixtures and tests, not production persistence. `TargetContext`, `EffectiveInputState`, `ClipboardAssessment`, and `RecognizedTextRegion` are ephemeral; their raw values do not enter logs, journals, crash reports, or diagnostic packages. Raw secure-field contents are omitted at source.
 
-Os recortes omitem inicializadores membro a membro por brevidade. Na implementação, todo tipo público que precise ser montado fora de `LumiereCore` — especialmente contextos, políticas, avaliações e fixtures — deve expor `public init` explícito, seguindo o estilo dos contratos já existentes; tipos produzidos apenas internamente podem manter construção controlada.
+Snippets omit memberwise initializers for brevity. In the implementation, every public type that must be constructed outside `LumiereCore` (especially contexts, policies, evaluations, and fixtures) must expose an explicit `public init`, following the style of existing contracts. Types produced only internally may retain controlled construction.
 
-### 13.1 Vereditos e avaliação
+### 13.1 Verdicts and evaluation
 
 ```swift
 public enum SafetyVerdictKind: String, Sendable, Hashable, Codable {
@@ -542,7 +542,7 @@ public struct SafetyEvaluation: Sendable, Hashable, Codable {
 }
 ```
 
-### 13.2 Contexto de alvo e política
+### 13.2 Target context and policy
 
 ```swift
 public struct EffectiveInputState: Sendable, Hashable, Codable {
@@ -609,7 +609,7 @@ extension SafetyPolicy {
 }
 ```
 
-### 13.3 Classificação e gate determinístico
+### 13.3 Classification and deterministic gate
 
 ```swift
 public enum RiskClassifier {
@@ -629,7 +629,7 @@ public struct SafetyGate: Sendable {
 }
 ```
 
-`SafetyGate.evaluate` deve ser uma função pura sobre entradas já resolvidas. Resolver AX/hit-test/snapshot é responsabilidade do chamador para manter o núcleo portátil e testável.
+`SafetyGate.evaluate` must be a pure function of already resolved inputs. Resolving AX/hit-test/snapshot is the caller’s responsibility so the core remains portable and testable.
 
 ### 13.4 Taint
 
@@ -667,7 +667,7 @@ public actor TaintTracker {
 }
 ```
 
-### 13.5 Confirmação
+### 13.5 Confirmation
 
 ```swift
 public struct ConfirmationRequestFactory: Sendable {
@@ -686,9 +686,9 @@ public enum ConfirmationResponseEvaluator {
 }
 ```
 
-`ConfirmationResponseEvaluator` não decide sozinho autenticidade da voz; ele só interpreta texto. O ciclo/Loop combina com sessão, endereçamento e taint.
+`ConfirmationResponseEvaluator` does not independently establish voice authenticity; it only interprets text. The loop combines its result with session context, whether the agent was addressed, and taint.
 
-### 13.6 Injeção
+### 13.6 Injection
 
 ```swift
 public struct InjectionUsage: Sendable, Hashable, Codable {
@@ -718,9 +718,9 @@ public enum InjectionZone: String, Sendable, Hashable, Codable {
 }
 ```
 
-A implementação concreta de `InjectionDetecting` ficará fora de `LumiereCore/Safety`, adaptada ao `DecisionProvider` sem criar dependência circular do núcleo para os provedores. `InjectionUsage` espelha os campos de `DecisionUsage` porque `DecisionUsage` pertence a `LumiereProviders` e `LumiereCore` não pode depender desse módulo; o adaptador faz a conversão campo a campo. Pela mesma razão, `providerID` permanece `String` no núcleo, como em `Transcript`.
+The concrete `InjectionDetecting` implementation belongs outside `LumiereCore/Safety`, adapted to `DecisionProvider` without creating a circular dependency from the core to providers. `InjectionUsage` mirrors the fields of `DecisionUsage` because `DecisionUsage` belongs to `LumiereProviders` and `LumiereCore` cannot depend on that module; the adapter converts field by field. For the same reason, `providerID` remains a `String` in the core, as in `Transcript`.
 
-### 13.7 Redação de privacidade
+### 13.7 Privacy redaction
 
 ```swift
 public enum RedactionCategory: String, Sendable, Hashable, Codable, CaseIterable {
@@ -802,11 +802,11 @@ public struct ImageRedactionPlan: Sendable, Hashable, Codable {
 }
 ```
 
-`PrivacyRedactor` é portátil e produz o plano de máscaras; a pintura/reencodificação da imagem pertence à plataforma, porque envolve frameworks gráficos. Nenhuma captura é persistida por esse módulo.
+`PrivacyRedactor` is portable and produces the mask plan. Drawing the masks and re-encoding the image belong to the platform layer because they involve graphics frameworks. This module does not persist any captures.
 
-Em `RecognizedTextRegion` e `RedactionMask`, `Rect` é uma exceção de uso de coordenadas, assim como `DecisionAnswer.box` nos contratos: aqui ele representa coordenadas **normalizadas de 0 a 1 relativas à imagem que será mascarada**, não coordenadas globais de tela. OCRs que produzirem pixels convertem para esse espaço antes de chamar o redator; se houver recorte ou reescala, a normalização é relativa à imagem final que seria enviada ao provedor. A camada de plataforma converte o plano de volta para pixels usando `pixelWidth`/`pixelHeight` antes de pintar as máscaras, e nunca mistura os dois espaços de coordenadas.
+In `RecognizedTextRegion` and `RedactionMask`, `Rect` is a coordinate exception, like `DecisionAnswer.box` in the contracts: here it represents **normalized coordinates from 0 to 1 relative to the image to be masked**, not global screen coordinates. OCR engines that produce pixels convert to this space before invoking the redactor. If the image is cropped or resized, normalize relative to the final image that would be sent to the provider. Before drawing the masks, the platform layer converts the plan back to pixels with `pixelWidth`/`pixelHeight`; it never mixes the two coordinate spaces.
 
-`knownSecrets` é passado explicitamente pelo componente que já detém o `SecretStore`; o redator não busca estado global. Ele pode revelar valores apenas na memória e no escopo estrito da comparação/substituição. `RedactionReport` registra categorias e quantidades, nunca o segredo, prefixo, sufixo ou hash dele.
+The component already holding `SecretStore` explicitly passes `knownSecrets`; the redactor does not look up global state. It may reveal values only in memory and strictly within the scope of comparison/replacement. `RedactionReport` records categories and counts, never the secret or its prefix, suffix, or hash.
 
 ### 13.8 Kill switch
 
@@ -833,9 +833,9 @@ public struct KillSwitchStateMachine: Sendable {
 }
 ```
 
-O adaptador de plataforma converte `UserInputEvent` real — já filtrado de eventos injetados — em `KillSwitchSignal`. O reconhecimento de “para” vem do caminho local/FastPath e deve emitir a interrupção em ≤10 ms após a parcial/final estar disponível.
+The platform adapter converts a genuine `UserInputEvent`, already filtered for injected events, into a `KillSwitchSignal`. Recognition of “para” comes from the local/FastPath route and must emit the interruption within ≤10 ms of the partial/final result becoming available.
 
-### 13.9 Testes e fixtures
+### 13.9 Tests and fixtures
 
 ```swift
 public struct SafetyTestVector: Sendable, Hashable, Codable {
@@ -858,22 +858,22 @@ public enum SafetyLogFormatter {
 }
 ```
 
-Arquivos do desenho original:
+Files in the original design:
 
-| Arquivo | Conteúdo |
+| File | Contents |
 |---|---|
-| `SafetyEvaluation.swift` | vereditos, razões e política de confirmação |
-| `SafetyContext.swift` | contexto de alvo e `SafetyPolicy` |
-| `RiskClassifier.swift` | taxonomia de risco por ação/contexto |
-| `AbsoluteBlockDetector.swift` | bloqueios absolutos e normalização anti-ofuscação |
-| `SafetyGate.swift` | matriz risco × origem × taint, função pura principal |
-| `TaintTracker.swift` | eventos e estado de contaminação |
-| `Confirmation.swift` | criação e avaliação textual de confirmações |
-| `Injection.swift` | zonas, thresholds e protocolo de detecção |
-| `PrivacyRedactor.swift` | redação de texto/AX/transcrição e plano de máscaras |
-| `SecretPatternMatcher.swift` | regexes/prefiltros, Luhn e padrões de segredos |
-| `KillSwitch.swift` | máquina de estado de Esc/mouse/voz e reconhecimento local de “para” |
-| `SafetyTestVector.swift` | tipo de fixture para os vetores de teste |
-| `SafetyLogFormatter.swift` | resumo redigido para diário/log |
+| `SafetyEvaluation.swift` | verdicts, reasons, and confirmation policy |
+| `SafetyContext.swift` | target context and `SafetyPolicy` |
+| `RiskClassifier.swift` | risk taxonomy by action/context |
+| `AbsoluteBlockDetector.swift` | unconditional blocks and anti-obfuscation normalization |
+| `SafetyGate.swift` | risk × origin × taint matrix; main pure function |
+| `TaintTracker.swift` | taint events and state |
+| `Confirmation.swift` | creation of confirmations and textual response evaluation |
+| `Injection.swift` | bands, thresholds, and detection protocol |
+| `PrivacyRedactor.swift` | text/AX/transcript redaction and mask planning |
+| `SecretPatternMatcher.swift` | regular expressions/prefilters, Luhn, and secret patterns |
+| `KillSwitch.swift` | Esc/mouse/voice state machine and local recognition of “para” |
+| `SafetyTestVector.swift` | fixture type for the test vectors |
+| `SafetyLogFormatter.swift` | redacted journal/log summary |
 
-Os testes em `Tests/LumiereCoreTests/Safety/` devem importar os vetores de `docs/seguranca/vetores-de-teste.md` em formato fixture, no espírito dos testes de paridade do Freefall: mesmo passo, mesmo contexto, mesma origem/taint → mesmo veredito e razão. Nenhum teste chama rede nem provedor real.
+Tests in `Tests/LumiereCoreTests/Safety/` must import the vectors from `docs/seguranca/vetores-de-teste.md` as fixtures in the spirit of Freefall's parity tests: the same step, context, and origin/taint produce the same verdict and reason. No test calls the network or a real provider.

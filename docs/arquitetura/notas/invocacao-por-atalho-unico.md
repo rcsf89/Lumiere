@@ -1,23 +1,23 @@
-# Invocação pelo atalho único
+# Invoking the app with a single shortcut
 
-O atalho (ou "Digitar comando…") abre um painel onde a pessoa fala ou digita. A lógica é a `InvocationSession` (`Sources/LumiereRuntime/Invocation/`), uma `struct` pura e síncrona: recebe eventos e devolve efeitos. Sem actor nem `sleep`, não há reentrância em corridas do mesmo instante.
+The shortcut (or “Digitar comando…”) opens a panel in which the user can speak or type. `InvocationSession` (`Sources/LumiereRuntime/Invocation/`) is a pure, synchronous `struct`: it receives events and returns effects. With no actor or `sleep`, simultaneous events do not cause reentrancy.
 
-## Estados
+## States
 
 `idle → ready → voice | text → submitting → closed(motivo)`
 
-- Abre em `ready` com o microfone ligado; com voz pulada no onboarding ou modo só texto, abre direto em `text` sem nunca pedir o microfone.
-- `voice`: começou a fala; o fim de turno envia.
-- **Digitar sempre vence:** tecla ou mudança no texto descarta o áudio, fecha o microfone e passa a `text`. Um `textChanged("")` inicial é ignorado, para a montagem do campo não desligar o microfone.
-- Enter só envia texto não vazio, já sem espaços nas pontas.
-- Esc ou o atalho fecham de qualquer estado e cancelam o envio em andamento.
-- Sem entrada por 10 s, fecha (em `ready` e `text`). O prazo é conferido contra o relógio injetado, então um timer atrasado não fecha a sessão.
+- Opens in `ready` with the microphone on. If voice was skipped during onboarding or text-only mode is active, it opens directly in `text` without ever requesting the microphone.
+- `voice`: speech has started; the end of the turn submits it.
+- **Typing always wins:** a keystroke or text change discards the audio, closes the microphone, and switches to `text`. An initial `textChanged("")` is ignored so mounting the text field does not disable the microphone.
+- Enter submits only nonempty text after trimming surrounding whitespace.
+- Esc or the shortcut closes the panel from any state and cancels any in-flight submission.
+- After 10 s without input it closes (in `ready` and `text`). The deadline is checked against the injected clock so a late timer does not close the session incorrectly.
 
-## Ligação no app
+## App wiring
 
-- `InvocationPanelController` traduz os eventos de voz, executa os efeitos e agenda o timeout só com o painel aberto.
-- É o único consumidor da voz nesse modo (`start(monitorVoice: false)`), para a transcrição final ser entregue uma única vez.
-- Voz e texto seguem pelo mesmo `SessionCoordinator` e pelas mesmas travas de segurança.
-- A janela aceita virar `key`; clique fora fecha e o foco volta ao app anterior.
+- `InvocationPanelController` translates voice events, executes effects, and schedules the timeout only while the panel is open.
+- In this mode it is the only voice consumer (`start(monitorVoice: false)`), so the final transcript is delivered only once.
+- Voice and text use the same `SessionCoordinator` and safety checks.
+- The window can become `key`; clicking outside closes it and returns focus to the previous app.
 
-Falta validação manual com microfone e VoiceOver reais, e da volta do foco entre vários apps e monitores.
+Manual validation with a real microphone and VoiceOver, and focus restoration across multiple apps and displays, is still outstanding.

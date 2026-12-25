@@ -1,35 +1,35 @@
-# Chaveiro, permissões e hardware no macOS
+# Keychain, permissions, and hardware on macOS
 
-## Chaveiro (`KeychainSecretStore`)
+## Keychain (`KeychainSecretStore`)
 
-Há dois backends, escolhidos pela assinatura do processo:
+The process signature determines which of two backends is used:
 
-- **Data protection:** app assinado com o entitlement `keychain-access-groups` (distribuição com Developer ID).
-- **Chaveiro de login:** builds sem o entitlement (assinatura local, desenvolvimento e testes).
+- **Data protection:** the app is signed with the `keychain-access-groups` entitlement (Developer ID distribution).
+- **Login keychain:** builds without the entitlement (local signing, development, and tests).
 
-No modo automático a escolha segue os entitlements, antes de qualquer chamada. Sondar com uma leitura não serve: sem o entitlement ela responde "item não encontrado", e toda chave salva parecia ausente.
+Automatic mode checks the entitlements before making any calls. A probe read is not sufficient: without the entitlement, it returns “item not found”, making every saved key appear absent.
 
-No chaveiro de login, um item fica preso ao `cdhash` do build que o criou. Por isso o app nunca abre diálogo do chaveiro, nunca atualiza um item que não consegue ler (grava uma cópia própria) e o `KeychainHandoff` leva as cópias para o build novo na instalação. Segredos nunca aparecem em logs nem em erros.
+In the login keychain, an item is bound to the `cdhash` of the build that created it. The app therefore never opens a keychain dialog or updates an item it cannot read (it writes its own copy). `KeychainHandoff` transfers copies to the new build at installation. Secrets never appear in logs or errors.
 
-## Painéis de permissão no macOS 27
+## Permission panes in macOS 27
 
-O link profundo não muda entre versões; o nome visível do painel muda.
+The deep link stays the same across versions; the pane's display name changes.
 
-| macOS | Painel para controlar outros apps |
+| macOS | Pane for controlling other apps |
 |---|---|
-| até 26 | Acessibilidade |
-| 27.0 a 27.2 | Device Control and Data Access (Controle de Dispositivo e Acesso a Dados) |
+| Through 26 | Accessibility |
+| 27.0 to 27.2 | Device Control and Data Access (Controle de Dispositivo e Acesso a Dados) |
 | 27.3 | System & App Protection Override |
 
-A âncora é `Privacy_Accessibility`. `Privacy_AccessibilityApps`, que aparece no 27.3, é a lista de apps assistivos com entitlement da Apple e não é usada. As demais são `Privacy_ScreenCapture`, `Privacy_Microphone`, `Privacy_SpeechRecognition` e `Privacy_ListenEvent`. O app só abre o painel: nunca clica nem aprova nada.
+The anchor is `Privacy_Accessibility`. `Privacy_AccessibilityApps`, present in 27.3, lists assistive apps with an Apple entitlement and is not used. The other anchors are `Privacy_ScreenCapture`, `Privacy_Microphone`, `Privacy_SpeechRecognition`, and `Privacy_ListenEvent`. The app only opens the pane; it never clicks or grants approval.
 
-## Detalhes das APIs
+## API details
 
-- As checagens de Acessibilidade, Gravação de Tela e Monitoramento de Entrada são booleanas: não distinguem "nunca perguntado" de "negado".
-- Antes de pedir microfone ou reconhecimento de fala, o app confere se a descrição de uso existe no bundle; sem ela o framework derruba o processo.
-- `kAXTrustedCheckOptionPrompt` é um global C que o Swift 6 estrito recusa; usa-se o literal `"AXTrustedCheckOptionPrompt"`.
-- Testes que dependem de permissões precisam rodar na sessão gráfica (ver [`../testhost.md`](../testhost.md)). Por SSH o resultado é falso negativo.
+- Accessibility, Screen Recording, and Input Monitoring checks return booleans and cannot distinguish “never asked” from “denied”.
+- Before requesting microphone or speech-recognition access, the app checks that the bundle contains the usage description. Without it, the framework terminates the process.
+- `kAXTrustedCheckOptionPrompt` is a C global rejected by strict Swift 6; the code uses the literal `"AXTrustedCheckOptionPrompt"`.
+- Permission-dependent tests must run in a graphical session (see [`../testhost.md`](../testhost.md)). SSH gives a false negative.
 
 ## Hardware
 
-Chip, arquitetura, RAM e núcleos vêm de `sysctl`. Quando `hw.optional.neural_engine` não existe (caso de um M1 no macOS 27.3), assume-se Neural Engine em todo `arm64`. É uma heurística.
+Chip, architecture, RAM, and core count come from `sysctl`. When `hw.optional.neural_engine` is absent (as on an M1 running macOS 27.3), the app assumes a Neural Engine on every `arm64` system. This is a heuristic.

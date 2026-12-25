@@ -1,51 +1,51 @@
-# Ruído na escuta (issue #13)
+# Noise during listening (issue #13)
 
-Medição de 20/12/2026 num Mac de desenvolvimento (macOS 27). Desenho: o detector (`VoiceEndpointing`) só declara que a pessoa começou a falar depois de 150 ms de áudio acima do limiar, com tolerância de 100 ms para pausas, julgando janelas de ~20 ms dentro de cada bloco do microfone. O mesmo mínimo arma o fim de fala. Nenhum áudio é cortado: o detector só decide eventos.
+Measured on 20/12/2026 on a development Mac (macOS 27). The detector (`VoiceEndpointing`) reports speech onset only after 150 ms of above-threshold audio, allowing pauses of up to 100 ms. It evaluates ~20 ms windows within each microphone block. The same minimum arms speech-end detection. No audio is trimmed: the detector only decides which events to emit.
 
-A medição usou limiar fixo de 0,02 RMS (−34 dBFS). Depois dela o código ganhou um piso de ruído adaptativo (`adaptiveNoiseFloorEnabled`), que os números abaixo não cobrem.
+The measurements used a fixed threshold of 0.02 RMS (−34 dBFS). The code subsequently gained an adaptive noise floor (`adaptiveNoiseFloorEnabled`), which the figures below do not cover.
 
-## Método
+## Method
 
-14 pedidos em pt-BR na voz sintética Luciana (`say`), 3 velocidades e 2 tons, a −26 dBFS; ruído de ventilador, música sintética e conversa de fundo a 15, 10 e 5 dB de relação sinal-ruído, mais sala silenciosa (140 arquivos). Reconhecimento pelos provedores do app: Apple Speech no aparelho e Parakeet.
+14 pt-BR requests spoken by the synthetic Luciana voice (`say`), 3 speeds and 2 pitches, at −26 dBFS; fan noise, synthetic music, and background conversation at signal-to-noise ratios of 15, 10, and 5 dB, plus a quiet room (140 files). Recognition used the app's providers: on-device Apple Speech and Parakeet.
 
-## Taxa de erro de palavras (15, 10 e 5 dB juntos; ± intervalo de 95%)
+## Word error rate (15, 10, and 5 dB combined; ± 95% interval)
 
-| Ruído | Apple | Apple + `afftdn` | Parakeet | Parakeet + `afftdn` |
+| Noise | Apple | Apple + `afftdn` | Parakeet | Parakeet + `afftdn` |
 |---|---|---|---|---|
-| silêncio | 20,0% ±8 | 18,8% ±10 | 7,5% ±7 | 7,5% ±6 |
-| ventilador | 20,4% ±5 | 20,0% ±5 | 10,4% ±4 | 10,8% ±5 |
-| música | 14,6% ±5 | 24,6% ±7 | 6,7% ±3 | 11,2% ±5 |
-| conversa | 32,5% ±8 | 44,2% ±9 | 25,0% ±13 | 33,3% ±15 |
+| Silence | 20.0% ±8 | 18.8% ±10 | 7.5% ±7 | 7.5% ±6 |
+| Fan | 20.4% ±5 | 20.0% ±5 | 10.4% ±4 | 10.8% ±5 |
+| Music | 14.6% ±5 | 24.6% ±7 | 6.7% ±3 | 11.2% ±5 |
+| Conversation | 32.5% ±8 | 44.2% ±9 | 25.0% ±13 | 33.3% ±15 |
 
-- Ventilador e música quase não atrapalham; a conversa de fundo é o que pesa.
-- O redutor clássico `afftdn` (só referência, **não** é o processamento de voz do macOS) não ajudou e piorou com ruído variável.
-- Do fim da entrada ao texto final: mediana de 40 a 56 ms nos dois motores, em qualquer ruído.
-- O primeiro parcial do Apple sai em marcas fixas do áudio (perto de 1,1 s e 2,05 s do início do stream), entre 0,85 s e 1,55 s depois do início da fala.
+- Fan noise and music barely interfered; background conversation had the largest effect.
+- The conventional `afftdn` noise reducer (reference only; **not** macOS voice processing) did not help and made results worse with variable noise.
+- From the end of input to the final transcript: median 40 to 56 ms for both engines with every noise type.
+- Apple's first partial appeared at fixed audio positions (around 1.1 s and 2.05 s from stream start), 0.85 s to 1.55 s after speech onset.
 
-## Tempo mínimo de fala
+## Minimum speech duration
 
-- Sem ele, 8 de 56 arquivos fáceis (silêncio e 15 dB) tinham início falso; com 150 ms, 0, sem perder nenhuma fala em 140 arquivos.
-- Ruídos curtos sintéticos (tecla, clique, palma, porta, copo) não abrem turno; digitação rápida (240 ms) passa.
-- A borda é de cerca de uma janela: até 120 ms nunca abre, a partir de 160 ms sempre abre.
-- Julgar o bloco inteiro falhava: o tap entrega de 100 a 400 ms por vez, e com 400 ms cinco dos seis ruídos abriam turno. Por isso as janelas.
-- Voz baixa é o limite: palavras soltas abriram turno em 10 de 12 a −32 dBFS e em 0 de 12 a −38 dBFS.
-- Com ruído forte o limiar fixo não encerrava o turno (a −31 dBFS, nunca).
-- O fim de fala julga o bloco inteiro: mediana de 657, 732 e 1291 ms depois da fala com blocos de 20, 100 e 400 ms.
+- Without it, 8 of 56 easy files (silence and 15 dB) had a false start. At 150 ms, there were none and no speech was lost across 140 files.
+- Short synthetic sounds (key, click, clap, door, glass) do not start a turn; fast typing (240 ms) does.
+- The transition spans roughly one window: up to 120 ms never triggers; from 160 ms onward always triggers.
+- Evaluating entire blocks failed: the tap delivers 100 to 400 ms at once. With 400 ms, five of six noises started a turn, hence the windows.
+- Quiet voices are the limit: isolated words started a turn in 10 of 12 cases at −32 dBFS and 0 of 12 at −38 dBFS.
+- With strong noise the fixed threshold failed to end the turn (at −31 dBFS, it never ended).
+- Speech-end detection evaluates the whole block: medians of 657, 732, and 1291 ms after speech with 20, 100, and 400 ms blocks.
 
-## "Reduzir ruído"
+## “Reduzir ruído” (reduce noise)
 
-`VoiceInputSettings` (`Lumiere.reduceNoise`), lido a cada início de escuta, liga o processamento de voz do sistema com o mínimo de atenuação dos outros sons. **Padrão desligado.**
+`VoiceInputSettings` (`Lumiere.reduceNoise`), read at the start of each listening session, enables system voice processing with minimal attenuation of other sounds. **Off by default.**
 
-Medimos: com ele ligado, os outros apps recebem o microfone cerca de 27 dB mais baixo enquanto o Lumiere está aberto. Acontece mesmo sem escutar, porque o motor de áudio fica preparado para o próximo atalho. É um defeito conhecido do macOS ([WebKit 294623](https://bugs.webkit.org/show_bug.cgi?id=294623), [Mozilla 1922313](https://bugzilla.mozilla.org/show_bug.cgi?id=1922313)). No uso real com a opção desligada, o reconhecimento funcionou bem.
+We measured other apps receiving the microphone signal about 27 dB quieter while Lumiere is open with this option enabled. This happens even when it is not listening, because the audio engine stays ready for the next shortcut. It is a known macOS defect ([WebKit 294623](https://bugs.webkit.org/show_bug.cgi?id=294623), [Mozilla 1922313](https://bugzilla.mozilla.org/show_bug.cgi?id=1922313)). In actual use with the option off, recognition worked well.
 
-A opção fica em Ajustes › Voz e vale na hora: o motor preparado é trocado. Ao desligar, o motor com processamento de voz é solto logo ou, se estiver em uso, quando a escuta (ou a resposta que toca nele) termina.
+The option lives under Settings › Voice and takes effect immediately: the prepared engine is replaced. When disabled, the voice-processing engine is released immediately or, if in use, when listening (or a reply playing through it) ends.
 
-Quem já escolheu mantém a escolha. O ganho da opção em lugar barulhento ainda não foi medido: o processamento de voz não roda sobre arquivo (erro −10863 no modo offline).
+Existing choices are preserved. The benefit in noisy places has not yet been measured: voice processing does not run on a file (error −10863 in offline mode).
 
-Desligado, nada cancela o eco das respostas faladas. Quem evita que o app ouça a si mesmo é o `VoicePipeline`: fora do modo de segurar o atalho, o som ouvido durante uma resposta não vai ao reconhecedor, a não ser que alguém fale bem mais alto que ela (`BargeInGate`).
+With the option off, nothing cancels the echo of spoken replies. `VoicePipeline` prevents the app from hearing itself: outside hold-the-shortcut mode, audio heard during a reply does not reach the recognizer unless someone speaks substantially louder than the reply (`BargeInGate`).
 
-O formato do microfone precisa ser lido **depois** de ligar o processamento de voz, que reconfigura os nós.
+Read the microphone format **after** enabling voice processing, which reconfigures the nodes.
 
-## Limites da medição
+## Measurement limits
 
-Uma única voz sintética, 80 palavras por condição (cada erro vale 1,25 ponto), ruído misturado digitalmente, uma execução por arquivo. Vale a comparação entre condições, não o erro absoluto.
+One synthetic voice, 80 words per condition (each error is worth 1.25 points), digitally mixed noise, one run per file. Compare conditions; do not treat the absolute error as representative.

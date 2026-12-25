@@ -1,29 +1,29 @@
-# Dobra: painéis, confirmação, erros e cursor
+# Dobra: panels, confirmation, errors, and cursor
 
-## Painéis
+## Panels
 
-- A pílula, o realce e o cursor usam painéis sem borda, não ativáveis e transparentes ao mouse. Um quarto painel recebe eventos só nos controles e no resumo rolável da confirmação. Todos recusam foco e usam o nível `.screenSaver`, para ficar acima das janelas comuns, inclusive em tela cheia.
-- A âncora é o vão do notch. Sem recorte, fica no centro, abaixo da barra de menus.
-- Com Reduzir Movimento, a queda e a retração viram dissoluções de 160 ms e o cursor vai direto ao destino.
+- The pill, highlight, and cursor use borderless, nonactivating panels that pass mouse events through. A fourth panel receives events only on the confirmation controls and scrollable summary. All refuse focus and use the `.screenSaver` level to stay above ordinary windows, including full-screen ones.
+- The anchor is the notch opening. With no cutout, it sits in the center below the menu bar.
+- With Reduce Motion, the drop and retraction become 160 ms fades and the cursor jumps directly to its destination.
 
-## Confirmação por mouse
+## Mouse confirmation
 
-- Os controles não têm atalho, ação `AXPress` nem foco de teclado. O botão tem de ser pressionado e solto no mesmo controle.
-- São rejeitados eventos sem `CGEvent`, com a marca do agente, ou de fonte diferente de `hidSystemState`. Isso usa metadados do evento e não autentica o hardware.
-- Os controles só passam a aceitar clique depois de 0,85 s, para um clique já em curso não acertar uma ação recém-apresentada. O prazo corre desde o pedido.
-- Só um pedido de confirmação cria a tela de confirmação, com identificador novo a cada vez. Cancelar, ocultar, substituir, expirar, resumo vazio ou risco bloqueado respondem `false`.
-- O detalhe e o resumo passam pelo redator antes de calcular a largura e criar as vistas. Quem chama continua responsável por omitir dados sensíveis.
+- Controls have no shortcut, `AXPress` action, or keyboard focus. The mouse button must be pressed and released on the same control.
+- Events without a `CGEvent`, with the agent's marker, or from a source other than `hidSystemState` are rejected. This relies on event metadata; it does not authenticate the hardware.
+- Controls accept clicks only after 0.85 s so a click already in progress cannot trigger a newly presented action. The deadline runs from the request.
+- Only a confirmation request creates the confirmation screen, with a new identifier each time. Cancellation, hiding, replacement, expiry, an empty summary, or a blocked risk returns `false`.
+- Details and the summary go through the redactor before width calculation and view creation. Callers remain responsible for omitting sensitive data.
 
-## Erros
+## Errors
 
-O erro é anunciado ao VoiceOver e exibido em até duas linhas por seis segundos, em português e sem interpolar dados do provedor. Fechar dispensa o aviso sem acionar Parar. Um novo estado ativo ou uma confirmação cancela a expiração anterior. A limpeza normal da sessão preserva o aviso.
+An error is announced to VoiceOver and shown for six seconds on up to two lines, in Portuguese and without interpolating provider data. Closing dismisses the notice without triggering Stop. A new active state or confirmation cancels the previous expiry. Normal session cleanup preserves the notice.
 
 ## Cursor (`AzougueCursor`)
 
-Usa os pontos globais da acessibilidade. Mantenha uma instância e chame `show(at:)`, `move(to:milliseconds:)` e, na chegada, `click()` ou `typing()`; termine com `hide()`. Os métodos retornam na hora e uma nova animação interrompe a anterior. Chame `show` de novo após reconfigurar monitores. Reduzir Movimento elimina o trajeto de 200 ms.
+Uses global accessibility points. Keep one instance and call `show(at:)`, `move(to:milliseconds:)` and, on arrival, `click()` or `typing()`; finish with `hide()`. Methods return immediately and each new animation interrupts the preceding one. Call `show` again after reconfiguring displays. Reduce Motion removes the 200 ms travel animation.
 
-Falta testar fisicamente entre vários monitores e com Reduzir Movimento ligado.
+Physical tests across multiple displays and with Reduce Motion enabled remain outstanding.
 
-## Demonstração
+## Demo
 
-`LumiereApp --demo` roda um ciclo simulado (fala, alvo e envio de e-mail) e encerra. Não abre o microfone, não move o mouse real e não envia nada.
+`LumiereApp --demo` runs a simulated cycle (speech, target, and sending email), then exits. It does not open the microphone, move the real mouse, or send anything.
