@@ -413,6 +413,167 @@ public enum AzureSpeechPortugalSSML {
     }
 }
 
+/// Pure segmentation for Azure TTS responses longer than one request.
+///
+/// Text up to the per-request limit stays in one request. Longer text is
+/// split into balanced chunks of at most 1,800 Unicode scalars, preferring
+/// paragraph and sentence boundaries and never splitting a grapheme cluster;
+/// a single grapheme larger than that chunk target therefore stays intact in
+/// its own segment. A conservative whole-utterance ceiling also applies:
+/// at most 12,000 Unicode scalars and at most 8 segments. Excess text is
+/// rejected before transport and is never truncated.
+///
+/// The provider awaits each transport stream before starting the next
+/// request (no prefetch, retry, or fallback). That is not playback pacing:
+/// `AsyncThrowingStream.Continuation.yield` does not wait for the consumer
+/// to play the audio, so this code guarantees neither a requests-per-minute
+/// rate nor that cancellation prevents billing. Cancellation observed before
+/// a later request is sent can stop that request, but a request already
+/// accepted or in flight may still be charged.
+public enum AzureSpeechPortugalTextSegmenter {
+    public static let longTextChunkScalarLimit = 1_800
+    public static let maxTotalScalarCount = 12_000
+    public static let maxSegmentCount = 8
+
+    public enum SegmentationError: Error, Equatable, Sendable {
+        case totalTooLong(scalarCount: Int, limit: Int)
+        case tooManySegments(count: Int, limit: Int)
+        case segmentTooLong(scalarCount: Int, limit: Int)
+    }
+
+    /// Segments `text` and enforces the whole-utterance ceiling.
+    ///
+    /// The total is counted after trimming surrounding whitespace, matching
+    /// the text that would actually be synthesized. Every segment must also
+    /// fit the single-request limit; this only bites for an indivisible
+    /// grapheme cluster larger than that limit, which is rejected intact
+    /// rather than split or truncated.
+    public static func validatedSegments(for text: String) throws -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let totalScalars = trimmed.unicodeScalars.count
+        guard totalScalars <= maxTotalScalarCount else {
+            throw SegmentationError.totalTooLong(
+                scalarCount: totalScalars,
+                limit: maxTotalScalarCount
+            )
+        }
+        let result = segments(for: trimmed)
+        guard result.count <= maxSegmentCount else {
+            throw SegmentationError.tooManySegments(
+                count: result.count,
+                limit: maxSegmentCount
+            )
+        }
+        for segment in result {
+            let scalarCount = segment.unicodeScalars.count
+            guard scalarCount <= AzureSpeechPortugalConfiguration.maxInputCharacters else {
+                throw SegmentationError.segmentTooLong(
+                    scalarCount: scalarCount,
+                    limit: AzureSpeechPortugalConfiguration.maxInputCharacters
+                )
+            }
+        }
+        return result
+    }
+
+    public static func segments(for text: String) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var remaining = trimmed
+        var remainingScalars = trimmed.unicodeScalars.count
+        guard remainingScalars > AzureSpeechPortugalConfiguration.maxInputCharacters else {
+            return [trimmed]
+        }
+
+        var result: [String] = []
+        while remainingScalars > longTextChunkScalarLimit {
+            let chunkCount = (remainingScalars + longTextChunkScalarLimit - 1)
+                / longTextChunkScalarLimit
+            let target = (remainingScalars + chunkCount - 1) / chunkCount
+            let cut = cutIndex(in: remaining, targetScalarCount: target)
+            let chunk = String(remaining[..<cut.index])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !chunk.isEmpty { result.append(chunk) }
+            let suffix = remaining[cut.index...]
+            var leadingWhitespaceScalars = 0
+            for character in suffix {
+                guard character.isWhitespace else { break }
+                leadingWhitespaceScalars += character.unicodeScalars.count
+            }
+            remaining = String(suffix)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            remainingScalars -= cut.scalarCount + leadingWhitespaceScalars
+        }
+        if !remaining.isEmpty { result.append(remaining) }
+        return result
+    }
+
+    private static func cutIndex(
+        in text: String,
+        targetScalarCount: Int
+    ) -> (index: String.Index, scalarCount: Int) {
+        var boundaries: [(index: String.Index, scalarCount: Int)] = []
+        var scalarCount = 0
+        for index in text.indices {
+            scalarCount += text[index].unicodeScalars.count
+            if scalarCount > targetScalarCount { break }
+            boundaries.append((text.index(after: index), scalarCount))
+        }
+        guard let last = boundaries.last else {
+            let index = text.index(after: text.startIndex)
+            return (index, text[text.startIndex].unicodeScalars.count)
+        }
+
+        let minimum = max(1, targetScalarCount / 2)
+        var paragraph: (index: String.Index, scalarCount: Int)?
+        var sentence: (index: String.Index, scalarCount: Int)?
+        var clause: (index: String.Index, scalarCount: Int)?
+        var whitespace: (index: String.Index, scalarCount: Int)?
+
+        for boundary in boundaries where boundary.scalarCount >= minimum {
+            let prefix = text[..<boundary.index]
+            var trimmedEnd = prefix.endIndex
+            while trimmedEnd > prefix.startIndex,
+                  text[text.index(before: trimmedEnd)].isWhitespace {
+                trimmedEnd = text.index(before: trimmedEnd)
+            }
+            let trimmedPrefix = prefix[..<trimmedEnd]
+            guard !trimmedPrefix.isEmpty else { continue }
+            let trailingWhitespace = prefix[trimmedPrefix.endIndex...]
+            let next: Character? = boundary.index < text.endIndex ? text[boundary.index] : nil
+            let atWordBoundary = !trailingWhitespace.isEmpty || next?.isWhitespace == true
+            guard atWordBoundary else { continue }
+            whitespace = boundary
+            if trailingWhitespace.filter({ $0.isNewline }).count >= 2 {
+                paragraph = boundary
+            }
+            // Skip closing quotes/brackets so `...fim.” Seguinte` still
+            // counts as a sentence boundary. A decimal point or URL dot is
+            // not followed by whitespace, so it is not selected here.
+            var meaningfulEnd = trimmedPrefix.endIndex
+            while meaningfulEnd > trimmedPrefix.startIndex,
+                  "\"'”’»)]}\u{201D}\u{2019}".contains(
+                      text[text.index(before: meaningfulEnd)]
+                  ) {
+                meaningfulEnd = text.index(before: meaningfulEnd)
+            }
+            let meaningful = trimmedPrefix[..<meaningfulEnd]
+            guard let lastCharacter = meaningful.last else { continue }
+            if ".!?…".contains(lastCharacter) {
+                sentence = boundary
+            } else if ";:,".contains(lastCharacter) {
+                clause = boundary
+            }
+        }
+        // Prefer natural boundaries, but not one so early that it would
+        // needlessly multiply requests and SSML overhead.
+        let naturalMinimum = targetScalarCount * 3 / 4
+        if let paragraph, paragraph.scalarCount >= naturalMinimum { return paragraph }
+        if let sentence, sentence.scalarCount >= naturalMinimum { return sentence }
+        return sentence ?? clause ?? whitespace ?? last
+    }
+}
+
 /// Opt-in streaming neural text-to-speech provider backed by Microsoft Azure AI Speech
 /// (compatible with the permanent Free F0 tier: 500,000 neural characters/month).
 ///
@@ -491,13 +652,30 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                 continuation.finish()
                 return
             }
-            guard trimmed.count <= AzureSpeechPortugalConfiguration.maxInputCharacters else {
+            // Enforce the conservative whole-utterance ceiling before any
+            // transport use. Excess text is rejected in full, never
+            // truncated, and no request is sent for a rejected utterance.
+            let segments: [String]
+            do {
+                segments = try AzureSpeechPortugalTextSegmenter.validatedSegments(for: trimmed)
+            } catch let error as AzureSpeechPortugalTextSegmenter.SegmentationError {
+                let message: String
+                switch error {
+                case let .totalTooLong(scalarCount, limit):
+                    message = "Texto demasiado longo para síntese Azure Speech: \(scalarCount) escalares Unicode excedem o limite total de \(limit). O texto não foi truncado nem enviado; divide-o em partes mais curtas."
+                case let .tooManySegments(count, limit):
+                    message = "Texto demasiado longo para síntese Azure Speech: precisaria de \(count) segmentos, acima do limite de \(limit). O texto não foi truncado nem enviado; divide-o em partes mais curtas."
+                case let .segmentTooLong(scalarCount, limit):
+                    message = "Texto demasiado longo para síntese Azure Speech: um segmento indivisível tem \(scalarCount) escalares Unicode, acima do limite por pedido de \(limit). O texto não foi truncado nem enviado."
+                }
+                continuation.finish(throwing: LumiereError.invalidInput(message))
+                return
+            } catch {
                 continuation.finish(throwing: LumiereError.invalidInput(
-                    "Texto demasiado longo para síntese Azure Speech (máximo \(AzureSpeechPortugalConfiguration.maxInputCharacters) caracteres)."
+                    "Não foi possível preparar o texto para síntese Azure Speech. O texto não foi truncado nem enviado."
                 ))
                 return
             }
-
             let trimmedLocale = locale.trimmingCharacters(in: .whitespacesAndNewlines)
             let requestedLanguage: AzureNeuralLanguage?
             if trimmedLocale.isEmpty {
@@ -552,26 +730,12 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                 return
             }
 
-            let ssml = AzureSpeechPortugalSSML.build(
-                text: trimmed,
-                voice: resolvedVoice,
-                speakingRate: configuration.speakingRate,
-                pitchPercent: configuration.pitchPercent
-            )
-            let body = Data(ssml.utf8)
-
             let headers: [String: String] = [
                 "Ocp-Apim-Subscription-Key": apiKey,
                 "Content-Type": "application/ssml+xml",
                 "X-Microsoft-OutputFormat": AzureSpeechPortugalConfiguration.outputFormat,
                 "User-Agent": configuration.userAgent,
             ]
-            let request = HTTPRequest(
-                url: endpoint,
-                method: "POST",
-                headers: headers,
-                body: body
-            )
 
             let task = Task {
                 do {
@@ -587,20 +751,51 @@ public final class AzureSpeechPortugalTTSProvider: TextToSpeechProvider, @unchec
                         continuation.yield(AudioChunk(format: chunkFormat, data: data, hostTimeNanos: hostTime))
                     }
 
-                    try Task.checkCancellation()
-                    for try await data in transport.stream(request) {
+                    // Sequential transport only: build and send one request
+                    // at a time and await its stream before the next, with
+                    // no prefetch, retry, or fallback. `continuation.yield`
+                    // above does not wait for downstream playback, so this
+                    // does not pace requests by playback duration and gives
+                    // no requests-per-minute guarantee. Cancellation
+                    // observed before a later request is sent can stop it,
+                    // but gives no billing guarantee for a request already
+                    // accepted or in flight.
+                    for segment in segments {
                         try Task.checkCancellation()
-                        guard !data.isEmpty else { continue }
-                        var merged = Data()
-                        if let pending = leftover { merged.append(pending) }
-                        merged.append(data)
-                        if merged.count % 2 == 1 {
-                            leftover = merged.last
-                            merged = merged.dropLast()
-                        } else {
-                            leftover = nil
+                        let ssml = AzureSpeechPortugalSSML.build(
+                            text: segment,
+                            voice: resolvedVoice,
+                            speakingRate: configuration.speakingRate,
+                            pitchPercent: configuration.pitchPercent
+                        )
+                        let request = HTTPRequest(
+                            url: endpoint,
+                            method: "POST",
+                            headers: headers,
+                            body: Data(ssml.utf8)
+                        )
+                        var segmentBytes = 0
+                        for try await data in transport.stream(request) {
+                            try Task.checkCancellation()
+                            guard !data.isEmpty else { continue }
+                            segmentBytes += data.count
+                            var merged = Data()
+                            if let pending = leftover { merged.append(pending) }
+                            merged.append(data)
+                            if merged.count % 2 == 1 {
+                                leftover = merged.last
+                                merged = merged.dropLast()
+                            } else {
+                                leftover = nil
+                            }
+                            emit(merged)
                         }
-                        emit(merged)
+                        try Task.checkCancellation()
+                        guard segmentBytes > 0 else {
+                            throw LumiereError.providerUnavailable(
+                                "A resposta de voz chegou vazia ou incompleta."
+                            )
+                        }
                     }
                     try Task.checkCancellation()
                     // A normal HTTP EOF is not proof that a complete PCM utterance was received.

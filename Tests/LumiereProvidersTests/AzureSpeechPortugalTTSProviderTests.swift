@@ -49,6 +49,60 @@ private final class RecordingStreamTransport: HTTPTransport, @unchecked Sendable
     }
 }
 
+private final class SequencedStreamTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _requests: [HTTPRequest] = []
+    private let errorOnRequest: Int?
+    private let hangFirstRequest: Bool
+
+    init(errorOnRequest: Int? = nil, hangFirstRequest: Bool = false) {
+        self.errorOnRequest = errorOnRequest
+        self.hangFirstRequest = hangFirstRequest
+    }
+
+    var requests: [HTTPRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _requests
+    }
+
+    private func record(_ request: HTTPRequest) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        _requests.append(request)
+        return _requests.count
+    }
+
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        _ = record(request)
+        return HTTPResponse(statusCode: 200, headers: [:], body: Data())
+    }
+
+    func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        let number = record(request)
+        let errorOnRequest = self.errorOnRequest
+        let hangFirstRequest = self.hangFirstRequest
+        return AsyncThrowingStream { continuation in
+            if number == errorOnRequest {
+                continuation.finish(
+                    throwing: LumiereError.http(status: 503, bodyPreview: "fake")
+                )
+                return
+            }
+            continuation.yield(Data([UInt8(number), 0x00]))
+            if hangFirstRequest && number == 1 {
+                let task = Task {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            } else {
+                continuation.finish()
+            }
+        }
+    }
+}
+
 @Suite("Azure AI Speech Neural PT-PT TTS")
 struct AzureSpeechPortugalTTSProviderTests {
     @Test("region validation prevents SSRF and builds official HTTPS Microsoft endpoint")
@@ -229,6 +283,182 @@ struct AzureSpeechPortugalTTSProviderTests {
             for try await _ in provider.synthesize("Bonjour!", voice: "raquel", locale: "fr-FR") {}
         }
         #expect(transport.requests.count == 3)
+    }
+
+    @Test("long Azure TTS text is segmented within scalar budget without breaking PT-PT tokens")
+    func longTextSegmentation() {
+        #expect(AzureSpeechPortugalTextSegmenter.segments(
+            for: String(repeating: "a", count: 4_000)
+        ).count == 1)
+
+        let sentence = "Acentuação PT-PT, valor 3,14 e https://exemplo.pt/a.b 😀. "
+        let text = "INÍCIO. " + String(repeating: sentence, count: 90) + "FIM."
+        let segments = AzureSpeechPortugalTextSegmenter.segments(for: text)
+        #expect(segments.count >= 3)
+        #expect(segments.allSatisfy {
+            $0.unicodeScalars.count
+                <= AzureSpeechPortugalTextSegmenter.longTextChunkScalarLimit
+        })
+        #expect(segments.first?.hasPrefix("INÍCIO.") == true)
+        #expect(segments.last?.hasSuffix("FIM.") == true)
+        let joined = segments.joined(separator: " ")
+        #expect(joined.contains("3,14"))
+        #expect(joined.contains("https://exemplo.pt/a.b"))
+        #expect(joined.filter { $0 == "😀" }.count == 90)
+    }
+
+    @Test("synthesize sends long text sequentially in ordered escaped requests")
+    func synthesizeLongTextSequentially() async throws {
+        let transport = SequencedStreamTransport()
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        let text = "INÍCIO & <teste>. "
+            + String(repeating: "Frase PT-PT com acentuação. ", count: 160)
+            + "FIM."
+        for try await _ in provider.synthesize(text, voice: nil, locale: "pt-PT") {}
+
+        #expect(transport.requests.count >= 3)
+        let bodies = transport.requests.map {
+            String(decoding: $0.body ?? Data(), as: UTF8.self)
+        }
+        #expect(bodies.first?.contains("INÍCIO &amp; &lt;teste&gt;.") == true)
+        #expect(bodies.last?.contains("FIM.") == true)
+        #expect(bodies.allSatisfy { $0.contains("pt-PT-RaquelNeural") })
+    }
+
+    @Test("cancelling long Azure TTS does not send the next segment")
+    func cancellingLongTextStopsBeforeNextRequest() async throws {
+        let transport = SequencedStreamTransport(hangFirstRequest: true)
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        let text = String(repeating: "Frase longa PT-PT. ", count: 260)
+        let consumer = Task {
+            for try await _ in provider.synthesize(text, voice: nil, locale: "pt-PT") {}
+        }
+        // Wait until the first fake request is in flight, then cancel while
+        // its audio stream is still open.
+        for _ in 0..<100 where transport.requests.isEmpty {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        #expect(transport.requests.count == 1)
+        consumer.cancel()
+        _ = await consumer.result
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(transport.requests.count == 1)
+    }
+
+    @Test("error in a later Azure TTS segment stops without retry or fallback")
+    func laterSegmentErrorStopsWithoutRetry() async {
+        let transport = SequencedStreamTransport(errorOnRequest: 2)
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        let text = String(repeating: "Frase longa PT-PT. ", count: 260)
+        await #expect(throws: LumiereError.self) {
+            for try await _ in provider.synthesize(text, voice: nil, locale: "pt-PT") {}
+        }
+        #expect(transport.requests.count == 2)
+    }
+
+    @Test("total Azure TTS ceiling accepts 12,000 scalars and rejects excess before transport without truncation")
+    func totalCeilingRejectsExcessBeforeTransport() async throws {
+        let atLimit = String(repeating: "a", count: AzureSpeechPortugalTextSegmenter.maxTotalScalarCount)
+        let accepted = try AzureSpeechPortugalTextSegmenter.validatedSegments(for: atLimit)
+        #expect(accepted.count <= AzureSpeechPortugalTextSegmenter.maxSegmentCount)
+        #expect(accepted.allSatisfy {
+            $0.unicodeScalars.count <= AzureSpeechPortugalTextSegmenter.longTextChunkScalarLimit
+        })
+
+        let overLimit = atLimit + "a"
+        #expect(throws: AzureSpeechPortugalTextSegmenter.SegmentationError.totalTooLong(
+            scalarCount: AzureSpeechPortugalTextSegmenter.maxTotalScalarCount + 1,
+            limit: AzureSpeechPortugalTextSegmenter.maxTotalScalarCount
+        )) {
+            try AzureSpeechPortugalTextSegmenter.validatedSegments(for: overLimit)
+        }
+
+        let transport = SequencedStreamTransport()
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        do {
+            for try await _ in provider.synthesize(overLimit, voice: nil, locale: "pt-PT") {}
+            Issue.record("Expected whole-utterance ceiling rejection")
+        } catch let error as LumiereError {
+            let message = String(describing: error)
+            #expect(message.contains("não foi truncado nem enviado"))
+            #expect(message.contains("\(AzureSpeechPortugalTextSegmenter.maxTotalScalarCount)"))
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("segment-count ceiling rejects more than eight segments within the total scalar ceiling")
+    func segmentCountCeilingRejectsBeforeTransport() async {
+        // Nine sentence blocks: inside 12,000 scalars in total, but the
+        // natural boundaries produce nine segments.
+        let block = String(repeating: "a", count: 1_298) + ". "
+        let text = String(repeating: block, count: 9)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(text.unicodeScalars.count <= AzureSpeechPortugalTextSegmenter.maxTotalScalarCount)
+        #expect(AzureSpeechPortugalTextSegmenter.segments(for: text).count == 9)
+        #expect(throws: AzureSpeechPortugalTextSegmenter.SegmentationError.tooManySegments(
+            count: 9,
+            limit: AzureSpeechPortugalTextSegmenter.maxSegmentCount
+        )) {
+            try AzureSpeechPortugalTextSegmenter.validatedSegments(for: text)
+        }
+
+        let transport = SequencedStreamTransport()
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        await #expect(throws: LumiereError.self) {
+            for try await _ in provider.synthesize(text, voice: nil, locale: "pt-PT") {}
+        }
+        #expect(transport.requests.isEmpty)
+    }
+
+    @Test("grapheme larger than the chunk target stays intact; larger than one request is rejected before transport")
+    func oversizedGraphemeIsNeverSplit() async throws {
+        // One grapheme cluster: base letter plus 2,000 combining marks.
+        let grapheme = "a" + String(repeating: "\u{0301}", count: 2_000)
+        #expect(grapheme.count == 1)
+        #expect(grapheme.unicodeScalars.count > AzureSpeechPortugalTextSegmenter.longTextChunkScalarLimit)
+
+        let text = grapheme + " " + String(repeating: "b", count: 2_500)
+        let segments = try AzureSpeechPortugalTextSegmenter.validatedSegments(for: text)
+        #expect(segments.first == grapheme)
+        #expect(segments.dropFirst().allSatisfy {
+            $0.unicodeScalars.count <= AzureSpeechPortugalTextSegmenter.longTextChunkScalarLimit
+        })
+
+        // The same indivisible grapheme beyond the single-request limit is
+        // rejected whole, before transport, rather than split or truncated.
+        let hugeGrapheme = "a" + String(repeating: "\u{0301}", count: 4_000)
+        let hugeText = hugeGrapheme + " " + String(repeating: "b", count: 500)
+        #expect(throws: AzureSpeechPortugalTextSegmenter.SegmentationError.segmentTooLong(
+            scalarCount: hugeGrapheme.unicodeScalars.count,
+            limit: AzureSpeechPortugalConfiguration.maxInputCharacters
+        )) {
+            try AzureSpeechPortugalTextSegmenter.validatedSegments(for: hugeText)
+        }
+
+        let transport = SequencedStreamTransport()
+        let provider = AzureSpeechPortugalTTSProvider(
+            configuration: .init(region: "westeurope", apiKey: Secret("test-only")),
+            transport: transport
+        )
+        await #expect(throws: LumiereError.self) {
+            for try await _ in provider.synthesize(hugeText, voice: nil, locale: "pt-PT") {}
+        }
+        #expect(transport.requests.isEmpty)
     }
 
     @Test("capability policy enforces opt-in, validated endpoint/voice, and allowed locales (PT-PT/EN/ES/FR, never PT-BR)")
