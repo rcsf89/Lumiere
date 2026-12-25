@@ -640,19 +640,31 @@ struct WalkState {
     std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
 };
 
+// The visit and time budgets also govern asking a provider for its next
+// child/sibling. Counting emitted nodes alone does not bound interactiveOnly
+// walks: a provider may have thousands of non-interactive siblings.
+constexpr bool withinWalkBudget(size_t emitted,int maxElements,int visited,int maxVisited,bool expired) {
+    return !expired && maxElements>0 && maxVisited>0 &&
+        emitted<static_cast<size_t>(maxElements) && visited<maxVisited;
+}
+static_assert(withinWalkBudget(0,200,499,500,false));
+static_assert(!withinWalkBudget(0,200,500,500,false)); // no emitted nodes, visit budget exhausted
+static_assert(!withinWalkBudget(0,200,1,500,true)); // deadline wins before another provider call
+static_assert(!withinWalkBudget(200,200,1,500,false));
+static_assert(!withinWalkBudget(0,200,0,0,false));
+
+bool mayContinueWalk(WalkState& state) {
+    if (withinWalkBudget(state.nodes.size(),state.maxElements,state.visited,state.maxVisited,
+                         std::chrono::steady_clock::now()>=state.deadline)) return true;
+    state.truncated=true;
+    return false;
+}
+
 void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index);
 
 void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int parentIndex, bool prefetched = false) {
-    // Bound total work, not just emitted nodes: with interactiveOnly most
-    // visited nodes are skipped, so emitted count alone does not cap cost.
-    if (++state.visited > state.maxVisited || std::chrono::steady_clock::now() > state.deadline) {
-        state.truncated = true;
-        return;
-    }
-    if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
-        state.truncated = true;
-        return;
-    }
+    if (!mayContinueWalk(state)) return;
+    ++state.visited;
     NodeInfo node = readNode(element, state.cache, depth, state.focusedId, prefetched);
     // What is out of sight takes its content with it. One without a size may still hold something that shows.
     if (!state.includeOffscreen && depth > 0 && node.offscreen) {
@@ -676,10 +688,9 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
 }
 
 void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index) {
-    if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
-        state.truncated = true;
-        return;
-    }
+    // The local budget is a scheduling limit, not a way to interrupt a COM
+    // call which is already in flight.
+    if (!mayContinueWalk(state)) return;
     ComPtr<IUIAutomationElement> child;
     if (FAILED(state.walker->GetFirstChildElementBuildCache(element, state.cache, child.out()))) {
         state.truncated = true; // failure is not evidence that there were no children
@@ -691,6 +702,7 @@ void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, in
     bool anyShown = false;
     int outOfSight = 0;
     while (child) {
+        if (!mayContinueWalk(state)) break;
         bool hidden = false;
         if (!state.includeOffscreen && cachedBool(child.get(), UIA_IsOffscreenPropertyId, hidden) && hidden) {
             if (anyShown && ++outOfSight > kOutOfSightInARow) {
@@ -702,10 +714,7 @@ void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, in
             outOfSight = 0;
         }
         walkNode(state, child.get(), depth + 1, index, true);
-        if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
-            state.truncated = true;
-            break;
-        }
+        if (!mayContinueWalk(state)) break;
         ComPtr<IUIAutomationElement> next;
         if (FAILED(state.walker->GetNextSiblingElementBuildCache(child.get(), state.cache, next.out()))) {
             state.truncated = true;
@@ -801,7 +810,10 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
         state.maxVisited = state.visited + allowed * 20 + 500;
         // A reading of what shows is waited for; one of the whole page is not.
         if (maxInPage > 0 && !state.includeOffscreen) state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
-        for (auto& page : state.pages) walkChildren(state, page.element.get(), page.depth, page.index);
+        for (auto& page : state.pages) {
+            if (!mayContinueWalk(state)) break;
+            walkChildren(state,page.element.get(),page.depth,page.index);
+        }
         restoreTreeOrder(state.nodes);
     }
     // The focused element must always be present (contract: keyboard input
