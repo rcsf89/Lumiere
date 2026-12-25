@@ -127,6 +127,16 @@ public enum SpokenMessages: Sendable {
         }
     }
 
+    /// An explicitly submitted conversation cannot be sent when there is no available model.
+    public static func noConfiguredConversationModel(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
+        if isEuropeanPortuguese(preferredLanguages) {
+            return "Não há um modelo de IA disponível. Em Definições › Fornecedores, configura um modelo local (Ollama ou LM Studio) ou verifica a configuração existente. Não enviei o pedido a nenhum modelo."
+        }
+        return appText("Não há um modelo de IA disponível. Em Ajustes › Provedores, configure um modelo local (Ollama ou LM Studio) ou confira a configuração atual. Nenhuma solicitação foi enviada a um modelo.",
+                       "No AI model is available. In Settings › Providers, configure a local model (Ollama or LM Studio) or check the existing settings. No model received this request.",
+                       preferredLanguages: preferredLanguages)
+    }
+
     /// A request with several steps, or text to write, and no text model to plan it.
     public static func needsTextModel(preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()) -> String {
         if isEuropeanPortuguese(preferredLanguages) { return "Este pedido precisa de um modelo de texto. Configura um modelo em Definições › Fornecedores." }

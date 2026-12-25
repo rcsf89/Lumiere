@@ -49,6 +49,64 @@ struct MissingDecisionKeyTests {
         }
     }
 
+    @Test(arguments: ["Olá", "Organiza a minha caixa de entrada", "Acha o botão de enviar"])
+    func deliberateTextWithNoModelReportsConfigurationWithoutActions(_ text: String) async throws {
+        let engine = TurnRouterEngine()
+        let now = Date()
+        let request = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-PT",
+            startedAt: now, updatedAt: now, providerID: FastPathEngine.typedProviderID)
+        let decision = try await engine.route(transcript: request, snapshot: nil, screenImage: nil,
+            context: RouterSessionContext(sessionOpen: true), speculated: nil)
+        let expected = SpokenMessages.noConfiguredConversationModel(preferredLanguages: ["pt-PT"])
+        guard case let .unableToDecide(message, metrics) = decision else {
+            Issue.record("Expected a no-model setup reply, not executable steps")
+            return
+        }
+        #expect(message == expected)
+        #expect(!metrics.usedPlannerFallback && !metrics.decisionTimedOut)
+        let port: any TurnRouter = engine
+        let routed = try await port.route(transcript: request, context: RoutingContext(sessionOpen: true))
+        guard case let .local(steps, reply) = routed else {
+            Issue.record("The no-model reply was dropped by the routing port")
+            return
+        }
+        #expect(steps.isEmpty && reply == expected)
+    }
+
+    @Test(arguments: [
+        (RequestOrigin.openMicrophone, "Olá"),
+        (RequestOrigin.openMicrophone, "Não é contigo, estou a falar com outra pessoa"),
+        (RequestOrigin.shortcut, "Organiza a minha caixa de entrada"),
+    ])
+    func ambientAndVoiceRoutesKeepTheExistingQuietPort(_ origin: RequestOrigin, _ text: String) async throws {
+        let port: any TurnRouter = TurnRouterEngine()
+        let now = Date()
+        let request = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-PT",
+            startedAt: now, updatedAt: now, providerID: "synthetic-voice", origin: origin)
+        let result = try await port.route(transcript: request, context: RoutingContext(sessionOpen: false))
+        guard case .ignore = result else {
+            Issue.record("Voice routing unexpectedly generated a visible or spoken reply")
+            return
+        }
+    }
+
+    @Test func replyReturnsToIdleWithoutVoiceOrInputEffects() async {
+        let port: any TurnRouter = TurnRouterEngine()
+        let harness = LoopTestHarness(router: FakeTurnRouter(
+            routeHandler: { transcript, context in try await port.route(transcript: transcript, context: context) },
+            screenless: true),
+            configuration: SessionCoordinatorConfiguration(speakReplies: false))
+        let now = Date()
+        let request = Transcript(id: UUID(), text: "Olá", isFinal: true, locale: "pt-PT",
+            startedAt: now, updatedAt: now, providerID: FastPathEngine.typedProviderID)
+        await harness.coordinator.runTurn(transcript: request)
+        let expected = SpokenMessages.noConfiguredConversationModel(preferredLanguages: ["pt-PT"])
+        #expect(await harness.overlay.shownDetails.contains(expected))
+        #expect(await harness.coordinator.state == .idle)
+        #expect(await harness.executor.executedSteps.isEmpty)
+        await harness.coordinator.stop()
+    }
+
     @Test func everyProviderWithAKeyHasAPageAndNoOtherDoes() {
         let presets = ProvidersConfiguration.defaults.providers
             + [.openAISpeechToText(), .openAITextToSpeech(), .quebraGalho(), .quebraGalhoAnthropic()]

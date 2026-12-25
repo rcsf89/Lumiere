@@ -29,8 +29,9 @@ import LumiereProviders
 ///   `usedPlannerFallback = false`).
 /// - No keys at all (no decision provider, no generator) → local-only mode:
 ///   the FastPath verdict is final; `.decision`/`.planner` return
-///   `.unableToDecide` (mapped to `.ignore` in the `TurnRouter` port), never
-///   promoting to local execution.
+///   `.unableToDecide`, never promoting to local execution. The port displays the
+///   no-model setup reply only for explicitly submitted text; other ignored/error
+///   routing outcomes retain their existing quiet behavior.
 ///
 /// ## Speculation (step 2)
 /// The utterance fraction is NOT measured (ciclo.md §2 step 2, B6 decision,
@@ -323,6 +324,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         switch fast.route {
         case .ignore:
             metrics.totalDuration = started.duration(to: clock.now)
+            // A typed greeting in a fresh installation is intentional, unlike ambient speech.
+            if ["ola", "hello", "hi", "bom dia", "boa tarde", "boa noite"].contains(TextNormalizer.normalize(transcript.text)),
+               let reply = missingModelReplyForTyped(transcript) {
+                return .unableToDecide(message: reply, metrics: metrics)
+            }
             return .ignored(metrics: metrics)
 
         case .local where fast.intent != nil && !fast.stop:
@@ -877,6 +883,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
     }
 
+    /// No configured model can receive an explicitly submitted conversation. The reply does
+    /// not require a snapshot, remote decision, planner prompt, or any fallback provider.
+    private func missingModelReplyForTyped(_ transcript: Transcript) -> String? {
+        guard transcript.isFinal, transcript.origin == .typed,
+              decisionProvider == nil, generator == nil, jevOnly == nil else { return nil }
+        return SpokenMessages.noConfiguredConversationModel(preferredLanguages: [transcript.locale])
+    }
+
     // MARK: - Planner path
 
     private func plannerDecision(
@@ -902,6 +916,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps([step], metrics: metrics, route: .local)
+        }
+        if let reply = missingModelReplyForTyped(transcript) {
+            metrics.usedPlannerFallback = false
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .unableToDecide(message: reply, metrics: metrics)
         }
         guard let snapshot else {
             // RT6b: no snapshot means no planner ran — the fallback flag must
@@ -990,7 +1009,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.usedPlannerFallback = false
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
-                message: SpokenMessages.decisionUnavailable(reason),
+                message: missingModelReplyForTyped(transcript) ?? SpokenMessages.decisionUnavailable(reason),
                 metrics: metrics
             )
         }
@@ -1347,8 +1366,9 @@ private final class DecisionRaceGate: @unchecked Sendable {
 /// `RoutingContext.sessionOpen` is forwarded faithfully (RT4b): follow-ups
 /// without a wake word route locally only when the coordinator says the
 /// session is open. `speculate` returns the prepared route for handoff to
-/// `route(preparedRoute:)` (RT3). `unableToDecide` maps to `.ignore` — the
-/// coordinator has no spoken-failure case for routing yet.
+/// `route(preparedRoute:)` (RT3). The specific no-model setup reply for final
+/// typed input carries an empty step list; other `unableToDecide` outcomes
+/// remain ignored at this port to avoid speaking during incidental audio.
 ///
 /// `RoutingContext.observationMetadata` is forwarded
 /// faithfully (L-R5-2): the metadata of the same observation that produced
@@ -1606,8 +1626,13 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             return steps.isEmpty ? .ignore : .local(steps: steps)
         case let .planned(stream, _):
             return .planner(stream: stream)
-        case .ignored, .unableToDecide:
+        case .ignored:
             return .ignore
+        case let .unableToDecide(message, _):
+            // Do not turn historic ignored speech or unrelated failures into speech.
+            // Only our explicit first-run typed notice is eligible for display here.
+            guard let setup = missingModelReplyForTyped(transcript), setup == message else { return .ignore }
+            return .local(steps: [], spokenReply: setup)
         case let .continuous(request, _):
             return .continuous(request)
         }
