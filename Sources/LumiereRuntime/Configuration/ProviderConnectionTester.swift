@@ -498,9 +498,9 @@ public struct ProviderConnectionTester: Sendable {
         if plan == .go, account.plan == .balance {
             result.isSuccess = false
             result.failure = .insufficientBalance
-            result.messagePtBR = appText("A chave funciona, mas esta conta não tem o plano Go. Escolha “Saldo da API”.", "The key works, but this account doesn't have the Go plan. Choose “API Balance”.")
+            result.messagePtBR = appText("A chave funciona, mas esta conta não tem o plano Go. Escolhe «OpenCode» apenas se quiseres usar o saldo da API.", "The key works, but this account does not have the Go plan. Choose OpenCode only if you intend to use API balance.")
         } else if plan == .balance, account.plan == .go {
-            result.messagePtBR = appText("A chave funciona e tem o plano Go, mas este provedor usa o saldo da API. Para usar a assinatura, escolha “Plano Go”.", "The key works and has the Go plan, but this provider uses the API balance. To use the subscription, choose “Go Plan”.")
+            result.messagePtBR = appText("A chave funciona e a conta tem o plano Go, mas esta opção usa o saldo da API. Para usares a subscrição, escolhe «Plano Go».", "The key works and has the Go plan, but this provider uses the API balance. To use the subscription, choose “Go Plan”.")
         } else if plan == .go, account.reachedLimit {
             result.isSuccess = false
             result.failure = .rateLimited

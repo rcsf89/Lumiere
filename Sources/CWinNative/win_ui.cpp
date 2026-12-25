@@ -12,6 +12,7 @@
 // (WDA_EXCLUDEFROMCAPTURE) so they never appear in screenshots.
 
 #include "lumiere_win_native.h"
+#include "lumiere_provider_selection.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -310,6 +311,7 @@ struct UiEngine {
     int selectedProvider = 0;
     int savedKeyProvider = -1; // Presence only, never the secret.
     std::string savedKeyURL;
+    lumiere_provider_selection::OpenCodeDrafts openCodeDrafts;
 
     // Select dropdown popup
     HWND selectPopup = nullptr;
@@ -1643,8 +1645,9 @@ void resetVisionConsent(UiEngine* e) {
 }
 
 bool hasKeyForSelectedProvider(UiEngine* e) {
-    return e && e->selectedProvider > 0 && e->selectedProvider == e->savedKeyProvider
-        && editTextUtf8(e->settingsBaseURL) == e->savedKeyURL;
+    return e && !e->localOnly && e->selectedProvider > 0 && e->savedKeyProvider > 0 &&
+        lumiere_provider_selection::savedKeyHint(providerLabelUtf8(e->selectedProvider),
+            editTextUtf8(e->settingsBaseURL), providerLabelUtf8(e->savedKeyProvider), e->savedKeyURL);
 }
 
 void updateKeyHint(UiEngine* e) {
@@ -1784,6 +1787,8 @@ void applyProviderSelection(UiEngine* e, int index) {
     // Only keep custom values within the same selection. Do not silently pair a
     // newly typed provider key with another provider's previously edited URL.
     if (index != e->selectedProvider) {
+        e->openCodeDrafts.remember(providerLabelUtf8(e->selectedProvider),
+            editTextUtf8(e->settingsBaseURL), editTextUtf8(e->settingsModel));
         invalidateGoModels(e);
         resetVisionConsent(e);
         setEditTextUtf8(e->settingsApiKey, "");
@@ -1793,6 +1798,10 @@ void applyProviderSelection(UiEngine* e, int index) {
         e->settingsStatusText.clear();
         e->settingsStatusOk = -1;
         applyProviderPreset(e, providerLabelUtf8(index));
+        if (const auto* draft = e->openCodeDrafts.find(providerLabelUtf8(index))) {
+            setEditTextUtf8(e->settingsBaseURL, draft->url);
+            setEditTextUtf8(e->settingsModel, draft->model);
+        }
     }
     e->selectedProvider = index;
     syncSelectTriggerText(e);
@@ -3430,6 +3439,7 @@ std::string settingsFormJSON(UiEngine* e) {
 }
 
 void populateSettingsForm(UiEngine* e, const std::string& json) {
+    e->openCodeDrafts = {};
     invalidateGoModels(e);
     setEditTextUtf8(e->settingsBaseURL, jsonGetString(json, "baseURL", ""));
     setEditTextUtf8(e->settingsModel, jsonGetString(json, "model", ""));

@@ -1522,6 +1522,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         let previous = configuration
+        var keyText = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
         let wantsRemoteImages = object["allowRemoteVision"] as? Bool == true
         if provider.openCodePlan == .go {
             let requestID = Self.stringValue(object, "catalogRequestID")
@@ -1536,6 +1537,17 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             } else if let saved = previous.providers.first(where: {
                 $0.openCodePlan == .go && $0.id == provider.id && $0.model == provider.model
             }) {
+                // A form can still hold the very key just saved. It is not a
+                // replacement when it matches the authorised saved reference.
+                // Compare as opaque secrets; never include either in a report.
+                if !keyText.isEmpty {
+                    guard let ref = Self.savedReference(for: saved, in: previous),
+                          let existing = try? await secrets.secret(for: ref), existing == Secret(keyText) else {
+                        uiHost?.settingsSetTestResult(message: "Mudaste a chave. Consulta «Modelos Go» com a nova chave antes de guardar.", ok: false)
+                        return
+                    }
+                    keyText = ""
+                }
                 // Editing voice or display offline must not change the stored
                 // protocol of an existing, deliberately selected Go model.
                 provider.type = saved.type
@@ -1544,11 +1556,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 provider.limits = saved.limits
                 provider.capabilities = saved.capabilities
             } else {
-                uiHost?.settingsSetTestResult(message: "Carrega em «Modelos Go» e escolhe um modelo do teu plano antes de guardar.", ok: false)
+                uiHost?.settingsSetTestResult(message: "Carrega em «Modelos Go» e escolhe um modelo do teu plano antes de guardar. Se mudaste a chave, consulta a lista novamente.", ok: false)
                 return
             }
         }
-        let keyText = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
         if wantsRemoteImages && (!provider.capabilities.contains(.imageInput) || Self.imageDestination(provider) == nil) {
             uiHost?.settingsSetTestResult(message: "Este modelo não anuncia suporte para imagens ou não tem um destino HTTPS explícito. Desactiva o envio de capturas ou escolhe outro modelo.", ok: false)
             return

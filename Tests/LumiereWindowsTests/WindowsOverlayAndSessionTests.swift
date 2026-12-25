@@ -604,6 +604,33 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(state["shareForDecision"] as? Bool == true)
         #expect(state["hasApiKey"] as? Bool == true)
 
+        // Replacing a key is a new account/entitlement decision. A previously saved
+        // model is not proof of the new key's access to the Go catalog.
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "OpenCode (Plano Go)",
+            baseURL: "https://opencode.ai/inference/go/openai/v1",
+            model: "gpt-5-mini",
+            apiKey: "replacement-test-value",
+            shareForDecision: true
+        ))
+        let afterUnverifiedKey = try store.load()
+        let unchanged = try #require(afterUnverifiedKey.providers.first { $0.id.rawValue == "opencode" })
+        #expect(unchanged.secretRef == goText?.secretRef)
+        #expect(unchanged.model == "gpt-5-mini")
+        #expect(try await secrets.secret(for: ref)?.reveal() == "oc-test-key")
+
+        // Keeping the existing key in the form after saving is harmless:
+        // it must not rotate the stored key or demand another catalog request.
+        await assembly.applySettings(json: settingsJSON(
+            providerType: "OpenCode (Plano Go)",
+            baseURL: "https://opencode.ai/inference/go/openai/v1",
+            model: "gpt-5-mini",
+            apiKey: "oc-test-key",
+            shareForDecision: true
+        ))
+        let sameKey = try #require(try store.load().providers.first { $0.id.rawValue == "opencode" })
+        #expect(sameKey.secretRef == goText?.secretRef)
+
         // Turning off `shareForDecision` removes the paired decision entry.
         await assembly.applySettings(json: settingsJSON(
             providerType: "OpenCode (Plano Go)",
@@ -613,6 +640,21 @@ struct WindowsSessionAssemblySettingsTests {
         ))
         configuration = try store.load()
         #expect(configuration.providers.first { $0.id.rawValue == "opencode-decision" } == nil)
+    }
+
+    @Test("OpenCode can share a saved reference between built-in plans, never across origins")
+    func sharedOpenCodeOriginOnly() {
+        let reference = SecretRef(name: "synthetic-open-code-slot")
+        var balance = ConfiguredProvider.openCode(model: "test-model").paid(by: .balance)
+        balance.secretRef = reference
+        let config = ProvidersConfiguration(providers: [balance], sessionProviderPolicy: .configured)
+        var go = ConfiguredProvider.openCode(model: "test-model").paid(by: .go)
+        go.secretRef = nil
+        #expect(WindowsSessionAssembly.savedReference(for: go, in: config) == reference)
+        for endpoint in ["https://other.invalid/inference/go/anthropic", "https://opencode.ai:8443/inference/go/anthropic", "http://opencode.ai/inference/go/anthropic"] {
+            go.baseURL = URL(string: endpoint)
+            #expect(WindowsSessionAssembly.savedReference(for: go, in: config) == nil)
+        }
     }
 
     @Test("changing the saved origin needs a new key and never rebinds the older credential")
