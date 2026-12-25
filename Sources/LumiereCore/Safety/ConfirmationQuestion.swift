@@ -39,6 +39,9 @@ public enum ConfirmationQuestion {
             if let named = item.named { return "Apagar \(named)\(item.impliesApplication ? "" : inPlace)?" }
             return "Apertar \(keyName(combo))\(inPlace)?"
         case let .press(combo):
+            #if os(Windows)
+            if isWindowMinimize(combo) { return "Minimizar a janela em primeiro plano\(inPlace)?" }
+            #endif
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
             return "Apertar \(keyName(combo))\(on)\(item.impliesApplication ? "" : inPlace)?"
         case let .click(_, button, count):
@@ -121,6 +124,9 @@ public enum ConfirmationQuestion {
             if let named { return "Delete \(named)\(place)?" }
             return "Press \(keyName(combo, english: true))\(anyPlace)?"
         case let .press(combo):
+            #if os(Windows)
+            if isWindowMinimize(combo) { return "Minimise the foreground window\(anyPlace)?" }
+            #endif
             return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)?"
         case let .click(_, button, count):
             let verb = switch (button, count) {
@@ -311,18 +317,42 @@ public enum ConfirmationQuestion {
         return deletingActionWords.contains { name.contains($0) }
     }
 
+    #if os(Windows)
+    private static func isWindowMinimize(_ combo: KeyCombo) -> Bool {
+        combo.modifiers == [.command] && ["m", "h"].contains(combo.key)
+    }
+    #endif
+
     private static func keyName(_ combo: KeyCombo, english: Bool = false) -> String {
         var parts: [String] = []
+        var keyID = combo.key
+        #if os(Windows)
+        // Match WindowsInputDriver.windowsChord, including non-Ctrl shortcuts.
+        var modifiers = combo.modifiers
+        switch (keyID, modifiers) {
+        case ("f", [.command, .control]): (keyID, modifiers) = ("f11", [])
+        case ("q", [.command]): (keyID, modifiers) = ("f4", [.option])
+        case ("up", [.command]): (keyID, modifiers) = ("home", [.control])
+        case ("down", [.command]): (keyID, modifiers) = ("end", [.control])
+        case ("left-bracket", [.command]): (keyID, modifiers) = ("left", [.option])
+        case ("right-bracket", [.command]): (keyID, modifiers) = ("right", [.option])
+        default: break
+        }
+        if !modifiers.isDisjoint(with: [.control, .command]) { parts.append("Ctrl+") }
+        if modifiers.contains(.option) { parts.append("Alt+") }
+        if modifiers.contains(.shift) { parts.append("Shift+") }
+        #else
         if combo.modifiers.contains(.control) { parts.append("⌃") }
         if combo.modifiers.contains(.option) { parts.append("⌥") }
         if combo.modifiers.contains(.shift) { parts.append("⇧") }
         if combo.modifiers.contains(.command) { parts.append("⌘") }
+        #endif
         let names: [String: String] = [
             "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": english ? "Forward Delete" : "Delete para a frente",
             "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
             "home": "Home", "end": "End", "page-up": "Page Up", "page-down": "Page Down",
         ]
-        let key = names[combo.key] ?? combo.key.uppercased()
+        let key = names[keyID] ?? keyID.uppercased()
         return parts.isEmpty ? key : parts.joined() + key
     }
 

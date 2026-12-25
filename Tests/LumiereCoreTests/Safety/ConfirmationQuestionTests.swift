@@ -119,6 +119,44 @@ struct ConfirmationQuestionTests {
         #expect(question == "Apertar A num campo de destino desconhecido em Calculadora?")
     }
 
+    /// Upstream af1296e: on Windows/Linux the confirmation names the keys on the keyboard
+    /// (Ctrl/Alt/Shift), not the Mac symbols; Command is typed as Ctrl there.
+    @Test func modifierKeysAreNamedForThisKeyboard() throws {
+        #if os(Windows)
+        let (quitAll, save, close, all) = ("Ctrl+Shift+Q", "Ctrl+S", "Alt+F4", "Ctrl+Alt+Shift+X")
+        #else
+        let (quitAll, save, close, all) = ("⇧⌘Q", "⌘S", "⌥F4", "⌃⌥⇧X")
+        #endif
+        #expect(Self.portuguese(
+            for: .press(try KeyCombo(key: "q", modifiers: [.command, .shift])),
+            context: context(Self.calculator, element: nil)
+        ).hasPrefix("Apertar \(quitAll)"))
+        #expect(Self.portuguese(
+            for: .press(try KeyCombo(key: "s", modifiers: [.command])),
+            context: context(Self.notes, element: noteRow)
+        ) == "Apertar \(save) na nota “Teste Lumiere”?")
+        #expect(Self.portuguese(
+            for: .press(try KeyCombo(key: "f4", modifiers: [.option])),
+            context: context(Self.calculator, element: nil)
+        ).hasPrefix("Apertar \(close)"))
+        #expect(Self.portuguese(
+            for: .press(try KeyCombo(key: "x", modifiers: [.control, .option, .shift])),
+            context: context(Self.calculator, element: nil)
+        ).hasPrefix("Apertar \(all)"))
+        #if os(Windows)
+        for (command, label) in [("cmd+up", "Ctrl+Home"), ("cmd+down", "Ctrl+End"),
+                                 ("cmd+q", "Alt+F4"), ("cmd+ctrl+f", "F11")] {
+            let action = try #require(Action(line: "press " + command))
+            #expect(Self.portuguese(for: action, context: context(Self.calculator, element: nil)).hasPrefix("Apertar " + label))
+        }
+        for key in ["m", "h"] {
+            let action = Action.press(try KeyCombo(key: key, modifiers: [.command]))
+            #expect(Self.portuguese(for: action, context: context(Self.calculator, element: nil)) == "Minimizar a janela em primeiro plano em Calculadora?")
+            #expect(ConfirmationQuestion.text(for: action, context: context(Self.calculator, element: nil), preferredLanguages: ["en-US"]) == "Minimise the foreground window in Calculadora?")
+        }
+        #endif
+    }
+
     @Test func clickNamesTheButton() {
         let button = element(.button, label: "Enviar", app: Self.browser)
         let question = Self.portuguese(

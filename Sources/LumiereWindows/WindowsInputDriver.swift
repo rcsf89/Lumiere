@@ -293,6 +293,38 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             if !inputs.isEmpty { try authorize(pointer: true, at: point); try send(inputs) }
         case let .press(combo):
             guard !UnverifiedUndoPolicy.isShortcut(combo) else { throw InputDispatchRefusal.unverifiedUndo }
+            if putsAway(combo) {
+                try authorize(pointer: false)
+                guard let foreground = foregroundWindow(), canMinimize(
+                    evidence: ActionWindowContext.current,
+                    foregroundPid: foreground.pid,
+                    foregroundToken: handleValue(foreground.handle),
+                    foregroundFrame: foreground.frame,
+                    foregroundClass: windowClass(foreground.handle)
+                ) else { throw InputDispatchRefusal.windowChanged }
+                // Recheck the scoped foreground after host and cancellation verification.
+                // Dispatch to that exact HWND, never send a window-manager key to
+                // whichever application happens to receive the next event.
+                try authorize(pointer: false)
+                guard let current = foregroundWindow(), current.handle == foreground.handle,
+                      current.isVisible, !IsIconic(current.handle),
+                      GetAncestor(current.handle, UINT(GA_ROOT)) == current.handle,
+                      canMinimize(
+                        evidence: ActionWindowContext.current, foregroundPid: current.pid,
+                        foregroundToken: handleValue(current.handle), foregroundFrame: current.frame,
+                        foregroundClass: windowClass(current.handle)
+                      ) else { throw InputDispatchRefusal.windowChanged }
+                // Refuse the actual HWND owner as well as an app hosted in that window.
+                var owner: DWORD = 0
+                guard GetWindowThreadProcessId(current.handle, &owner) != 0,
+                      owner != DWORD(GetCurrentProcessId()), GetForegroundWindow() == current.handle
+                      else { throw InputDispatchRefusal.windowChanged }
+                try verify()
+                guard ShowWindowAsync(current.handle, SW_MINIMIZE) else {
+                    throw LumiereError.system(operation: "input.minimizeWindow", code: lastWin32Error())
+                }
+                return
+            }
             let keys = try pressInputs(combo, agentTag: agentTag)
             try authorize(pointer: false)
             try send(keys)
@@ -379,6 +411,30 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case (.middle, true): return DWORD(MOUSEEVENTF_MIDDLEDOWN)
         case (.middle, false): return DWORD(MOUSEEVENTF_MIDDLEUP)
         }
+    }
+
+    /// Cmd+M and Cmd+H can minimise the verified window only; there is no app-wide hide.
+    /// Ctrl+M and Ctrl+H remain ordinary in-app commands.
+    static func putsAway(_ combo: KeyCombo) -> Bool {
+        combo.modifiers == [.command] && ["m", "h"].contains(combo.key)
+    }
+
+    /// The only window minimize may touch: the exact foreground window the verified-action
+    /// scope authorized for this step. Without that evidence, or if pid/token/frame no longer
+    /// match, refuse instead of minimizing whatever happens to be in front. The desktop and
+    /// taskbar are never targets.
+    static func canMinimize(evidence: ActionWindowEvidence?, foregroundPid: Int32,
+                            foregroundToken: Int, foregroundFrame: Rect,
+                            foregroundClass: String,
+                            ownPid: Int32 = ProcessInfo.processInfo.processIdentifier) -> Bool {
+        guard let evidence, foregroundPid > 0, foregroundToken != 0,
+              foregroundFrame.size.width > 0, foregroundFrame.size.height > 0,
+              !foregroundClass.isEmpty else { return false }
+        return foregroundPid == evidence.identity.pid
+            && foregroundPid != ownPid
+            && foregroundToken == evidence.identity.token
+            && foregroundFrame == evidence.identity.frame
+            && !["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(foregroundClass)
     }
 
     /// Commands whose Mac chord is another one on Windows, not the same key with Ctrl. The rest of the app, the safety

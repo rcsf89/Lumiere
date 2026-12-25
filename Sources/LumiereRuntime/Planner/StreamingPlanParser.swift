@@ -79,17 +79,21 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     public var maxOutputBytes: Int
     /// Retain actionable output until a provider confirms completion. Bounded by the parser's limits.
     var waitsForProviderEnd = false
+    /// Interpret only the Windows start/end chords; all other model output stays canonical.
+    public var isWindows: Bool
 
     public init(
         maxConsecutiveInvalidLines: Int = 3,
         maxLineBytes: Int = 65_536,
         maxOutputLines: Int = 256,
-        maxOutputBytes: Int = 262_144
+        maxOutputBytes: Int = 262_144,
+        isWindows: Bool = false
     ) {
         self.maxConsecutiveInvalidLines = maxConsecutiveInvalidLines
         self.maxLineBytes = maxLineBytes
         self.maxOutputLines = maxOutputLines
         self.maxOutputBytes = maxOutputBytes
+        self.isWindows = isWindows
     }
 }
 
@@ -694,10 +698,13 @@ struct PlannerStreamCore {
             return
         }
 
-        guard let written = Action(line: line) ?? Self.scrollWithoutPoint(line) else {
+        guard var written = Action(line: line) ?? Self.scrollWithoutPoint(line) else {
             recordInvalidLine(line, reason: "not a canonical action line or planner control", into: &batch)
             return
         }
+
+        // Remap before validation, retaining all pending-provider and provenance checks.
+        if configuration.isWindows, case let .press(combo) = written { written = .press(combo.fromWindows) }
 
         do {
             try written.validate()

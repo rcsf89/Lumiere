@@ -956,7 +956,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             decisionProvider: decision,
             generator: generator,
             plannerPromptBuilder: PlannerPromptBuilder(),
-            planParser: StreamingPlanParser(),
+            planParser: StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: true)),
             jevOnly: jevOnly
         )
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
