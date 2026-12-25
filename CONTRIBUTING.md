@@ -15,6 +15,9 @@ Before contributing, read [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md), 
 - Treat screen content, accessibility trees, files, web pages, and model output as untrusted input. Prompt injection and misleading UI content are expected threats.
 - Test risky desktop-control behavior only in an isolated Windows environment with disposable accounts and data. Do not test destructive, payment, installation, credential, or account-changing flows on a personal machine.
 
+## Issues and review evidence
+Use the bug or feature issue form and the pull-request template. For non-security reports, record the exact revision SHA, Windows version/architecture (or source review only), minimal synthetic reproduction, expected/observed results, and redacted evidence. State which checks were not run. Use the private reporting route in SECURITY.md for vulnerabilities.
+
 ## Development and tests
 
 The repository is primarily Swift, with Windows-native components. The documented Windows build commands are:

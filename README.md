@@ -4,7 +4,7 @@ A personal assistant for Windows, under development. Priorities: European Portug
 
 ## Status
 
-The previous revision passed the Windows build and 4,081 automated tests, with one exclusion. The renaming still requires full regression testing and Windows QA. There is no approved final distribution. GitHub Actions must remain disabled.
+The previous revision passed the Windows build and 4,081 automated tests, with one exclusion. The renaming still requires full regression testing and Windows QA. This development source is intended for code review and explicitly authorized, isolated QA, not a stable release or a validated Windows installer. There is no approved final distribution. GitHub Actions must remain disabled.
 
 Voice status: local Windows WinRT/SAPI `pt-PT` text-to-speech is the local speech output. Dictation currently requires an explicitly enabled remote provider (Azure AI Speech or an OpenAI-compatible transcription endpoint) outside local-only mode; explicitly enabled Azure speech or dictation takes precedence over the local voice or the configured provider's dictation. Local Whisper speech-to-text is not included in the normal build, and its folder/profile controls are hidden or disabled; any stored preference has no effect.
 

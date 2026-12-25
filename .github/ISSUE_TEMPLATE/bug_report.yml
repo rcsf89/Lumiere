@@ -1,0 +1,56 @@
+name: Windows preview bug
+description: Report a non-security problem with a minimal, safe reproduction.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Lumière is development source, not a stable release or a validated installer. Full Windows QA is incomplete.
+        For a vulnerability or potential data exposure, follow SECURITY.md instead of reporting details publicly.
+        Use only authorized, isolated QA and synthetic/disposable data. Opening the app, starting a VM, running a test, installing, or publishing is not implicitly authorized by this issue form.
+        Never include credentials, tokens, private paths, device or account identifiers, personal data, unredacted logs, screenshots, or recordings.
+  - type: input
+    id: revision
+    attributes:
+      label: Revision
+      description: Exact tested commit SHA (or the reviewed SHA for source-only findings).
+      placeholder: Full commit SHA
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Windows version and architecture
+      description: Include Windows version/build, architecture and relevant toolchain version, or say source review only. Do not include your PC name or account details.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Describe the smallest safe synthetic example or steps, including relevant settings without keys or private data. Do not repeat risky actions.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and observed behavior
+      description: Explain what should happen and exactly what happened. Include a redacted error message if useful.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: QA results and evidence
+      description: State the checks actually run, their outcomes or exit codes, and checks not run. Supply only synthetic/redacted evidence; say "not run" for source-only observations. A build or syntax check does not prove end-to-end behavior.
+    validations:
+      required: true
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: Reporting boundaries
+      options:
+        - label: This is not a public vulnerability report; I have removed secrets and all private data.
+          required: true
+        - label: Any executed checks were explicitly authorized, used disposable data, and did not publish releases or enable GitHub Actions.
+          required: true
