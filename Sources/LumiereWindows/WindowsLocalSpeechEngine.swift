@@ -12,6 +12,32 @@ enum WindowsLocalSpeechEngine: String, CaseIterable {
     static let key = "Lumiere.Windows.localSpeechEngine.v1"
     static var runtimeAvailable: Bool { lumiere_stt_static_available() == 1 }
     static var savedRaw: String { UserDefaults.standard.string(forKey: key) ?? Self.whisper.rawValue }
+
+    /// Pure per-engine availability for Settings labels. Eligibility is not
+    /// readiness: model files are still verified only when dictation starts.
+    /// An absent preference keeps the historical Whisper default; a present
+    /// unknown value selects nothing and never falls back to another engine.
+    struct Resolution: Equatable {
+        let whisperAvailable: Bool
+        let parakeetAvailable: Bool
+        let fluidAvailable: Bool
+        let selected: WindowsLocalSpeechEngine?
+        func isAvailable(_ engine: WindowsLocalSpeechEngine) -> Bool {
+            switch engine {
+            case .whisper: return whisperAvailable
+            case .parakeet: return parakeetAvailable
+            case .fluid: return fluidAvailable
+            }
+        }
+        var selectedAvailable: Bool { selected.map(isAvailable) ?? false }
+    }
+    static func resolve(savedRaw: String?, whisperEligible: Bool,
+                        transducerRuntime: Bool) -> Resolution {
+        Resolution(whisperAvailable: whisperEligible,
+                   parakeetAvailable: transducerRuntime,
+                   fluidAvailable: transducerRuntime,
+                   selected: savedRaw.map { Self(rawValue: $0) } ?? .whisper)
+    }
     static func canSelect(_ raw: String) -> Bool {
         guard let value = Self(rawValue: raw) else { return false }
         return value == .whisper || runtimeAvailable

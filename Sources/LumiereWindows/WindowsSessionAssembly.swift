@@ -1248,9 +1248,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "hasApiKey": hasApiKey,
             "shareForDecision": shareForDecision,
             "sttEnabled": speech != nil,
-            // A packaged adapter exists. Approval and model checks still run
-            // on an explicit listen; opening Settings never opens a microphone.
-            "offlinePortugalDictationAvailable": WindowsLocalSpeechEngine.decoder(whisper: offlinePortugalDecoder) != nil,
+            // Per-engine eligibility, never the saved engine's availability
+            // reused as Whisper's. Approval/model checks still run on an
+            // explicit listen; opening Settings never opens a microphone.
+            "localWhisperAvailable": offlinePortugalDecoder != nil,
+            "localParakeetAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
+            "localFluidAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "localSpeechEngine": WindowsLocalSpeechEngine.savedRaw,
             "localTransducerRuntimeAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "sttModel": speech?.model ?? "",

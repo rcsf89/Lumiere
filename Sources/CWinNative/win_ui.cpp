@@ -280,7 +280,7 @@ struct UiEngine {
     std::string goModelsPending, goModelsLoadedID;
     std::vector<std::string> goModels;
     HWND settingsPolicyLabel = nullptr, settingsPolicyCombo = nullptr;
-    bool offlinePortugalDictationAvailable = false; // Eligible, not yet prepared.
+    bool localEngineAvailable[3] = {false,false,false}; // Per-engine eligible, not yet prepared.
     bool localOnly = true; // No remote option until explicitly selected.
     HWND settingsProvider = nullptr;   // coss::Select trigger (owner-drawn)
     HWND settingsBaseURL = nullptr;    // EDIT child
@@ -3375,7 +3375,10 @@ void populateLocalEngine(UiEngine* e,const std::string& json) {
         return static_cast<int>(ix);
     };
     int selected=-1;
-    const wchar_t* const labels[]={e->offlinePortugalDictationAvailable ? L"Whisper" : L"Whisper (indispon\u00edvel)",L"Parakeet V3",L"Fluid Speech Pro"};
+    const wchar_t* const labels[]={
+        e->localEngineAvailable[0] ? L"Whisper" : L"Whisper (indispon\u00edvel)",
+        e->localEngineAvailable[1] ? L"Parakeet V3" : L"Parakeet V3 (indispon\u00edvel)",
+        e->localEngineAvailable[2] ? L"Fluid Speech Pro" : L"Fluid Speech Pro (indispon\u00edvel)"};
     for (int i=0;i<(e->localTransducerRuntime ? 3 : 1);++i) {
         int ix=add(labels[i],i);
         if (ix<0) return;
@@ -3456,7 +3459,9 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int vIdx = azureVoiceIndexForId(jsonGetString(json, "azureSpeechVoice", "pt-PT-RaquelNeural"));
         SendMessageW(e->settingsAzureVoice, CB_SETCURSEL, vIdx, 0);
     }
-    e->offlinePortugalDictationAvailable = jsonGetBool(json,"offlinePortugalDictationAvailable",false);
+    e->localEngineAvailable[0] = jsonGetBool(json,"localWhisperAvailable",false);
+    e->localEngineAvailable[1] = jsonGetBool(json,"localParakeetAvailable",false);
+    e->localEngineAvailable[2] = jsonGetBool(json,"localFluidAvailable",false);
     populateLocalEngine(e,json);
     setEditTextUtf8(e->settingsWhisperDir, jsonGetString(json, "whisperModelDirectory", ""));
     if (e->settingsWhisperModel) {
@@ -4001,12 +4006,17 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     };
     const bool azureTtsOn = !e->localOnly && switchOn(e->settingsAzureEnabled);
     const bool azureSttOn = !e->localOnly && switchOn(e->settingsAzureSttEnabled);
+    const LRESULT dictationEngine = selectedLocalEngine(e);
+    const bool dictationAvailable = dictationEngine >= 0 && dictationEngine < 3 &&
+                                    e->localEngineAvailable[dictationEngine];
     const wchar_t* dictationHint = e->localOnly
-        ? (e->offlinePortugalDictationAvailable && selectedLocalEngine(e) != 0
-               ? L"Ditado PT-PT: verifica o modelo ao iniciar."
-               : e->offlinePortugalDictationAvailable
-                     ? L"Modelo inclu\u00eddo; verificado ao ditar."
-                     : L"Sem ditado local. Podes escrever.")
+        ? (dictationEngine < 0
+               ? L"Motor guardado indispon\u00edvel. Escolhe um motor ou escreve."
+               : !dictationAvailable
+                     ? L"Motor selecionado indispon\u00edvel. Podes escrever."
+                     : dictationEngine == 0
+                           ? L"Modelo inclu\u00eddo; verificado ao ditar."
+                           : L"Ditado PT-PT: verifica o modelo ao iniciar.")
         : azureSttOn ? L"Ditado pelo Azure (prioridade)."
         : isLocalPreset(e->selectedProvider) ? L"Para ditado local, escolhe o modo local."
         : e->settingsSttEnabled && IsWindowEnabled(e->settingsSttEnabled) ? L"Ditado pelo fornecedor configurado."
@@ -4026,7 +4036,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
         !e->localOnly ? L"Sem ditado local nesta vers\u00e3o." :
         localEngine>0 ? L"Outro motor selecionado." :
         localEngine==CB_ERR ? L"Motor guardado indispon\u00edvel." :
-        e->offlinePortugalDictationAvailable ? L"Modelo inclu\u00eddo; verificado ao ditar."
+        e->localEngineAvailable[0] ? L"Modelo inclu\u00eddo; verificado ao ditar."
                                              : L"Indispon\u00edvel nesta vers\u00e3o. Prefer\u00eancias guardadas; podes escrever.");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
