@@ -323,3 +323,38 @@ cancellation, model limits and representative PT-PT utterances with the
 approved engine. Language preference is not measured recognition quality.
 No actual hotkeys, models, application, VM or new third-party SDK were
 used in this review; no earlier authorisation gate is waived.
+
+## Addendum: invocation composer clipboard lifetime - 21:01 UTC
+
+Local range `16116c190a83fe6afd8ac247356642ce627ce884..78e7d7ac2a8f4a93e9f0eab5f8e6732416d31714`.
+
+- `0ab71a1` (worker revision 83aed3d) ties an explicit local paste to
+  the original focused composer, lifetime generation, exact draft and
+  selection, with a second check after delayed clipboard rendering
+  completes. Nested operations and reentrant submission are fenced.
+  A partial replacement is verified; rollback is limited to a plausible
+  truncated prefix in the same editor lifetime, while an ambiguous
+  newer draft is left visible and unverified. Worker-recorded evidence:
+  five C++ static_assert fixtures, 20 source checks, MSVC and clang-cl
+  syntax-only success and Swift frontend parse of the updated policy
+  test source. No live clipboard operation was tested.
+- `78e7d7a` (worker revision 6a94555) follows the independent review's
+  discovery of a new-generation edge: a separate explicit paste in a
+  reopened, focused composer while an older clipboard transaction
+  still holds the guard is now refused for that new draft without
+  another clipboard read. The earlier renderer cannot clear that
+  refusal, and submission stays blocked until a fresh edit or
+  verified paste. Ten additional source checks passed; the same five
+  compile-time fixtures were reevaluated, and MSVC/clang-cl syntax-only
+  checks passed. Independent review was favourable after this
+  follow-up. The repeated assertions are not new independent tests.
+
+The [composer clipboard QA](../windows-host-lifetime.md) describes the
+ordinary, delayed-rendering, changed-selection, close/reopen, nested and
+partial-replacement cases. In a separately authorised Windows GUI fixture
+with host clipboard sharing disabled, use only dummy data and verify
+those cases, Stop/Escape, direct Unicode entry and preservation of
+clipboard formats. No paste transaction, latency, native undo retention
+or arbitrary third-party mutation guarantee is established.
+No real clipboard contents, application or VM were opened in this round;
+repository execution and physical validation remain pending.
