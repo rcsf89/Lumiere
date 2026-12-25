@@ -3,6 +3,22 @@ import Testing
 import LumiereCore
 @testable import LumiereWindows
 
+@Suite("Windows wheel distances")
+struct WindowsWheelDistanceTests {
+    @Test(arguments: [(-400.0, -480), (400.0, 480), (-50.0, -60), (0.0, 0), (-1e9, -1_000_000), (1e9, 1_000_000)])
+    func boundedDistances(_ points: Double, _ expected: Int) {
+        let deltas = WindowsInputDriver.wheelDeltas(points)
+        #expect(deltas.reduce(0) { $0 + Int($1) } == expected)
+        #expect(deltas.allSatisfy { abs(Int($0)) <= 32_767 && $0 != 0 })
+    }
+
+    @Test func nonFinite() {
+        #expect(WindowsInputDriver.wheelDeltas(.nan).isEmpty)
+        #expect(WindowsInputDriver.wheelDeltas(.infinity).isEmpty)
+        #expect(WindowsInputDriver.wheelDeltas(-.infinity).isEmpty)
+    }
+}
+
 @Suite("WindowsInputDriver.virtualKey")
 struct WindowsVirtualKeyTests {
     @Test("letters map to VK_A...VK_Z")

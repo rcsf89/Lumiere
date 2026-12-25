@@ -268,16 +268,10 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case let .scroll(at: point, dx, dy):
             try authorize(pointer: true, at: point)
             try move(to: point)
-            var inputs: [INPUT] = []
-            let clampedDy = min(max(dy, -10_000), 10_000)
-            let clampedDx = min(max(dx, -10_000), 10_000)
-            if clampedDy != 0 {
-                // Positive dy scrolls down (Windows wheel delta is negative for that).
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: Int32(-clampedDy * 120), agentTag: agentTag))
-            }
-            if clampedDx != 0 {
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
-            }
+            let vertical = wheelDeltas(dy)
+            let horizontal = wheelDeltas(-dx)
+            let inputs = vertical.map { mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: $0, agentTag: agentTag) }
+                + horizontal.map { mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: $0, agentTag: agentTag) }
             if !inputs.isEmpty { try authorize(pointer: true, at: point); try send(inputs) }
         case let .press(combo):
             guard !UnverifiedUndoPolicy.isShortcut(combo) else { throw InputDispatchRefusal.unverifiedUndo }
@@ -293,6 +287,18 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
             if !inputs.isEmpty { try authorize(pointer: false); try send(inputs) }
         }
+    }
+
+    /// Scroll distances are points, negative towards the end. A wheel notch (120) is about 100 points.
+    /// Bound individual messages to signed 16-bit deltas, and reject non-finite planner values.
+    static func wheelDeltas(_ points: Double) -> [Int32] {
+        guard points.isFinite else { return [] }
+        let limit = 32_767
+        let total = Int(min(max(points * 1.2, -1_000_000), 1_000_000))
+        guard total != 0 else { return [] }
+        let full = Array(repeating: Int32(total.signum() * limit), count: abs(total) / limit)
+        let remainder = Int32(total % limit)
+        return remainder == 0 ? full : full + [remainder]
     }
 
     private static func move(to point: Point) throws {

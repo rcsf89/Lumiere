@@ -74,6 +74,16 @@ private func testClock(language: String = "pt-BR", uses24Hour: Bool = true, tabl
                 uses24Hour: { uses24Hour }, places: PlaceNames(identifiers: identifiers, zoneTable: { table }))
 }
 
+#if os(Windows) || os(Linux)
+@Suite("Windows and Linux clock locale")
+struct LocalClockFormatTests {
+    @Test(arguments: [("pt-PT", true), ("pt-BR", true), ("en-GB", true), ("en-US", false)])
+    func preferredLanguageDeterminesClock(_ language: String, _ expected: Bool) {
+        #expect(SpokenClock.uses24Hour(languages: [language, "en-US"]) == expected)
+    }
+}
+#endif
+
 @Suite("Spoken clock: what is a question")
 struct ClockQuestionTests {
     @Test(arguments: [

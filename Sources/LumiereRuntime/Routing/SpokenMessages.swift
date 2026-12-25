@@ -328,6 +328,14 @@ public enum SpokenMessages: Sendable {
         _ error: Error,
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String? {
+        if error is GenerationCutOff || (error as? ChatGPTSubscriptionError) == .cutResponse {
+            if isEuropeanPortuguese(preferredLanguages) {
+                return "A resposta do modelo terminou antes de estar completa."
+            }
+            return isPortuguese(preferredLanguages)
+                ? "A resposta do modelo terminou antes de estar completa."
+                : "The model stopped before the response was complete."
+        }
         if LocalModelProxyPolicy.rejected(error) {
             return appText("O pedido local não foi enviado: o processo tem um proxy configurado. Abre o Lumière num ambiente sem proxy para usar o modelo local.",
                            "The local request was not sent: this process has a proxy configured. Start Lumière in an environment without a proxy to use the local model.",

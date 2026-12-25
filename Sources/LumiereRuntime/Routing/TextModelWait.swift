@@ -118,6 +118,7 @@ public struct TextModelCallReport: Hashable, Sendable {
 
     /// A short tag for an error: its kind and HTTP status, never its message (which can quote a server).
     public static func kind(of error: Error) -> String {
+        if error is GenerationCutOff || (error as? ChatGPTSubscriptionError) == .cutResponse { return "response-cut" }
         guard let error = error as? LumiereError else { return "other" }
         return switch error {
         case let .http(status, _): "http-\(status)"
@@ -177,6 +178,9 @@ enum TextModelWait {
                         group.addTask {
                             for try await event in upstream {
                                 guard await progress.record(event, at: clock.now()) else { return }
+                                if case let .finished(usage) = event, usage.wasCut == true {
+                                    throw GenerationCutOff()
+                                }
                                 continuation.yield(event)
                             }
                             await progress.finish()
@@ -263,7 +267,7 @@ enum TextModelWait {
                 reasoningEffort = usage.reasoningEffort
                 cachedInputTokens = usage.cachedInputTokens
                 outputTokens = usage.outputTokens
-                completed = true
+                completed = usage.wasCut != true
             case .textDelta:
                 break
             }
