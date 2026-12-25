@@ -558,13 +558,13 @@ public struct OnboardingStateStore: Sendable {
     }
 
     public func loadIfPresent() throws -> OnboardingState? {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
-        let data: Data
+        let data: Data?
         do {
-            data = try Data(contentsOf: fileURL)
+            data = try LocalStateRead.ifPresent(fileURL)
         } catch {
             throw LumiereError.decoding("Failed to read onboarding state")
         }
+        guard let data else { return nil }
         return try Self.decode(data)
     }
 

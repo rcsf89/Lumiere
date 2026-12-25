@@ -1343,13 +1343,10 @@ public struct ConfigurationStore: Sendable {
 
     /// Reads, scans for plaintext secrets, strictly decodes, and validates `ProvidersConfiguration`.
     public func load() throws -> ProvidersConfiguration {
-        let data: Data
-        do {
-            data = try Data(contentsOf: fileURL)
-        } catch {
+        guard let configuration = try loadIfPresent() else {
             throw LumiereError.decoding("Failed to read providers configuration")
         }
-        return try Self.decode(data)
+        return configuration
     }
 
     /// Strictly decodes and validates raw JSON configuration data (usable without filesystem I/O).
@@ -1399,11 +1396,16 @@ public struct ConfigurationStore: Sendable {
         return copy
     }
 
-    /// Returns the loaded configuration if the file exists, or `nil` when missing.
+    /// Returns the loaded configuration or nil only on a confirmed missing-file
+    /// error. Inaccessible, unreadable and invalid files remain errors.
     public func loadIfPresent() throws -> ProvidersConfiguration? {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return nil
+        let data: Data?
+        do {
+            data = try LocalStateRead.ifPresent(fileURL)
+        } catch {
+            throw LumiereError.decoding("Failed to read providers configuration")
         }
-        return try load()
+        guard let data else { return nil }
+        return try Self.decode(data)
     }
 }

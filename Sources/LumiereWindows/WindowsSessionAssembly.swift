@@ -1388,6 +1388,16 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 "O fornecedor foi guardado, mas não foi possível confirmar a gravação das preferências.", ok: flushed)
         }
         await stop()
+        // A fresh install is allowed to create defaults. A corrupt, inaccessible
+        // or newer-version file is not an empty configuration: refuse to erase
+        // it, without reviving the old session or any consent revoked above.
+        var configuration: ProvidersConfiguration
+        do {
+            configuration = try configurationStore.loadIfPresent() ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
+        } catch {
+            uiHost?.settingsSetTestResult(message: "Não foi possível ler a configuração guardada. O ficheiro foi preservado; restaura uma cópia válida antes de guardar novamente.", ok: false)
+            return
+        }
         // The native UI omits this field when it was not explicitly changed.
         // Validate it before any settings change and save only after a
         // successful configuration write. A prior missing token is retained.
@@ -1425,7 +1435,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             let entries = rawWords.split(whereSeparator: { $0 == "," || $0.isNewline }).map(String.init)
             PersonalWords(entries).save()
         }
-        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
         let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
         // Without the person's yes to the risk nothing about the provider changes.
         let label = Self.stringValue(object, "providerType")
