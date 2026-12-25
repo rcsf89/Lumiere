@@ -51,7 +51,15 @@ typedef void (*lumiere_uia_event_callback)(
     const char* runtime_id,
     void* context
 );
-void* lumiere_uia_events_start(int32_t target_pid, lumiere_uia_event_callback callback, void* context);
+// start consumes the callback-context retain, releasing it exactly once
+// through release_context even on failure. A non-null context requires a
+// release handler; without one, no ownership is transferred. A live handle
+// separately owns the watcher. stop consumes that handle once, closes new
+// callback admission and requests worker cleanup. An already admitted
+// callback may finish; worker/context lifetime extends past a join timeout.
+typedef void (*lumiere_uia_event_release_context)(void* context);
+void* lumiere_uia_events_start(int32_t target_pid, lumiere_uia_event_callback callback,
+                              void* context, lumiere_uia_event_release_context release_context);
 void lumiere_uia_events_stop(void* handle);
 
 int lumiere_uia_perform(const char* runtime_id, const char* action);

@@ -631,8 +631,7 @@ private final class ChangeEventBox: @unchecked Sendable {
     private let lock = NSLock()
     private var terminated = false
     private var handle: UnsafeMutableRawPointer?
-    /// Set at the end of `init` once every stored property exists.
-    private var context: UnsafeMutableRawPointer!
+
     private let continuation: AsyncStream<AccessibilityChange>.Continuation
     private let isOwnWindow: @Sendable (Int32) -> Bool
     private let scopedApp: AppRef?
@@ -647,21 +646,31 @@ private final class ChangeEventBox: @unchecked Sendable {
         self.continuation = continuation
         self.isOwnWindow = isOwnWindow
         self.scopedApp = scopedApp
-        self.context = Unmanaged.passRetained(self).toOpaque()
     }
 
-    /// Starts the WinEvent watcher. If the stream already terminated (the
-    /// consumer cancelled before this ran), the fresh handle is stopped
-    /// immediately instead of leaking the hook thread.
+    /// Starts the WinEvent watcher. The native start consumes one retain on
+    /// every outcome and releases it only once the hook worker and caller
+    /// are done. Termination during startup does not release that retain:
+    /// the returned orphan handle is stopped outside the lock.
     func start(targetPid: Int32) {
-        let handle = lumiere_uia_events_start(targetPid, Self.callback, context)
+        guard lock.withLock({ !terminated }) else { return }
+        let context = Unmanaged.passRetained(self).toOpaque()
+        let started = lumiere_uia_events_start(targetPid, Self.callback, context, Self.releaseContext)
         let orphaned = lock.withLock { () -> UnsafeMutableRawPointer? in
-            if terminated { return handle }
-            self.handle = handle
+            if terminated { return started }
+            self.handle = started
             return nil
         }
         if let orphaned {
             lumiere_uia_events_stop(orphaned)
+        }
+        // A failed start must not leave the consumer waiting for events.
+        if started == nil { continuation.finish() }
+    }
+
+    private static let releaseContext: lumiere_uia_event_release_context = { context in
+        if let context {
+            Unmanaged<ChangeEventBox>.fromOpaque(context).release()
         }
     }
 
@@ -671,7 +680,7 @@ private final class ChangeEventBox: @unchecked Sendable {
     }
 
     private func deliver(kind: Int, pid: Int32) {
-        guard !isOwnWindow(pid) else { return }
+        guard lock.withLock({ !terminated }), !isOwnWindow(pid) else { return }
         let changeKind: AccessibilityChange.Kind
         switch kind {
         case 0: changeKind = .treeChanged
@@ -682,7 +691,11 @@ private final class ChangeEventBox: @unchecked Sendable {
         case 5: changeKind = .applicationActivated
         default: return
         }
-        continuation.yield(AccessibilityChange(kind: changeKind, app: appRef(forPid: pid), at: Date()))
+        let app = appRef(forPid: pid)
+        guard lock.withLock({ !terminated }) else { return }
+        // Never hold the box lock while yielding: onTermination can execute
+        // synchronously. A concurrent stream termination discards the yield.
+        continuation.yield(AccessibilityChange(kind: changeKind, app: app, at: Date()))
     }
 
     private func appRef(forPid pid: Int32) -> AppRef? {
@@ -693,21 +706,19 @@ private final class ChangeEventBox: @unchecked Sendable {
         return app
     }
 
-    /// Stops the WinEvent watcher and releases the unmanaged retain. Runs
-    /// from `continuation.onTermination`; safe against double invocation.
+    /// Close delivery and consume the native handle once. The native owner
+    /// releases the callback context after worker cleanup, including stop
+    /// from a callback, startup races or a bounded wait that times out.
     func terminate() {
-        var shouldRelease = false
         let handle = lock.withLock { () -> UnsafeMutableRawPointer? in
             if terminated { return nil }
             terminated = true
-            shouldRelease = true
-            return self.handle
+            let current = self.handle
+            self.handle = nil
+            return current
         }
         if let handle {
             lumiere_uia_events_stop(handle)
-        }
-        if shouldRelease {
-            Unmanaged<ChangeEventBox>.fromOpaque(context).release()
         }
     }
 }

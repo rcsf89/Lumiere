@@ -3,6 +3,7 @@
 // so every UIA call lives here and Swift sees only JSON and integer codes.
 
 #include "lumiere_uia.h"
+#include "uia_event_lifetime.h"
 
 #include <windows.h>
 #include <UIAutomation.h>
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -914,28 +916,61 @@ std::string lowercased(const char* text) {
 // calls (it would stall every queued UI event).
 
 struct UiEventWatcher {
+    explicit UiEventWatcher(lumiere_uia_event_lifetime::ContextOwner&& context,
+                            lumiere_uia_event_callback deliver,int32_t pid) noexcept
+        : lifetime(std::move(context)),callback(deliver),targetPid(pid) {}
+    ~UiEventWatcher() {
+        if (thread) CloseHandle(thread);
+        if (readyEvent) CloseHandle(readyEvent);
+        if (stopEvent) CloseHandle(stopEvent);
+    }
+
+    lumiere_uia_event_lifetime::Lifetime lifetime;
     DWORD threadId = 0;
     HANDLE thread = nullptr;
     HANDLE readyEvent = nullptr;
+    HANDLE stopEvent = nullptr;
+    std::atomic<bool> started{false};
+    // Only the installing worker owns or mutates these handles.
     HWINEVENTHOOK hookObjectRange = nullptr;  // EVENT_OBJECT_CREATE..EVENT_OBJECT_VALUECHANGE
     HWINEVENTHOOK hookForeground = nullptr;   // EVENT_SYSTEM_FOREGROUND
-    lumiere_uia_event_callback callback = nullptr;
-    void* context = nullptr;
-    int32_t targetPid = 0;
+    const lumiere_uia_event_callback callback;
+    const int32_t targetPid;
     long long lastReorderMs = -100000;  // steady-clock ms of last kind-0 emit
 };
 
-std::mutex g_eventRegistryMutex;
-std::unordered_map<HWINEVENTHOOK, UiEventWatcher*> g_eventRegistry;
+// The public handle and worker argument each own a separate reference.
+// Even if waiting for the worker times out or stop is reentrant from its
+// callback, its state, events and Swift context cannot be freed underneath it.
+using UiEventOwner=std::shared_ptr<UiEventWatcher>;
+
+void requestWatcherStop(UiEventWatcher& watcher) {
+    watcher.lifetime.requestStop();
+    if (watcher.stopEvent) SetEvent(watcher.stopEvent);
+}
+
+struct WatcherRegistry {
+    std::mutex mutex;
+    std::unordered_map<HWINEVENTHOOK,UiEventWatcher*> watchers;
+};
+
+// A stalled worker can outlive a caller's bounded stop and still finish
+// during process shutdown. Keep one registry alive until the process exits,
+// not a destructible global mutex/map that this worker could use too late.
+WatcherRegistry& eventRegistry() {
+    static auto* registry=new WatcherRegistry;
+    return *registry;
+}
 
 void CALLBACK uiEventProc(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD idEventThread, DWORD msEventTime) {
     UiEventWatcher* watcher = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_eventRegistryMutex);
-        auto it = g_eventRegistry.find(hook);
-        if (it != g_eventRegistry.end()) watcher = it->second;
+        auto& registry=eventRegistry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        auto it=registry.watchers.find(hook);
+        if (it!=registry.watchers.end()) watcher=it->second;
     }
-    if (!watcher || !watcher->callback) return;
+    if (!watcher || !watcher->callback || !watcher->lifetime.admitsCallback()) return;
 
     int kind = -1;
     switch (event) {
@@ -974,34 +1009,73 @@ void CALLBACK uiEventProc(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idObj
         GetWindowThreadProcessId(hwnd, &pid);
     }
     if (pid == 0 && watcher->targetPid > 0) pid = static_cast<DWORD>(watcher->targetPid);
-    watcher->callback(kind, static_cast<int32_t>(pid), nullptr, watcher->context);
+    // No registry lock spans Swift. A callback admitted before Stop can
+    // finish, including an onTermination that calls Stop on this thread.
+    if (!watcher->lifetime.admitsCallback()) return;
+    watcher->callback(kind,static_cast<int32_t>(pid),nullptr,watcher->lifetime.context());
 }
 
 DWORD WINAPI uiEventThreadProc(LPVOID param) {
-    UiEventWatcher* watcher = static_cast<UiEventWatcher*>(param);
-    const DWORD idProcess = watcher->targetPid > 0 ? static_cast<DWORD>(watcher->targetPid) : 0;
-    const DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-    watcher->hookObjectRange = SetWinEventHook(
-        EVENT_OBJECT_CREATE, EVENT_OBJECT_VALUECHANGE, nullptr, uiEventProc, idProcess, 0, flags);
-    watcher->hookForeground = SetWinEventHook(
-        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, uiEventProc, idProcess, 0, flags);
-    {
-        std::lock_guard<std::mutex> lock(g_eventRegistryMutex);
-        if (watcher->hookObjectRange) g_eventRegistry[watcher->hookObjectRange] = watcher;
-        if (watcher->hookForeground) g_eventRegistry[watcher->hookForeground] = watcher;
-    }
-    SetEvent(watcher->readyEvent);
+    // The creator transfers this independent shared owner before starting
+    // the thread. It survives the installing loop, callbacks and unhooking.
+    std::unique_ptr<UiEventOwner> ownership(static_cast<UiEventOwner*>(param));
+    UiEventWatcher* watcher=ownership->get();
+    const DWORD idProcess=watcher->targetPid>0 ? static_cast<DWORD>(watcher->targetPid) : 0;
+    const DWORD flags=WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    try {
+        MSG message{};
+        PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE);
+        if (watcher->lifetime.admitsCallback()) {
+            watcher->hookObjectRange=SetWinEventHook(
+                EVENT_OBJECT_CREATE,EVENT_OBJECT_VALUECHANGE,nullptr,uiEventProc,idProcess,0,flags);
+            if (watcher->lifetime.admitsCallback())
+                watcher->hookForeground=SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,nullptr,uiEventProc,idProcess,0,flags);
+            auto& registry=eventRegistry();
+            std::lock_guard<std::mutex> lock(registry.mutex);
+            if (watcher->lifetime.admitsCallback()) {
+                if (watcher->hookObjectRange) registry.watchers[watcher->hookObjectRange]=watcher;
+                if (watcher->hookForeground) registry.watchers[watcher->hookForeground]=watcher;
+            }
+        }
+        watcher->started.store(watcher->lifetime.admitsCallback() &&
+            (watcher->hookObjectRange || watcher->hookForeground));
+        SetEvent(watcher->readyEvent);
 
-    MSG message;
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        // A stop event cannot be lost before the message queue exists or
+        // sent to a different thread with a reused thread id.
+        while (watcher->started.load() && watcher->lifetime.admitsCallback()) {
+            const DWORD ready=MsgWaitForMultipleObjectsEx(
+                1,&watcher->stopEvent,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            if (ready!=WAIT_OBJECT_0+1) break; // stop event or wait failure
+            while (watcher->lifetime.admitsCallback() &&
+                PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
+                if (!watcher->lifetime.admitsCallback()) break;
+                if (message.message==WM_QUIT) {
+                    watcher->lifetime.requestStop();
+                    break;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    } catch (...) {
+        // Partial registration/allocation failure follows the same cleanup.
     }
+
+    watcher->lifetime.requestStop();
+    watcher->started.store(false);
+    SetEvent(watcher->readyEvent); // also wake a caller on early failure
+    {
+        auto& registry=eventRegistry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        if (watcher->hookObjectRange) registry.watchers.erase(watcher->hookObjectRange);
+        if (watcher->hookForeground) registry.watchers.erase(watcher->hookForeground);
+    }
+    // Unhook only on the installing thread; callbacks have no new admission.
     if (watcher->hookObjectRange) UnhookWinEvent(watcher->hookObjectRange);
     if (watcher->hookForeground) UnhookWinEvent(watcher->hookForeground);
-    watcher->hookObjectRange = nullptr;
-    watcher->hookForeground = nullptr;
-    return 0;
+    return 0; // the worker owner releases only after cleanup
 }
 
 // No locks span a COM call. Check on the calling thread after resolving the
@@ -1319,52 +1393,50 @@ int lumiere_uia_is_descendant_of(const char* ancestor_runtime_id, const char* de
     }
 }
 
-void* lumiere_uia_events_start(int32_t target_pid, lumiere_uia_event_callback callback, void* context) {
+void* lumiere_uia_events_start(int32_t target_pid,lumiere_uia_event_callback callback,
+                               void* context,lumiere_uia_event_release_context release_context) {
+    // Consume this retain on every outcome, even an invalid callback,
+    // allocation failure, or worker startup timeout.
+    lumiere_uia_event_lifetime::ContextOwner ownedContext(context,release_context);
+    if (!callback || (context && !release_context)) return nullptr;
     try {
-        if (!callback) return nullptr;
-        auto* watcher = new UiEventWatcher();
-        watcher->callback = callback;
-        watcher->context = context;
-        watcher->targetPid = target_pid;
-        watcher->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!watcher->readyEvent) {
-            delete watcher;
-            return nullptr;
-        }
-        watcher->thread = CreateThread(nullptr, 0, uiEventThreadProc, watcher, 0, &watcher->threadId);
+        (void)eventRegistry(); // initialize before any worker/hook can enter it
+        auto watcher=std::make_shared<UiEventWatcher>(std::move(ownedContext),callback,target_pid);
+        watcher->readyEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        watcher->stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        if (!watcher->readyEvent || !watcher->stopEvent) return nullptr;
+
+        auto caller=std::make_unique<UiEventOwner>(watcher);
+        auto worker=std::make_unique<UiEventOwner>(watcher);
+        // Transfer before CreateThread: the worker may exit before it returns.
+        auto* workerContext=worker.release();
+        watcher->thread=CreateThread(nullptr,0,uiEventThreadProc,workerContext,0,&watcher->threadId);
         if (!watcher->thread) {
-            CloseHandle(watcher->readyEvent);
-            delete watcher;
+            delete workerContext;
             return nullptr;
         }
-        WaitForSingleObject(watcher->readyEvent, 5000);
-        return watcher;
+        if (WaitForSingleObject(watcher->readyEvent,5000)!=WAIT_OBJECT_0 ||
+            !watcher->started.load() || !watcher->lifetime.admitsCallback()) {
+            // Do not wait again on a failed startup. The worker retains its
+            // context and cleans up on its own thread whenever it exits.
+            requestWatcherStop(*watcher);
+            return nullptr;
+        }
+        return caller.release();
     } catch (...) {
         return nullptr;
     }
 }
 
 void lumiere_uia_events_stop(void* handle) {
-    try {
-        UiEventWatcher* watcher = static_cast<UiEventWatcher*>(handle);
-        if (!watcher) return;
-        // Unregister before unhooking/joining so a late callback can't find
-        // the watcher; hooks themselves are removed on the watcher thread.
-        {
-            std::lock_guard<std::mutex> lock(g_eventRegistryMutex);
-            if (watcher->hookObjectRange) g_eventRegistry.erase(watcher->hookObjectRange);
-            if (watcher->hookForeground) g_eventRegistry.erase(watcher->hookForeground);
-        }
-        if (watcher->threadId != 0) {
-            PostThreadMessageW(watcher->threadId, WM_QUIT, 0, 0);
-        }
-        if (watcher->thread) {
-            WaitForSingleObject(watcher->thread, 5000);
-            CloseHandle(watcher->thread);
-        }
-        if (watcher->readyEvent) CloseHandle(watcher->readyEvent);
-        delete watcher;
-    } catch (...) {
+    // Consume the caller handle exactly once. The worker owns an independent
+    // reference, so WAIT_TIMEOUT/WAIT_FAILED can never free live thread state.
+    std::unique_ptr<UiEventOwner> caller(static_cast<UiEventOwner*>(handle));
+    if (!caller || !*caller) return;
+    UiEventWatcher& watcher=**caller;
+    requestWatcherStop(watcher);
+    if (watcher.thread && GetCurrentThreadId()!=watcher.threadId) {
+        if (WaitForSingleObject(watcher.thread,5000)!=WAIT_OBJECT_0) return;
     }
 }
 
