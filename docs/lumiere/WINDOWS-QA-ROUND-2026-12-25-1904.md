@@ -150,3 +150,34 @@ and [upstream regression matrix](QA-WINDOWS-UPSTREAM-2026-12-25.md) provide
 the baseline context. This note does not authorise VM opening, new compilation,
 application execution, hardware access, credentials, network calls, distribution
 or changes to main.
+
+## Addendum: desktop activation admission — 19:24 UTC
+
+Integrated follow-up revision 0f32dc4 (outside the original range above):
+see the [activation-epoch QA note](WINDOWS-ACTIVATION-EPOCH-QA.md). An
+immutable desktop admission ticket now survives the lazy actor hop; the
+Windows text/voice entry points independently retain their own availability
+epoch across resume, coordinator creation and final selection, rather than
+accepting a successor merely because the desktop unlocked. Voice toggle
+stops its original coordinator. Settings/confirmation callbacks repeat
+admission checks on entry, and settings presentation checks again after
+awaiting state. Independent source review confirmed those guards and the
+lock ordering; no full internal settings/confirmation transaction fence is
+claimed.
+
+Five changed/new Swift files parsed with Swift 6.4.4 and all 18
+[activation source assertions](../../scripts/tests/lumiere-activation-epoch.Tests.ps1)
+passed; three repository regression declarations were added but not
+executed. That makes eleven added Swift regressions pending execution for
+this round and its follow-up, not eleven tests passed. No SwiftPM run,
+complete build, app or VM execution occurred for this follow-up.
+
+In Gate B/C and subsequent approved GUI QA, include the delayed ticket
+and real suspend/lock/unlock cases in the linked note. The check rejects
+revoked work before lazy factory entry; a factory already begun cannot
+be recalled atomically. Explicit Stop still does not create resources;
+Stop before another queued start, Stop/reload within the same availability
+epoch, already-running settings/confirmation work, and late microphone
+relatch remain independent cases. Closing rejects still-pending admissions,
+but already-started work is retired by shutdown. No prior authorisation
+gate is waived.
