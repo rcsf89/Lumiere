@@ -2,7 +2,8 @@
 //
 // Threading model:
 //  - input: a dedicated capture thread owns the IAudioClient; stop() sets
-//    an atomic flag and joins.
+//    an atomic flag, detaches callbacks and waits briefly for the worker.
+//    A late driver return keeps its native state alive but no Swift context.
 //  - output: a dedicated apartment owns all WASAPI interfaces. An atomic
 //    stop flag interrupts a write or drain before the owner resets it.
 //  - SAPI: synchronous Speak() into a SpMemoryStream; PCM is copied out.

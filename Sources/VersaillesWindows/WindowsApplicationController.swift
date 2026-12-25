@@ -45,14 +45,34 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
             )
         }
         guard Self.isPlainApplicationName(trimmed) else { return nil }
-        let catalog = self.catalog()
-        let lowered = trimmed.lowercased()
-        if let stem = Self.officeStem(for: lowered) {
-            return Self.officeExecutable(stem: stem, in: catalog)
+        return Self.resolveCatalogApplication(trimmed, in: catalog())
+    }
+
+    /// Keep cross-platform spoken aliases, but never let a macOS bundle
+    /// override an exact installed Windows application name (e.g. Calculator).
+    static let catalogAliases = AppNameMatcher.defaultAliases.filter { !$0.value.hasPrefix("com.apple.") }
+
+    static func resolveCatalogApplication(_ name: String, in catalog: [String: ResolvedApplication]) -> ResolvedApplication? {
+        guard isPlainApplicationName(name) else { return nil }
+        let lowered = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let stem = officeStem(for: lowered) {
+            return officeExecutable(stem: stem, in: catalog)
+        }
+        // The router emits the installed app's friendly name, which can
+        // differ from the raw registry key or the shortcut's filename.
+        // Match it exactly here, never using a second fuzzy/partial lookup.
+        let apps = installedApplications(in: catalog)
+        let primary = apps.filter { $0.displayName.lowercased() == lowered }
+        let alternate = apps.filter { app in app.alternateNames.contains { $0.lowercased() == lowered } }
+        let named = primary.isEmpty ? alternate : primary
+        if !named.isEmpty {
+            guard named.count == 1, let app = named.first else { return nil }
+            return ResolvedApplication(path: app.path, displayName: app.displayName, isShortcut: app.path.lowercased().hasSuffix(".lnk"))
         }
         let candidates = [lowered, lowered.hasSuffix(".exe") ? lowered : lowered + ".exe"]
         for candidate in candidates {
-            if let hit = catalog[candidate] { return hit }
+            if let hit = catalog[candidate],
+               apps.contains(where: { applicationIdentity(ofPath: $0.path) == applicationIdentity(ofPath: hit.path) }) { return hit }
         }
         return nil
     }

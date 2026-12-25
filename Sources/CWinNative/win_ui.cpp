@@ -1639,6 +1639,20 @@ void updateKeyHint(UiEngine* e) {
     if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, &e->settingsLayout.lblApiKey, FALSE);
 }
 
+// Called only on the UI thread. Distinguish the saved-but-unavailable engine
+// from Whisper instead of silently falling back to it in the controls.
+LRESULT selectedLocalEngine(const UiEngine* e) {
+    if (!e || !e->settingsLocalEngine) return CB_ERR;
+    const auto ix=SendMessageW(e->settingsLocalEngine,CB_GETCURSEL,0,0);
+    return ix==CB_ERR ? CB_ERR : SendMessageW(e->settingsLocalEngine,CB_GETITEMDATA,ix,0);
+}
+
+void refreshWhisperControls(UiEngine* e) {
+    const bool usable=e->localOnly && selectedLocalEngine(e)==0;
+    if (e->settingsWhisperModel) EnableWindow(e->settingsWhisperModel,usable);
+    if (e->settingsWhisperDir) EnableWindow(e->settingsWhisperDir,usable);
+}
+
 void updateProviderFields(UiEngine* e) {
     if (!e) return;
     std::string label = (e->selectedProvider >= 0 && e->selectedProvider < kProviderCount)
@@ -1685,8 +1699,7 @@ void updateProviderFields(UiEngine* e) {
         if (!supportsAzureTts) e->controls[e->settingsAzureSttEnabled].on = false;
         invalidateControl(e, e->settingsAzureSttEnabled);
     }
-    if (e->settingsWhisperModel) EnableWindow(e->settingsWhisperModel, TRUE);
-    if (e->settingsWhisperDir) EnableWindow(e->settingsWhisperDir, TRUE);
+    refreshWhisperControls(e);
     bool openCode = label == "OpenCode" || label == "OpenCode (Plano Go)";
     bool sharedKey = openCode || label == "QuebraGalho" || label == "QuebraGalho (Anthropic)";
     EnableWindow(e->settingsBaseURL, (none || localPreset || subscription || openCode) ? FALSE : TRUE);
@@ -2766,11 +2779,14 @@ constexpr size_t kInvocationLimit = 32767;
 // focus or submission. Reject the entire paste if it would replace the selection with
 // a truncated command. Normalize line endings for the native multiline EDIT, not to spaces.
 bool pasteInvocationText(HWND edit) {
-    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return true;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return false;
     DWORD start=0, end=0;
     SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
     const auto length = static_cast<size_t>(GetWindowTextLengthW(edit));
     if (start > end || end > length || length > kInvocationLimit) return false;
+    std::wstring before(length+1,L'\0');
+    before.resize(static_cast<size_t>(GetWindowTextW(edit,before.data(),static_cast<int>(before.size()))));
+    if (before.size()!=length) return false;
     const size_t room = kInvocationLimit - (length - (end - start));
     std::wstring result;
     {
@@ -2796,7 +2812,22 @@ bool pasteInvocationText(HWND edit) {
         }
         if (i==count) return false;
     }
-    if (!result.empty()) SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(result.c_str()));
+    // A non-text or empty paste must not clear a prior refusal and accidentally
+    // allow the old draft to be sent. Verify the whole replacement, including
+    // Unicode, rather than assuming a native EDIT accepted it without truncation.
+    if (result.empty()) return false;
+    std::wstring expected=before;
+    expected.replace(start,end-start,result);
+    if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,expected.c_str(),
+        static_cast<int>(expected.size()),nullptr,0,nullptr,nullptr)) return false;
+    SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(result.c_str()));
+    std::wstring observed(static_cast<size_t>(GetWindowTextLengthW(edit))+1,L'\0');
+    observed.resize(static_cast<size_t>(GetWindowTextW(edit,observed.data(),static_cast<int>(observed.size()))));
+    if (observed!=expected) {
+        SetWindowTextW(edit,before.c_str());
+        SendMessageW(edit,EM_SETSEL,start,end);
+        return false;
+    }
     return true;
 }
 
@@ -3300,7 +3331,8 @@ void populateLocalEngine(UiEngine* e,const std::string& json) {
     e->localTransducerRuntime=pos!=std::string::npos && json.compare(pos,4,"true")==0;
     pos=topJsonMember(json,"localSpeechEngine");
     std::string stored;
-    if (pos!=std::string::npos && !readVoiceJsonString(json,pos,stored,40)) stored.clear();
+    if (pos!=std::string::npos && (!readVoiceJsonString(json,pos,stored,40) || stored.empty()))
+        stored="unavailable";
     auto add=[&](const wchar_t* label,int code) -> int {
         const auto ix=SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
         if (ix<0 || SendMessageW(combo,CB_SETITEMDATA,ix,code)==CB_ERR) return -1;
@@ -3939,9 +3971,12 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     drawRowLabel(L.rowAzureStt, L"Ouvir com Azure (STT)",
                  e->localOnly ? L"Dispon\u00edvel no modo configurado"
                               : L"Usa a mesma regi\u00e3o e chave F0 (5 h/m\u00eas gr\u00e1tis)");
-    drawRowLabel(L.rowWhisperLocal, L"Whisper Local (Offline)",
-                 e->offlinePortugalDictationAvailable ? L"Modelo incorporado; verifica-se ao ditar."
-                                                     : L"Ditado indispon\u00edvel nesta vers\u00e3o.");
+    const auto localEngine=selectedLocalEngine(e);
+    drawRowLabel(L.rowWhisperLocal,L"Ficheiros do Whisper",
+        !e->localOnly ? L"Dispon\u00edveis em modo local." :
+        localEngine>0 ? L"Outro motor: usa ficheiros pr\u00f3prios." :
+        localEngine==CB_ERR ? L"Motor guardado indispon\u00edvel." :
+        e->offlinePortugalDictationAvailable ? L"Verifica os ficheiros ao ditar." : L"Motor ainda indispon\u00edvel.");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"N\u00e3o l\u00ea as respostas em voz alta");
     drawRowLabel(L.rowLowersSound, L"Baixar o volume", L"Enquanto falas");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico do navegador",
@@ -4086,6 +4121,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         if (id==ID_SET_LOCAL_ENGINE && HIWORD(wParam)==CBN_SELCHANGE && e->localOnly &&
             reinterpret_cast<HWND>(lParam)==e->settingsLocalEngine && IsWindowEnabled(e->settingsLocalEngine)) {
             e->localEngineEdited=true;
+            refreshWhisperControls(e);
+            InvalidateRect(hwnd,nullptr,TRUE);
             return 0;
         }
         if (id == ID_SET_SAPI_VOICE && HIWORD(wParam) == CBN_SELCHANGE &&

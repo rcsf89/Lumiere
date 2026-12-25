@@ -406,9 +406,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: { versailles_win_has_microphone() != 0 })
         speakers = WindowsAudioOutput()
         let echoCanceller = WindowsEchoCanceller()
-        speakers.setReferenceSink { chunk in
-            echoCanceller.ingestReference(chunk)
-        }
+        speakers.setEchoCanceller(echoCanceller)
         microphone.setEchoCanceller(echoCanceller)
         assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
         if let overlay {
@@ -420,7 +418,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             self.uiOverlay = native
         }
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)
-        catalog = InstalledAppsCatalog(initialApps: applications.installedApplications())
+        catalog = InstalledAppsCatalog(initialApps: applications.installedApplications(),
+                                       aliases: WindowsApplicationController.catalogAliases)
         self.secrets = secrets ?? WindowsCredentialStore()
     }
 

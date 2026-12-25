@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "reviewed": false,
+  "projectCommit": "",
+  "sherpaCommit": "932f9164ec942b0dc7599cc2aa11499b76cf74bd",
+  "onnxRuntimeVersion": "1.23.2",
+  "profile": "windows-x64-release-md-cpu-static",
+  "noDynamicPlugins": false,
+  "reviewEvidence": "",
+  "dependencyClosureEvidence": "",
+  "toolchainEvidence": "",
+  "allowedDirectImports": [],
+  "files": [
+    {
+      "path": "include/sherpa-onnx/c-api/c-api.h",
+      "bytes": 0,
+      "sha256": ""
+    },
+    {
+      "path": "lib/sherpa-onnx-c-api.lib",
+      "bytes": 0,
+      "sha256": ""
+    }
+  ]
+}

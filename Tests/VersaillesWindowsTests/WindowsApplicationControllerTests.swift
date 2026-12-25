@@ -56,19 +56,15 @@ struct WindowsInstalledApplicationsTests {
         #expect(!apps.isEmpty)
         #expect(Set(apps.map(\.path)).count == apps.count)
 
-        let catalog = InstalledAppsCatalog(initialApps: apps)
+        let catalog = InstalledAppsCatalog(initialApps: apps, aliases: WindowsApplicationController.catalogAliases)
         let windir = ProcessInfo.processInfo.environment["WINDIR"] ?? "C:\\Windows"
         let system32 = windir + "\\System32"
         if FileManager.default.fileExists(atPath: system32 + "\\notepad.exe") {
             #expect(catalog.resolve(name: "notepad") != nil || catalog.resolve(name: "bloco de notas") != nil)
         }
         if FileManager.default.fileExists(atPath: system32 + "\\calc.exe") {
-            // "calculator"/"calculadora" are shadowed by AppNameMatcher's
-            // macOS defaultAliases (-> com.apple.calculator) in `match`, so
-            // the exact tier is what proves the Windows alternate names
-            // reached the catalog.
-            #expect(catalog.resolveExact(name: "calculator") != nil)
-            #expect(catalog.resolveExact(name: "calculadora") != nil)
+            #expect(catalog.resolve(name: "calculator") != nil)
+            #expect(catalog.resolve(name: "calculadora") != nil)
         }
     }
 }
@@ -121,11 +117,33 @@ struct WindowsOfficeAliasTests {
         let apps = WindowsApplicationController.installedApplications(in: entries)
         #expect(apps.map(\.displayName) == ["Exemplo"])
         #expect(apps.first?.alternateNames.contains("ex1") == true)
+        #expect(WindowsApplicationController.resolveCatalogApplication("Exemplo", in: entries)?.path == path)
+    }
+
+    @Test func windowsNamesResolveInTheRouterAndExecutorAfterRefresh() {
+        let calc = Resolved(path: #"C:\Windows\System32\calc.exe"#, displayName: "Calculator", isShortcut: false)
+        let tasks = Resolved(path: #"C:\Windows\System32\taskmgr.exe"#, displayName: "Task Manager", isShortcut: false)
+        let fixture = ["calc.exe": calc, "taskmgr.exe": tasks]
+        let apps = WindowsApplicationController.installedApplications(in: fixture)
+        let catalog = InstalledAppsCatalog(initialApps: [], aliases: WindowsApplicationController.catalogAliases)
+        catalog.replaceApps(apps)
+        for (spoken, expected) in [("calculadora", calc.path), ("Gestor de Tarefas", tasks.path)] {
+            let match = catalog.resolveApplication(named: spoken)
+            #expect(match != nil)
+            if let match {
+                #expect(WindowsApplicationController.resolveCatalogApplication(match.displayName, in: fixture)?.path == expected)
+            }
+        }
+        #expect(WindowsApplicationController.resolveCatalogApplication("Task Manager document", in: fixture) == nil)
+        let duplicate = Resolved(path: #"D:\Windows\System32\taskmgr.exe"#, displayName: "Task Manager", isShortcut: false)
+        var ambiguous = fixture
+        ambiguous["other"] = duplicate
+        #expect(WindowsApplicationController.resolveCatalogApplication("Task Manager", in: ambiguous) == nil)
     }
 
     private static func actions(for text: String) -> [Action] {
         let apps = WindowsApplicationController.installedApplications(in: entries)
-        let catalog = InstalledAppsCatalog(initialApps: apps)
+        let catalog = InstalledAppsCatalog(initialApps: apps, aliases: WindowsApplicationController.catalogAliases)
         let said = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-PT", startedAt: .now, updatedAt: .now,
                               providerID: FastPathEngine.typedProviderID)
         return FastPathEngine(config: .default, appResolver: catalog)

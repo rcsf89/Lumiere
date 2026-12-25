@@ -187,12 +187,14 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
     private final class Playback: @unchecked Sendable {
         var handle: UnsafeMutableRawPointer?
         var interrupted = false
+        var drained = false
     }
     public typealias ReferenceSink = @Sendable (AudioChunk) -> Void
 
     private let lock = NSLock()
     private var current: Playback?
     private var referenceSink: ReferenceSink?
+    private var echoCanceller: WindowsEchoCanceller?
 
     public init() {}
 
@@ -200,6 +202,15 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
     /// (for example `{ canceller.ingestReference($0) }`). Defaults to `nil`.
     public func setReferenceSink(_ sink: ReferenceSink?) {
         lock.withLock { referenceSink = sink }
+    }
+
+    /// The built-in canceller is ordered with the native playback slot, so
+    /// an interrupted writer cannot publish old reference into a new reply.
+    public func setEchoCanceller(_ canceller: WindowsEchoCanceller?) {
+        lock.withLock {
+            echoCanceller?.resetForDeviceOrSessionChange()
+            echoCanceller = canceller
+        }
     }
 
     public var isPlaying: Bool {
@@ -212,6 +223,7 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
         guard !slot.interrupted else { return }
         slot.interrupted = true
         if let handle = slot.handle { versailles_win_audio_output_stop(handle) }
+        if current === slot { echoCanceller?.resetForDeviceOrSessionChange() }
     }
 
     public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
@@ -219,13 +231,17 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
         let slot = Playback()
         lock.withLock {
             if let previous = current { interruptLocked(previous) }
+            else { echoCanceller?.resetForDeviceOrSessionChange() }
             current = slot
         }
         defer {
             let mine = lock.withLock { () -> UnsafeMutableRawPointer? in
                 let h = slot.handle
                 slot.handle = nil
-                if current === slot { current = nil }
+                if current === slot {
+                    if !slot.drained && !slot.interrupted { echoCanceller?.resetForDeviceOrSessionChange() }
+                    current = nil
+                }
                 return h
             }
             if let mine { versailles_win_audio_output_close(mine) }
@@ -267,14 +283,20 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
                     if Task.isCancelled || lock.withLock({ slot.interrupted }) { return }
                     throw VersaillesError.system(operation: "audio.output.write", code: 0)
                 }
-                if let sink = lock.withLock({ referenceSink }) {
-                    sink(chunk)
+                let sink = lock.withLock { () -> ReferenceSink? in
+                    guard current === slot, !slot.interrupted else { return nil }
+                    echoCanceller?.ingestReference(chunk)
+                    return referenceSink
                 }
+                sink?(chunk)
             }
             // Drain only at natural completion. Interruption/invalid output
             // must discard pending samples rather than replay the old tail.
             if let opened, !Task.isCancelled, lock.withLock({ !slot.interrupted }) {
                 versailles_win_audio_output_drain(opened)
+                lock.withLock {
+                    if current === slot, !slot.interrupted { slot.drained = true }
+                }
             }
         } onCancel: { [self] in
             lock.withLock { interruptLocked(slot) }

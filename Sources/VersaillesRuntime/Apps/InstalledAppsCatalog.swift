@@ -51,13 +51,15 @@ public final class InstalledAppsCatalog: InstalledAppResolving, @unchecked Senda
     private let lock = NSLock()
     private var apps: [InstalledApp]
     private var cachedResolver: InstalledAppResolver
+    private let aliases: [String: String]
     private var subscribers: [UUID: AsyncStream<[InstalledApp]>.Continuation] = [:]
     private var missHandler: (@Sendable () -> Void)?
 
-    public init(initialApps: [InstalledApp] = []) {
+    public init(initialApps: [InstalledApp] = [], aliases: [String: String] = AppNameMatcher.defaultAliases) {
         let sorted = initialApps.sortedForCatalog()
         apps = sorted
-        cachedResolver = InstalledAppResolver(apps: sorted)
+        self.aliases = aliases
+        cachedResolver = InstalledAppResolver(apps: sorted, aliases: aliases)
     }
 
     /// Local-only snapshot of installed applications.
@@ -149,7 +151,7 @@ public final class InstalledAppsCatalog: InstalledAppResolving, @unchecked Senda
         lock.withLock {
             guard sorted != apps else { return }
             apps = sorted
-            cachedResolver = InstalledAppResolver(apps: sorted)
+            cachedResolver = InstalledAppResolver(apps: sorted, aliases: aliases)
             for continuation in subscribers.values {
                 continuation.yield(sorted)
             }

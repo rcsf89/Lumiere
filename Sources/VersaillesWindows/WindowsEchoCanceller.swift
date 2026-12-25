@@ -40,7 +40,8 @@ public struct WindowsEchoCancellerConfiguration: Equatable, Sendable {
         maxWeightMagnitude: Float = 8.0,
         maxReferenceQueueSamples: Int = 32_000
     ) {
-        self.sampleRate = sampleRate.isFinite && sampleRate >= 8_000 ? sampleRate : 16_000
+        self.sampleRate = sampleRate.isFinite && (8_000...192_000).contains(sampleRate) && sampleRate.rounded() == sampleRate
+            ? sampleRate : 16_000
         self.filterLength = min(4096, max(16, filterLength))
         self.stepSize = stepSize.isFinite ? min(0.95, max(0.01, stepSize)) : 0.35
         self.regularization = regularization.isFinite ? max(1e-7, regularization) : 1e-4
@@ -85,6 +86,48 @@ public struct WindowsEchoCancellationReport: Equatable, Sendable {
     }
 }
 
+/// Converts mono playback reference to the filter clock, keeping the partial
+/// destination frame between chunks. Box averaging is sufficient for the
+/// reference signal (never used as the audible playback or recogniser input).
+struct WindowsEchoReferenceResampler {
+    private var sourceRate = 0
+    private var targetRate = 0
+    private var filled = 0
+    private var area: Double = 0
+
+    mutating func convert(_ samples: [Float], from source: Double, to target: Double) -> [Float] {
+        guard source.isFinite, target.isFinite,
+              (8_000...192_000).contains(source), (8_000...192_000).contains(target),
+              source.rounded() == source, target.rounded() == target else { return [] }
+        let src = Int(source), dst = Int(target)
+        if sourceRate != src || targetRate != dst {
+            self = Self()
+            sourceRate = src
+            targetRate = dst
+        }
+        guard src != dst else { return samples }
+        var result: [Float] = []
+        // Use integer phase units: one input sample spans dst units, one
+        // output spans src units. No per-packet rounding or duplicated seam.
+        for value in samples {
+            let v = value.isFinite ? Double(value) : 0
+            var remaining = dst
+            while remaining > 0 {
+                let take = min(remaining, src - filled)
+                area += v * Double(take)
+                filled += take
+                remaining -= take
+                if filled == src {
+                    result.append(Float(area / Double(src)))
+                    filled = 0
+                    area = 0
+                }
+            }
+        }
+        return result
+    }
+}
+
 /// Portable Normalized Least-Mean-Squares (NLMS) acoustic echo canceller for Windows.
 ///
 /// Removes correlated far-end playback (TTS/assistant audio) from microphone capture
@@ -103,6 +146,7 @@ public final class WindowsEchoCanceller: @unchecked Sendable {
     private var ringIndex: Int = 0
     private var pendingReference: [Float] = []
     private var pendingReferenceHead: Int = 0
+    private var referenceResampler = WindowsEchoReferenceResampler()
 
     private var hangoverSamples: Int = 0
     private var totalAdaptedSamples: Int = 0
@@ -143,6 +187,7 @@ public final class WindowsEchoCanceller: @unchecked Sendable {
             resetFilterLocked()
             pendingReference.removeAll(keepingCapacity: false)
             pendingReferenceHead = 0
+            referenceResampler = WindowsEchoReferenceResampler()
             _divergenceResetCount = 0
             _sessionGeneration &+= 1
         }
@@ -165,7 +210,10 @@ public final class WindowsEchoCanceller: @unchecked Sendable {
     public func ingestReference(_ chunk: AudioChunk) {
         let mono = Self.decodeMonoFloat(from: chunk)
         guard !mono.isEmpty else { return }
-        ingestReference(samples: mono)
+        lock.withLock {
+            let converted = referenceResampler.convert(mono, from: chunk.format.sampleRate, to: configuration.sampleRate)
+            enqueueReferenceLocked(converted)
+        }
     }
 
     /// Runs NLMS echo cancellation on aligned mono Float32 microphone and reference frames.
@@ -204,10 +252,24 @@ public final class WindowsEchoCanceller: @unchecked Sendable {
             return (microphoneChunk, emptyReport)
         }
 
+        // The adaptive filter uses one fixed mono clock. Without a matching
+        // capture format, preserve the original audio instead of filtering
+        // against references at a different rate or collapsing stereo.
+        guard microphoneChunk.format.sampleRate == configuration.sampleRate,
+              microphoneChunk.format.channelCount == 1 else {
+            let rms = Float((micMono.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(micMono.count)).squareRoot())
+            return (microphoneChunk, WindowsEchoCancellationReport(
+                microphoneRMS: rms, referenceRMS: 0, residualRMS: rms, estimatedEchoRMS: 0,
+                attenuationDB: 0, doubleTalkDetected: false, didResetForDivergence: false, adaptedSamples: 0
+            ))
+        }
+
         let (cleanedMono, report): ([Float], WindowsEchoCancellationReport) = lock.withLock {
             let refMono: [Float]
             if let referenceChunk {
-                refMono = Self.decodeMonoFloat(from: referenceChunk)
+                var resampler = WindowsEchoReferenceResampler()
+                refMono = resampler.convert(Self.decodeMonoFloat(from: referenceChunk),
+                    from: referenceChunk.format.sampleRate, to: configuration.sampleRate)
             } else {
                 refMono = dequeueReferenceLocked(count: micMono.count)
             }
