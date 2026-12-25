@@ -1,5 +1,9 @@
 # Change history — Lumière
 
+## 25/12/2026 - Windows reliability round (19:04–19:19 UTC)
+
+The local range `9cd6653..fe1cdbb` contains 13 commits: native speech/capture reliability, notification-area and mixed-DPI improvements, accessible settings buttons, session lifecycle fences, preservation of unreadable state, SSE bounds and diagnostic evidence. The [consolidated round record](WINDOWS-QA-ROUND-2026-12-25-1904.md) lists each change, recorded checks, standalone fixture observations and pending real tests. The full application build, repository regression suites and hardware/UI acceptance remain unverified; the public Windows upstream head has not advanced.
+
 ## 25/12/2026 - Isolated Windows compilation attempt
 
 - Swift 6.4.4 passed the minimal control and evaluated the package manifest for `269dd4f` (16 targets, no package dependencies). The compile-only run reached `[22/119] Compiling CWinNative audio.cpp`, then stopped progressing. The eight processes belonging to this build were terminated; the recorded exit code was `-1`, not a successful build or a source/compiler diagnosis.

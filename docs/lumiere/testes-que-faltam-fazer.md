@@ -2,6 +2,10 @@
 
 **All runtime tests below are pending. Do not start them without Rui's authorisation after the Phase A review.** Permission to develop and save code is not permission to run the project.
 
+## Reliability round (25/12/2026, 19:04–19:19 UTC)
+
+- [ ] Use the [consolidated round record](WINDOWS-QA-ROUND-2026-12-25-1904.md) for all 13 changes, per-change verification evidence, the eight pending repository regressions, and the ordered real acceptance cases. First authorise a clean QA environment and resolve the toolchain gate; the first real application check after offline gates is the explicit typed request in a local-only, no-model profile. Do not start the VM or run the application without separate approval.
+
 ## Latest compile-only QA attempt (25/12/2026)
 
 - Minimal Swift control and the pinned `269dd4f` manifest passed (16 targets, zero package dependencies), but compilation was interrupted after `[22/119] Compiling CWinNative audio.cpp` (exit `-1`). The cause remains undetermined; no tests or application were run. [QA record](WINDOWS-QA-2026-12-25-269dd4f.md).
