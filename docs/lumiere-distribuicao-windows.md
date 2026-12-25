@@ -17,6 +17,8 @@
 
 The local QA packaging policy requires the repository's exact licence and attribution texts, with their names, sizes and hashes in the payload inventory. This does not establish redistribution terms for the runtime DLLs. The copied Swift 6.4.4 QA runtime contains `swiftCore.dll`, `Foundation.dll` and `_FoundationICU.dll`; no standalone licence, copyright or third-party notice files were located by filename in the copied runtime, toolchain or SDK directories. This is a limited inventory finding, not a finding about embedded notices or absence of obligations. Do not invent notices or assume that provenance hashes establish licensing clearance.
 
+See the [version-specific Windows runtime licensing checklist](lumiere/windows-runtime-licensing-checklist-2026-12-25.md) for verified official references and remaining evidence.
+
 Before distributing any installer or portable folder, obtain the authoritative version-matched redistribution terms and notices for the exact Swift/Foundation/ICU and Microsoft VC runtime members and any other bundled component. Review their provenance and terms, and explicitly add the approved notice files by exact name to staging, the independent verifier's allowed/required inventory, the payload manifest and the installer/uninstall inventory; test missing, altered and extra files. Until that is done, binary distribution is blocked; local QA is not a release and the recovered QA toolchain itself must not be redistributed.
 
 ## Future validation plan (not executed)
