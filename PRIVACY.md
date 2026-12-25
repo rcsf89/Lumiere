@@ -42,6 +42,10 @@ The failure-report flow is designed to be local. Local error recording starts di
 
 Diagnostics may still contain application/provider identifiers, timing, counts, error types, or other metadata. Review any file before sharing it.
 
+The explicitly enabled `Lumiere.debug.logTranscripts` diagnostic is separate from the failure-report flow. It may keep recognized speech and request text in local application or operating-system logs. Recognized credentials are masked before the diagnostic sink, but unrelated private text and unrecognized secrets can remain. Keep this option disabled when testing real accounts; use synthetic messages, and review existing logs before sharing them.
+
+Provider configuration and operating-system credential-store data are not project source. Never include machine-specific configuration, private certificates, diagnostic dumps, or backups in a commit, issue, pull request, or uploaded build.
+
 ## Telemetry
 
 No Lumière telemetry service or automatic failure-report upload is part of the current documented design. That does not mean the application never uses the network: user-selected providers, voice services, downloads, updates, model servers, and operating-system or third-party components may communicate over the network according to their configuration.

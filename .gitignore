@@ -2,6 +2,16 @@
 .env.*
 !.env.example
 keys.env
+# Local provider configuration, private key material, dumps and backups
+providers.json
+providers.json.*
+*.pfx
+*.p12
+*.key
+*.pem
+*.dmp
+*.bak
+*.backup
 .DS_Store
 .build/
 .swiftpm/

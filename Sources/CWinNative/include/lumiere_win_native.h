@@ -162,6 +162,12 @@ char* lumiere_win_default_browser(void);
 // Process ids with a running stream on any active endpoint (capturing: 1 =
 // microphones, 0 = outputs), system sounds left out. -1 = unknown.
 int lumiere_win_audio_processes(int capturing, uint32_t* pids, int capacity);
+// Metadata per active (non-system) render session, including duplicate PIDs:
+// 0 = explicit shared-mode mute or zero session gain; 1 = positive peak;
+// 2 = zero peak in a single period (not proof of silence); 3 = unknown.
+// -1 = incomplete enumeration or capacity exhausted; ignore all outputs.
+// Never opens a capture stream; no samples of sound are returned.
+int lumiere_win_render_samples(uint32_t* pids, int32_t* states, int capacity);
 // Device id of the default output; NULL for headphones, muted or none.
 char* lumiere_win_output_to_lower(void);
 // 0...1, or -1 when the device is not connected.

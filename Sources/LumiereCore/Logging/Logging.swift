@@ -56,6 +56,12 @@ public struct StderrLogSink: LogSink, Hashable, Sendable {
 
 /// Redacts credentials and truncates HTTP bodies before they can enter logs or errors.
 public enum Redactor: Sendable {
+    /// A labelled plain-text credential can consist of ordinary words. Hide the whole
+    /// input field before truncation, escaping, or forwarding to a diagnostic sink.
+    public static func maskCredentialAssignment(_ text: String) -> String {
+        ConfirmationCredentialText.hidden(text)
+    }
+
     /// Redacts common credential and secret shapes without truncating the input.
     public static func redact(_ text: String) -> String {
         rules.reduce(text) { text, rule in

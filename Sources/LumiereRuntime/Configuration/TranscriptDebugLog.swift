@@ -6,7 +6,8 @@ import LumiereCore
 ///
 /// Off (the default), nothing of what the person said is written: every other log line keeps carrying sizes,
 /// kinds and times only. On, the lines go to the same local sink as the rest of the app's log (standard error and
-/// the unified log of this Mac): nothing leaves the machine, nothing is sent with a failure report.
+/// the unified log of this Mac), after masking recognized credentials. Unrecognized private text can remain;
+/// keep this off for real accounts and inspect logs before sharing. Nothing is sent with a failure report.
 ///
 /// Turn it on: `defaults write dev.lumiere.app Lumiere.debug.logTranscripts -bool true`.
 public struct TranscriptDebugLog: Sendable {
@@ -65,12 +66,14 @@ public struct TranscriptDebugLog: Sendable {
     /// `transcript stage=planner chars=24 text="abre as notas no meu Mac"`: the text on one line, quotes and line
     /// breaks escaped, so one utterance is always one line of the log.
     static func line(_ stage: Stage, _ text: String, reason: String? = nil) -> String {
-        let escaped = text
+        // Do not rely on the sink redacting already escaped (or structured) text.
+        let safe = Redactor.redact(PrivacyRedactor().redactText(Redactor.maskCredentialAssignment(text)).text)
+        let escaped = safe
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\r", with: "\\r")
             .replacingOccurrences(of: "\n", with: "\\n")
-        return "transcript stage=\(stage.rawValue)\(reason.map { " by=\($0)" } ?? "") chars=\(text.count) text=\"\(escaped)\""
+        return "transcript stage=\(stage.rawValue)\(reason.map { " by=\($0)" } ?? "") chars=\(safe.count) text=\"\(escaped)\""
     }
 }
 

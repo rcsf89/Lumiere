@@ -91,20 +91,63 @@ extension WebPageReader {
 
 // MARK: - Sound
 
-/// Asks the audio engine which processes have a stream running, the assistant's own left out. No capture and no sound.
+/// Reads volume/mute metadata and, when available, instantaneous peaks
+/// from the Windows shared-mode audio engine. No capture and no sound.
 public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     public init() {}
 
     public func isAudioPlaying() async -> Bool? {
-        guard let playing = Self.processes(capturing: false) else { return nil }
         // Without the list of who has the microphone open a call could pass for music.
         guard let capturing = Self.processes(capturing: true) else { return nil }
-        return playing.subtracting(capturing).contains { Self.countsAsMedia(path: processExecutablePath(pid: $0)) }
+        return Self.classify(samples: Self.renderSamples(), ownPID: ProcessInfo.processInfo.processIdentifier, mutedIsSilent: true) { pid in
+            !capturing.contains(pid) && Self.countsAsMedia(path: processExecutablePath(pid: pid))
+        }
     }
 
     public func isAnySoundPlaying() async -> Bool? { Self.anotherProcessIsAudible() }
 
-    public static func anotherProcessIsAudible() -> Bool? { processes(capturing: false).map { !$0.isEmpty } }
+    public static func anotherProcessIsAudible() -> Bool? {
+        classify(samples: renderSamples(), ownPID: ProcessInfo.processInfo.processIdentifier, mutedIsSilent: false) { _ in true }
+    }
+
+    enum RenderSample: Int32 {
+        case muted = 0
+        case peakPresent = 1
+        case quietSample = 2
+        case unknown = 3
+    }
+
+    /// Keep a sample per session (not merely per PID). Two outputs of the
+    /// same process can differ: one known peak outweighs a muted session.
+    /// No reliable peak is unknown, not silence; in particular this must
+    /// not clear the sound guard for spoken confirmations.
+    static func classify(samples: [(pid: Int32, state: RenderSample)]?, ownPID: Int32,
+                         mutedIsSilent: Bool, include: (Int32) -> Bool) -> Bool? {
+        guard let samples else { return nil }
+        var uncertain = false
+        for sample in samples where sample.pid != ownPID && include(sample.pid) {
+            switch sample.state {
+            case .muted:
+                // A muted known session can have no shared-mode output, but
+                // cannot prove there is no exclusive or otherwise unenumerated
+                // sound. Do not relax the spoken-confirmation guard.
+                if !mutedIsSilent { uncertain = true }
+            case .peakPresent: return true
+            case .quietSample, .unknown: uncertain = true
+            }
+        }
+        return uncertain ? nil : false
+    }
+
+    private static func renderSamples() -> [(pid: Int32, state: RenderSample)]? {
+        var pids = [UInt32](repeating: 0, count: 64)
+        var states = [Int32](repeating: RenderSample.unknown.rawValue, count: pids.count)
+        let count = lumiere_win_render_samples(&pids, &states, Int32(pids.count))
+        guard count >= 0, count <= pids.count else { return nil }
+        return zip(pids.prefix(Int(count)), states.prefix(Int(count))).map {
+            (pid: Int32(bitPattern: $0.0), state: RenderSample(rawValue: $0.1) ?? .unknown)
+        }
+    }
 
     private static let callApps: Set<String> = [
         "zoom", "teams", "ms-teams", "discord", "slack", "whatsapp", "whatsapp.root", "skype", "ciscocollabhost", "webex", "signal",
@@ -119,7 +162,7 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     private static func processes(capturing: Bool) -> Set<Int32>? {
         var pids = [UInt32](repeating: 0, count: 64)
         let count = lumiere_win_audio_processes(capturing ? 1 : 0, &pids, Int32(pids.count))
-        guard count >= 0 else { return nil }
+        guard count >= 0, count <= pids.count else { return nil }
         return Set(pids.prefix(Int(count)).map { Int32(bitPattern: $0) }).subtracting([ProcessInfo.processInfo.processIdentifier])
     }
 }

@@ -63,6 +63,18 @@ struct TranscriptDebugLogTests {
         #expect(sink.all.count == 4)
     }
 
+    @Test("debug opt-in still masks credentials before writing to any sink")
+    func credentialTextNeverReachesSink() {
+        for text in ["A palavra-passe é frase de exemplo privada", "Password: frase privada de exemplo", "PIN = frase privada"] {
+            let line = TranscriptDebugLog.line(.final, text)
+            #expect(line.contains("••••"))
+            #expect(!line.contains("frase"))
+            #expect(!line.contains("privada"))
+        }
+        let keyText = TranscriptDebugLog.line(.planner, "Use sk-0123456789ABCDEFGHIJKLMN")
+        #expect(!keyText.contains("0123456789ABCDEFGHIJKLMN"))
+    }
+
     @Test("the router tells the grammar's and the planner's text only to whoever asked")
     func routerStageTexts() async throws {
         let collected = StageTexts()

@@ -105,6 +105,22 @@ import LumiereRuntime
         #expect(!CoreAudioPlaybackProbe.countsAsMedia(path: "D:\\SteamLibrary\\steamapps\\common\\Game\\game.exe"))
     }
 
+    @Test func renderSamplesKeepUnknownDistinctFromSilence() {
+        typealias Sample = CoreAudioPlaybackProbe.RenderSample
+        let p = CoreAudioPlaybackProbe.classify
+        #expect(p(nil, 1, true, { _ in true }) == nil)
+        #expect(p([], 1, true, { _ in true }) == false)
+        #expect(p([(2, Sample.muted)], 1, true, { _ in true }) == false)
+        #expect(p([(2, Sample.muted)], 1, false, { _ in true }) == nil)
+        #expect(p([(2, Sample.quietSample)], 1, true, { _ in true }) == nil)
+        #expect(p([(2, Sample.unknown)], 1, true, { _ in true }) == nil)
+        #expect(p([(2, Sample.muted), (2, Sample.peakPresent)], 1, true, { _ in true }) == true)
+        #expect(p([(3, Sample.unknown), (2, Sample.peakPresent)], 1, true, { _ in true }) == true)
+        #expect(p([(1, Sample.peakPresent)], 1, true, { _ in true }) == false)
+        #expect(p([(2, Sample.peakPresent), (3, Sample.unknown)], 1, true, { $0 == 2 }) == true)
+        #expect(p([(2, Sample.peakPresent), (3, Sample.unknown)], 1, true, { _ in false }) == false)
+    }
+
     @Test func theVolumeComesBackAfterListening() async {
         final class Output: SoundOutput, @unchecked Sendable {
             let lock = NSLock()

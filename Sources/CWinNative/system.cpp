@@ -17,6 +17,7 @@
 #include <endpointvolume.h>
 #include <wtsapi32.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -70,6 +71,83 @@ bool endpointVolume(const char* deviceId, ComPtr<IAudioEndpointVolume>& volume) 
         && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, ppv(volume))) && volume;
 }
 
+// Read session metadata only. Never open an IAudioClient, loopback stream,
+// microphone or PCM buffer. An inaccessible active endpoint/session makes
+// the enumeration incomplete rather than masquerading as an empty list.
+template <class Visitor>
+bool runningAudioSessions(EDataFlow flow, Visitor&& visit) {
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDeviceCollection> endpoints;
+    UINT count = 0;
+    if (!enumerator(devices)
+        || FAILED(devices->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, endpoints.out())) || !endpoints
+        || FAILED(endpoints->GetCount(&count))) return false;
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        int total = 0;
+        if (FAILED(endpoints->Item(i, device.out())) || !device
+            || FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, ppv(manager))) || !manager
+            || FAILED(manager->GetSessionEnumerator(sessions.out())) || !sessions
+            || FAILED(sessions->GetCount(&total)) || total < 0) return false;
+        for (int s = 0; s < total; ++s) {
+            ComPtr<IAudioSessionControl> control;
+            ComPtr<IAudioSessionControl2> details;
+            AudioSessionState state = AudioSessionStateInactive;
+            if (FAILED(sessions->GetSession(s, control.out())) || !control
+                || FAILED(control->GetState(&state))) return false;
+            if (state != AudioSessionStateActive) continue;
+            if (FAILED(control->QueryInterface(__uuidof(IAudioSessionControl2), ppv(details))) || !details) return false;
+            HRESULT system = details->IsSystemSoundsSession();
+            if (system == S_OK) continue;  // Preserve the existing exclusion.
+            if (system != S_FALSE) return false;
+            DWORD pid = 0;
+            // A cross-process session cannot safely be attributed to the PID
+            // of its first stream (AUDCLNT_S_NO_SINGLE_PROCESS is success).
+            if (details->GetProcessId(&pid) != S_OK || pid == 0) return false;
+            if (!visit(device.get(), control.get(), pid)) return false;
+        }
+    }
+    return true;
+}
+
+bool validLevel(float value) {
+    return std::isfinite(value) && value >= 0.0f && value <= 1.0f;
+}
+
+enum PlaybackSample : int32_t { muted = 0, peakPresent = 1, quietSample = 2, unknown = 3 };
+
+PlaybackSample samplePlayback(IMMDevice* device, IAudioSessionControl* session) {
+    ComPtr<ISimpleAudioVolume> sessionVolume;
+    ComPtr<IAudioEndpointVolume> endpoint;
+    BOOL sessionMuted = FALSE, endpointMuted = FALSE;
+    float sessionLevel = -1.0f, endpointLevel = -1.0f;
+    // A successful session volume query indicates a shared-mode volume
+    // control. Do not infer silence for exclusive streams from software mute.
+    if (FAILED(session->QueryInterface(__uuidof(ISimpleAudioVolume), ppv(sessionVolume))) || !sessionVolume
+        || FAILED(sessionVolume->GetMute(&sessionMuted))
+        || FAILED(sessionVolume->GetMasterVolume(&sessionLevel)) || !validLevel(sessionLevel)) return unknown;
+    if (sessionMuted || sessionLevel == 0.0f) return muted;
+
+    if (FAILED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, ppv(endpoint))) || !endpoint
+        || FAILED(endpoint->GetMute(&endpointMuted))
+        || FAILED(endpoint->GetMasterVolumeLevelScalar(&endpointLevel)) || !validLevel(endpointLevel)) return unknown;
+    if (endpointMuted) return muted;
+    // Endpoint scalar zero is the device-specific minimum in dB, not
+    // necessarily zero signal; only explicit mute proves this output silent.
+    if (endpointLevel == 0.0f) return unknown;
+
+    // Not all sessions expose the meter through QueryInterface. Availability
+    // and a valid positive peak are evidence; zero is only the preceding
+    // metering period, never proof that an active unmuted stream is silent.
+    ComPtr<IAudioMeterInformation> meter;
+    float peak = -1.0f;
+    if (FAILED(session->QueryInterface(__uuidof(IAudioMeterInformation), ppv(meter))) || !meter
+        || FAILED(meter->GetPeakValue(&peak)) || !validLevel(peak)) return unknown;
+    return peak > 0.0f ? peakPresent : quietSample;
+}
+
 } // namespace
 
 extern "C" {
@@ -98,36 +176,31 @@ char* lumiere_win_default_browser(void) {
 
 int lumiere_win_audio_processes(int capturing, uint32_t* pids, int capacity) {
     ThreadCOM com;
-    ComPtr<IMMDeviceEnumerator> devices;
-    ComPtr<IMMDeviceCollection> endpoints;
-    UINT count = 0;
-    if (!pids || !enumerator(devices)
-        || FAILED(devices->EnumAudioEndpoints(capturing ? eCapture : eRender, DEVICE_STATE_ACTIVE, endpoints.out())) || !endpoints
-        || FAILED(endpoints->GetCount(&count))) return -1;
+    if (!pids || capacity <= 0) return -1;
     int found = 0;
-    for (UINT i = 0; i < count; ++i) {
-        ComPtr<IMMDevice> device;
-        ComPtr<IAudioSessionManager2> manager;
-        ComPtr<IAudioSessionEnumerator> sessions;
-        int total = 0;
-        if (FAILED(endpoints->Item(i, device.out())) || !device
-            || FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, ppv(manager))) || !manager
-            || FAILED(manager->GetSessionEnumerator(sessions.out())) || !sessions
-            || FAILED(sessions->GetCount(&total))) continue;
-        for (int s = 0; s < total && found < capacity; ++s) {
-            ComPtr<IAudioSessionControl> control;
-            ComPtr<IAudioSessionControl2> details;
-            AudioSessionState state = AudioSessionStateInactive;
-            DWORD pid = 0;
-            if (FAILED(sessions->GetSession(s, control.out())) || !control
-                || FAILED(control->GetState(&state)) || state != AudioSessionStateActive
-                || FAILED(control->QueryInterface(__uuidof(IAudioSessionControl2), ppv(details))) || !details
-                || details->IsSystemSoundsSession() == S_OK
-                || FAILED(details->GetProcessId(&pid)) || pid == 0) continue;
+    const bool complete = runningAudioSessions(capturing ? eCapture : eRender,
+        [&](IMMDevice*, IAudioSessionControl*, DWORD pid) {
+            if (found >= capacity) return false;
             pids[found++] = pid;
-        }
-    }
-    return found;
+            return true;
+        });
+    return complete ? found : -1;
+}
+
+int lumiere_win_render_samples(uint32_t* pids, int32_t* states, int capacity) {
+    ThreadCOM com;
+    if (!pids || !states || capacity <= 0) return -1;
+    int found = 0;
+    const bool complete = runningAudioSessions(eRender,
+        [&](IMMDevice* device, IAudioSessionControl* session, DWORD pid) {
+            if (found >= capacity) return false;
+            pids[found] = pid;
+            // Skip the assistant's own outputs without even sampling them.
+            states[found] = pid == GetCurrentProcessId() ? muted : samplePlayback(device, session);
+            ++found;
+            return true;
+        });
+    return complete ? found : -1;
 }
 
 char* lumiere_win_output_to_lower(void) {

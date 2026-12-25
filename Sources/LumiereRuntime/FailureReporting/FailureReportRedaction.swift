@@ -57,7 +57,8 @@ public enum FailureReportRedaction: Sendable {
     }
 
     private static func sanitized(_ text: String, limit: Int) -> String {
-        guard !contains(pattern: sensitiveContentPattern, in: text) else { return "<redacted-content>" }
+        guard !contains(pattern: sensitiveContentPattern, in: text),
+              Redactor.maskCredentialAssignment(text) == text else { return "<redacted-content>" }
         var working = text
         working = working.replacingOccurrences(of: "\r", with: " ")
         working = working.replacingOccurrences(of: "\n", with: " ")

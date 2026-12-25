@@ -57,6 +57,13 @@ struct FailureReportTests {
         #expect(abs(decoded.createdAt.timeIntervalSince(package.createdAt)) < 1)
     }
 
+    @Test func diagnosticFreeTextDoesNotLeakMultiwordCredentials() {
+        for text in ["Palavra-passe: frase privada de exemplo", "Password is phrase with private words", "PIN = segredo de exemplo"] {
+            #expect(FailureReportRedaction.message(text) == "<redacted-content>")
+            #expect(FailureReportRedaction.comment(text) == "<redacted-content>")
+        }
+    }
+
     @Test func preparedReportPreviewMatchesBodyAndRejectsOversize() throws {
         let package = FailureReportPackage(
             createdAt: Date(timeIntervalSince1970: 0),
