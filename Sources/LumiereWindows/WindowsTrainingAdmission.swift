@@ -5,11 +5,16 @@ import LumiereRuntime
 /// operation is handed to an async Task. Late training replies cannot replace
 /// a request that has meanwhile been admitted. Contains no session or model objects.
 public final class WindowsTrainingAdmission: @unchecked Sendable {
-    public enum RealOperation: Equatable, Sendable { case task, voice, stop, settings, confirmation }
+    public enum RealOperation: Equatable, Sendable {
+        case task, voice, stop, settings, confirmation
+
+        fileprivate var activatesSession: Bool { self == .task || self == .voice }
+    }
     public struct RealTicket: Equatable, Sendable {
         fileprivate let id: Foundation.UUID
         fileprivate let operation: RealOperation
         fileprivate let voiceAtAdmission: Foundation.UUID?
+        fileprivate let stopEpoch: UInt64
     }
     public enum TrainingCheck: Equatable, Sendable {
         case check(Foundation.UUID), busy, alreadyPending, closed, unavailable
@@ -18,6 +23,16 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
 
     private let lock = NSLock()
     private var active: Set<Foundation.UUID> = []
+    // Independent of WTS availability: a Stop invalidates pre-Stop text and
+    // voice admissions, not settings, confirmation or the session itself.
+    private var stopEpoch: UInt64 = 0
+    private var pendingStops: Set<Foundation.UUID> = []
+    private struct ActivationWaiter {
+        let ticket: RealTicket
+        let waitID: Foundation.UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+    private var waitingActivations: [Foundation.UUID: ActivationWaiter] = [:]
     private var voiceReservation: Foundation.UUID?
     private var checking: Foundation.UUID?
     private var closed = false
@@ -36,10 +51,16 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     /// flag and presents nothing. Active work, the voice reservation and
     /// `closed` are left exactly as they were.
     public func setSessionAvailable(_ available: Bool) {
-        lock.withLock {
+        let withdrawn = lock.withLock { () -> [ActivationWaiter] in
             sessionAvailable = available
-            if !available { checking = nil }
+            if !available {
+                checking = nil
+                return takeWaitingActivationsLocked()
+            }
+            return []
         }
+        // Never resume an async continuation while holding the admission lock.
+        for waiter in withdrawn { waiter.continuation.resume(returning: false) }
     }
 
     /// Real work has priority; it supersedes a pending training-state check.
@@ -47,16 +68,27 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     /// admitted; task, voice, settings and confirmation work is refused
     /// synchronously, before any assembly could be created for it.
     public func beginReal(_ operation: RealOperation) -> RealTicket? {
-        lock.withLock {
-            guard !closed else { return nil }
-            guard sessionAvailable || operation == .stop else { return nil }
+        let (ticket, withdrawn) = lock.withLock { () -> (RealTicket?, [ActivationWaiter]) in
+            guard !closed else { return (nil, []) }
+            guard sessionAvailable || operation == .stop else { return (nil, []) }
             checking = nil
             let id = Foundation.UUID()
-            let ticket = RealTicket(id: id, operation: operation, voiceAtAdmission: voiceReservation)
+            var withdrawn: [ActivationWaiter] = []
+            if operation == .stop {
+                // Invalidate queued starts synchronously at the native Stop
+                // admission; the actual interrupt may run much later.
+                stopEpoch &+= 1
+                pendingStops.insert(id)
+                withdrawn = takeWaitingActivationsLocked()
+            }
+            let ticket = RealTicket(id: id, operation: operation,
+                                    voiceAtAdmission: voiceReservation, stopEpoch: stopEpoch)
             active.insert(id)
             if operation == .voice { voiceReservation = id }
-            return ticket
+            return (ticket, withdrawn)
         }
+        for waiter in withdrawn { waiter.continuation.resume(returning: false) }
+        return ticket
     }
 
     /// Entry validation for an already admitted real operation. The caller
@@ -64,19 +96,80 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     /// identify a ticket from before an unlock. Closing invalidates pending
     /// work; explicit Stop is still handled independently by the shell.
     public func acceptsRealWork(_ ticket: RealTicket) -> Bool {
-        lock.withLock { !closed && sessionAvailable && active.contains(ticket.id) }
+        lock.withLock {
+            isCurrentLocked(ticket) && (!ticket.operation.activatesSession || pendingStops.isEmpty)
+        }
     }
+
+    private func isCurrentLocked(_ ticket: RealTicket) -> Bool {
+        !closed && sessionAvailable && active.contains(ticket.id)
+            && (!ticket.operation.activatesSession || ticket.stopEpoch == stopEpoch)
+    }
+
+    private func takeWaitingActivationsLocked() -> [ActivationWaiter] {
+        let withdrawn = Array(waitingActivations.values)
+        waitingActivations.removeAll()
+        return withdrawn
+    }
+
+    /// A new explicit text/voice request from after Stop may wait for earlier
+    /// interrupts, but must never run ahead of them or inherit a later Stop.
+    /// Settings, confirmation and Stop itself keep their existing paths.
+    public func waitForEarlierStops(_ ticket: RealTicket) async -> Bool {
+        guard ticket.operation.activatesSession else { return true }
+        let waitID = Foundation.UUID()
+        let accepted: Bool = await withTaskCancellationHandler {
+            await withCheckedContinuation { pending in
+                let immediate = lock.withLock { () -> Bool? in
+                    guard !Task.isCancelled, isCurrentLocked(ticket) else { return false }
+                    if pendingStops.isEmpty { return true }
+                    guard waitingActivations[ticket.id] == nil else { return false }
+                    waitingActivations[ticket.id] = ActivationWaiter(ticket: ticket, waitID: waitID, continuation: pending)
+                    return nil
+                }
+                if let immediate { pending.resume(returning: immediate) }
+            }
+        } onCancel: { [self] in
+            let withdrawn = lock.withLock { () -> ActivationWaiter? in
+                // A duplicate call using the same real ticket must not
+                // cancel someone else's still-registered continuation.
+                guard waitingActivations[ticket.id]?.waitID == waitID else { return nil }
+                return waitingActivations.removeValue(forKey: ticket.id)
+            }
+            withdrawn?.continuation.resume(returning: false)
+        }
+        return accepted && !Task.isCancelled
+    }
+
+    // Test seam: number of synthetic requests actually parked behind Stop.
+    internal var waitingActivationCount: Int { lock.withLock { waitingActivations.count } }
 
     /// A voice invocation may continue asynchronously after its initiating Task
     /// returns. Admit training again only after an explicit stop has completed
     /// (and the caller independently confirms it is not opening/listening).
     public func finishReal(_ ticket: RealTicket, voiceStopped: Bool = false) {
-        lock.withLock {
-            guard active.remove(ticket.id) != nil else { return }
-            if ticket.operation == .stop, voiceStopped, voiceReservation == ticket.voiceAtAdmission {
-                voiceReservation = nil
+        let ready = lock.withLock { () -> [(ActivationWaiter, Bool)] in
+            guard active.remove(ticket.id) != nil else { return [] }
+            var ready: [(ActivationWaiter, Bool)] = []
+            if let withdrawn = waitingActivations.removeValue(forKey: ticket.id) {
+                ready.append((withdrawn, false))
             }
+            if ticket.operation == .stop {
+                pendingStops.remove(ticket.id)
+                if voiceStopped, voiceReservation == ticket.voiceAtAdmission {
+                    voiceReservation = nil
+                }
+                if pendingStops.isEmpty {
+                    for waiter in takeWaitingActivationsLocked() {
+                        ready.append((waiter, isCurrentLocked(waiter.ticket)))
+                    }
+                }
+            }
+            return ready
         }
+        // A later Stop may run before these tasks resume. The shell checks
+        // the immutable ticket again, including inside the lazy slot.
+        for (waiter, accepted) in ready { waiter.continuation.resume(returning: accepted) }
     }
 
     public func beginTrainingCheck() -> TrainingCheck {
@@ -107,10 +200,12 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
 
     /// Owner is exiting; later callbacks and outstanding checks cannot start training.
     public func close() {
-        lock.withLock {
+        let withdrawn = lock.withLock { () -> [ActivationWaiter] in
             closed = true
             checking = nil
+            return takeWaitingActivationsLocked()
         }
+        for waiter in withdrawn { waiter.continuation.resume(returning: false) }
     }
 }
 

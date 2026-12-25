@@ -119,7 +119,11 @@ private final class DesktopShell: Sendable {
             // nor after a later unlock (epoch moved): that invocation was
             // made before the lock and needs a fresh explicit one. Stop
             // always proceeds, and never creates.
-            guard operation == .stop || activation.isCurrent else {
+            // New text/voice requests admitted after Stop wait for every
+            // earlier interrupt before they can create or use a session.
+            // Stop/settings/confirmation are never parked here.
+            guard await gate.waitForEarlierStops(ticket),
+                  operation == .stop || (!Task.isCancelled && activation.isCurrent) else {
                 gate.finishReal(ticket)
                 return
             }
@@ -129,7 +133,7 @@ private final class DesktopShell: Sendable {
             } else {
                 session = await slot.existing()
             }
-            guard operation == .stop || activation.isCurrent else {
+            guard operation == .stop || (!Task.isCancelled && activation.isCurrent) else {
                 gate.finishReal(ticket)
                 return
             }

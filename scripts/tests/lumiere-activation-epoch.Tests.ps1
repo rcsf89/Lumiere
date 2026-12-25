@@ -25,9 +25,9 @@ Expect ($ticket.Contains('private let epoch: UInt64') -and $ticket.Contains('pri
 Expect ($shell.Contains('lock.withLock { available && epoch == expected }')) 'The shell mirror must compare its own epoch.'
 Expect ((Before $run 'let epoch = existingAssembly.currentEpoch' 'let activation = WindowsExplicitActivationTicket(epoch: epoch)') -and (Before $run 'let activation = WindowsExplicitActivationTicket(epoch: epoch)' 'Task {')) 'Capture the ticket at native admission, not in async work.'
 Expect ($run.Contains('gate.acceptsRealWork(ticket) && mirror.acceptsActivation(epoch: expected)')) 'Keep gate lifetime and the shell epoch.'
-Expect (([regex]::Matches($run, 'operation == \.stop \|\| activation\.isCurrent')).Count -eq 2) 'Check queued work before and after the lazy actor hop; Stop remains exempt.'
+Expect (([regex]::Matches($run, 'operation == \.stop \|\| \(!Task\.isCancelled && activation\.isCurrent\)')).Count -eq 2) 'Check queued work before and after the lazy actor hop; Stop remains exempt.'
 Expect ((Before $run 'slot.obtainForRealWork(admission: activation)' 'await work(session?.assembly, activation)') -and $gate.Contains('guard !closed, (admission?.isCurrent ?? true) else { return nil }')) 'Check pending ticket in actor before factory and before delivery.'
-Expect ($gate.Contains('lock.withLock { !closed && sessionAvailable && active.contains(ticket.id) }')) 'A closed gate or retired reservation must refuse pending work.'
+Expect ($gate.Contains('!closed && sessionAvailable && active.contains(ticket.id)') -and $gate.Contains('isCurrentLocked(ticket) && (!ticket.operation.activatesSession || pendingStops.isEmpty)')) 'A closed gate or retired reservation must refuse pending work.'
 Expect ($shell.Contains('submitText(text, admission: activation)') -and $shell.Contains('toggleListening(admission: activation)')) 'Pass the shell ticket into text and voice entry.'
 Expect ($shell.Contains('runReal(.stop, create: false)')) 'Explicit Stop must never create a session.'
 $settings = Section $shell 'case .openSettings, .openOnboarding:' 'case .quitRequested:'
@@ -46,5 +46,5 @@ Expect ((Before $text 'activationEpoch(admission: admission)' 'resumeAfterExplic
 $listen = Section $assembly 'private func startListening(epoch:' 'public func stopListening('
 Expect ((Before $listen 'resumeAfterExplicitActivation(epoch: epoch)' 'ensureSession(expectedActivationEpoch: epoch)') -and (Before $listen 'ensureSession(expectedActivationEpoch: epoch)' 'sessionGate.acceptsActivation(epoch: epoch)') -and $listen.Contains('sessionResources?.boundary.isActive == true')) 'Do not let old voice select a successor after ensure.'
 $toggle = Section $assembly 'public func toggleListening(' 'public func interrupt('
-Expect ($toggle.Contains('activationEpoch(admission: admission)') -and $toggle.Contains('await current.interrupt(source: .ui)') -and !$toggle.Contains('await stopListening()') -and $toggle.Contains('await startListening(epoch: epoch)')) 'Toggle must keep its original epoch and target, not resume or stop a successor.'
+Expect ($toggle.Contains('activationEpoch(admission: admission)') -and $toggle.Contains('await current.interrupt(source: .ui)') -and !$toggle.Contains('await stopListening()') -and $toggle.Contains('await startListening(epoch: epoch, admission: admission)')) 'Toggle must keep its original epoch and target, not resume or stop a successor.'
 Write-Output "PASS $count desktop activation epoch source assertions; no Swift suite or application executed."
