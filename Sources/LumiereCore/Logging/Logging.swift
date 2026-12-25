@@ -41,16 +41,33 @@ public struct StderrLogSink: LogSink, Hashable, Sendable {
     static func writeBestEffort(_ data: Data, using writer: (Data) throws -> Void) {
         try? writer(data)
     }
-    /// Formats one single-line entry, redacting common secrets and escaping embedded line breaks.
+    /// Formats one single-line entry, redacting common secrets and escaping control characters and line breaks.
     static func formattedLine(level: LogLevel, category: String, message: String) -> String {
         "[\(level.rawValue)] [\(escapedLogField(category))] \(escapedLogField(message))\n"
     }
 
     private static func escapedLogField(_ text: String) -> String {
-        Redactor.redact(text)
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\n", with: "\\n")
-            .replacingOccurrences(of: "\r", with: "\\r")
+        let redacted = Redactor.redact(text)
+        var escaped = ""
+        escaped.reserveCapacity(redacted.utf8.count)
+        // Escape before writing to any terminal or redirected log. C0/C1
+        // controls can change terminal presentation; Unicode separators can
+        // introduce extra records in readers that recognize Unicode newlines.
+        // Leave ordinary Unicode text intact, and distinguish literal escape
+        // spellings from the actual control characters.
+        for scalar in redacted.unicodeScalars {
+            switch scalar.value {
+            case 0x5C: escaped += "\\\\"
+            case 0x0A: escaped += "\\n"
+            case 0x0D: escaped += "\\r"
+            case 0x09: escaped += "\\t"
+            case 0x00...0x1F, 0x7F...0x9F, 0x2028...0x2029:
+                escaped += "\\u{\(String(scalar.value, radix: 16))}"
+            default:
+                escaped.unicodeScalars.append(scalar)
+            }
+        }
+        return escaped
     }
 }
 
