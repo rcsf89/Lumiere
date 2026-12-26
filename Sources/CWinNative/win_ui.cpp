@@ -212,7 +212,6 @@ struct UiEngine {
     std::string pillDetail;
     LumiereObjectiveProgress objective;
     bool showObjective = true; // optional, local to this process
-    std::atomic<unsigned long long> objectiveEpoch{0};
     std::string confirmId;
     std::string confirmSummary;
     std::string confirmRisk;
@@ -598,11 +597,17 @@ std::wstring wideFromUtf8(const std::string& text) {
 void fenceObjective(UiEngine* e);
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
-    // All native Stop controls route through here on the UI thread, before Swift.
-    if (engine && actionId == 1) fenceObjective(engine);
-    if (engine && !engine->stopRequested.load() && engine->callback) {
-        engine->callback(actionId, payload ? payload : "", engine->callbackContext);
+    if (!engine || engine->stopRequested.load() || !engine->callback) return;
+    if (actionId == 1 || actionId == 5 || actionId == 6) fenceObjective(engine);
+    if (actionId == 5) {
+        // Mint the one-shot ticket here on the UI thread, before the async
+        // Swift admission. A callback arriving after Stop must carry its old ticket.
+        const auto ticket = engine->sessionAvailable ? engine->objective.admitText() : 0;
+        const std::string admitted = std::to_string(ticket) + ":" + (payload ? payload : "");
+        engine->callback(actionId, admitted.c_str(), engine->callbackContext);
+        return;
     }
+    engine->callback(actionId, payload ? payload : "", engine->callbackContext);
 }
 
 void postCommand(UiEngine* engine, std::function<void()> command) {
@@ -2121,13 +2126,14 @@ const wchar_t* stateLabel(int state) {
     case 5: return L"A falar";
     case 6: return L"Interrompido";
     case 7: return L"Erro";
-    case 8: return L"Conclu\u00eddo";
+    case 8: return L"A\u00e7\u00e3o local conclu\u00edda";
     default: return L"Pronto";
     }
 }
 
 const wchar_t* objectiveCaption(UiEngine* e) {
-    return e->sessionAvailable && e->showObjective ? e->objective.caption(e->pillState) : nullptr;
+    return e->sessionAvailable && (e->showObjective || e->pillState == 8)
+        ? e->objective.caption(e->pillState) : nullptr;
 }
 
 std::wstring pillStateTitle(UiEngine* e) {
@@ -2636,8 +2642,7 @@ void refreshObjective(UiEngine* e) {
 }
 
 void fenceObjective(UiEngine* e) {
-    ++e->objectiveEpoch; // reject messages already queued before Stop/lock
-    e->objective.invalidate();
+    e->objective.invalidate(); // an old native admission cannot be revived
     if (e->pillState == 8 && e->pillVisible.load()) hidePill(e);
     else if (e->sessionAvailable) refreshObjective(e);
 }
@@ -6342,25 +6347,7 @@ void lumiere_win_ui_stop(void* handle) {
     releaseEngine(e); // destruction is possible only when the UI thread has also returned from callbacks
 }
 
-void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn_uuid) {
-    auto* e = static_cast<UiEngine*>(handle);
-    if (!e || !turn_uuid || phase < 1 || phase > 5) return;
-    postCommand(e, [e, phase, id = std::string(turn_uuid), epoch = e->objectiveEpoch.load()] {
-        if (!e->sessionAvailable || epoch != e->objectiveEpoch.load()) return;
-        const auto* before = objectiveCaption(e);
-        if (!e->objective.accept(phase, id)) return;
-        // A newly admitted request must not inherit the previous turn's terminal notice.
-        if ((phase == 1 && e->pillHolding && e->pillState != 4) ||
-            (e->pillState == 8 && !e->objective.permitsCompletion())) hidePill(e);
-        else if (before != objectiveCaption(e)) refreshObjective(e);
-    });
-}
-
-void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
-    UiEngine* e = static_cast<UiEngine*>(handle);
-    if (!e) return;
-    postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
-                    detail = std::string(detail_utf8 ? detail_utf8 : "")] {
+static void showOverlayState(UiEngine* e, int state_code, const std::string& title, const std::string& detail) {
         // A generic status (even success) cannot dismiss a person's pending decision.
         if (state_code < 0 || state_code > 8 || state_code == 4 ||
             (e->pillState == 4 && e->pillVisible.load()) || (state_code == 0 && e->pillHolding)) return;
@@ -6393,6 +6380,31 @@ void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title
                 SetTimer(e->pillHwnd, IDT_PILL_ANIM, 100, nullptr);
             else KillTimer(e->pillHwnd, IDT_PILL_ANIM);
         }
+}
+
+void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn_uuid,
+                                       unsigned long long admission) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !turn_uuid || !admission || phase < 1 || phase > 7) return;
+    postCommand(e, [e, phase, id = std::string(turn_uuid), admission] {
+        if (!e->sessionAvailable) return;
+        const auto* before = objectiveCaption(e);
+        if (!e->objective.accept(phase, admission, id)) return;
+        // The only path to a pulse, synchronously on this same UI command.
+        // Never enqueue a generic completion that another turn might inherit.
+        if (phase == 6) { showOverlayState(e, 8, "", ""); return; }
+        if ((phase == 1 && e->pillHolding && e->pillState != 4) ||
+            (e->pillState == 8 && !e->objective.permitsCompletion())) hidePill(e);
+        else if (before != objectiveCaption(e)) refreshObjective(e);
+    });
+}
+
+void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || state_code == 8) return; // caller has no admission or turn identity
+    postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
+                    detail = std::string(detail_utf8 ? detail_utf8 : "")] {
+        showOverlayState(e, state_code, title, detail);
     });
 }
 

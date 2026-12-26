@@ -342,21 +342,30 @@ public actor SessionCoordinator {
     private var stateSequence: UInt64 = 0
 
     private var activeTurnID: UUID?
+    private var activeObjectiveAdmission: UInt64?
     private var activeTurnGeneration: UInt64 = 0 {
         didSet {
-            // A Stop, physical interruption or replacement must also fence the summary.
+            // The token belongs to the old turn until invalidation is emitted.
             if let id = activeTurnID { objectiveProgress(.invalidated, turnID: id) }
+            activeObjectiveAdmission = nil
         }
     }
 
     private func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: UUID) {
-        (dependencies.overlay as? any ObjectiveProgressDisplaying)?.objectiveProgress(event, turnID: turnID)
+        guard let admission = activeObjectiveAdmission, admission != 0 else { return }
+        (dependencies.overlay as? any ObjectiveProgressDisplaying)?
+            .objectiveProgress(event, turnID: turnID, admission: admission)
+    }
+
+    private func noteObjectiveIncomplete(generation: UInt64, blocked: Bool = false) {
+        guard activeTurnGeneration == generation, let id = activeTurnID,
+              activeObjectiveAdmission != nil else { return }
+        activeTurnClock?.hadUnconfirmedAction = true
+        objectiveProgress(blocked ? .blocked : .incomplete, turnID: id)
     }
 
     private func noteObjectiveBlocked(generation: UInt64) {
-        guard activeTurnGeneration == generation, let id = activeTurnID else { return }
-        activeTurnClock?.hadUnconfirmedAction = true
-        objectiveProgress(.blocked, turnID: id)
+        noteObjectiveIncomplete(generation: generation, blocked: true)
     }
     private var activeTurnTask: Task<Void, Never>?
     /// Finals received so far. A held partial still being speculated when one arrives is dropped.
@@ -923,8 +932,10 @@ public actor SessionCoordinator {
     /// Convenient for text triggers and deterministic tests. `createdItemApplication`: the app in which a new
     /// note, window or tab of this same request was already created while the person spoke (live speech). The
     /// rest of the request may then be written straight into it, as when the turn's own Cmd+N ran.
-    public func runTurn(transcript: Transcript, createdItemApplication: AppRef? = nil) async {
-        await processIncomingTranscript(transcript, awaitCompletion: true, createdItemApplication: createdItemApplication)
+    public func runTurn(transcript: Transcript, createdItemApplication: AppRef? = nil,
+                        objectiveAdmission: UInt64? = nil) async {
+        await processIncomingTranscript(transcript, awaitCompletion: true,
+            createdItemApplication: createdItemApplication, objectiveAdmission: objectiveAdmission)
     }
 
     /// A clause said while the shortcut is still held, as a turn of its own. A plan drafted from what was said so far is
@@ -1218,7 +1229,7 @@ public actor SessionCoordinator {
 
     private func processIncomingTranscript(
         _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
-        saidSince: ContinuousClock.Instant? = nil
+        saidSince: ContinuousClock.Instant? = nil, objectiveAdmission: UInt64? = nil
     ) async {
         // Locked / disconnected session: words are not taken as a request, an answer or
         // a stop, and nothing is published or speculated on. A question still pending
@@ -1432,6 +1443,10 @@ public actor SessionCoordinator {
             updatedClock.speechEndedAt = ContinuousClock().now
         }
         activeTurnClock = updatedClock
+        // Never sample an admission here: only the explicit text callback may
+        // have supplied one, before any async work began.
+        activeObjectiveAdmission = transcript.origin == .typed
+            ? objectiveAdmission.flatMap { $0 == 0 ? nil : $0 } : nil
         objectiveProgress(.began, turnID: turnID)
         latestPartialText = nil
 
@@ -2116,6 +2131,7 @@ public actor SessionCoordinator {
         defer {
             if activeTurnGeneration == generation {
                 objectiveProgress(.finished, turnID: turnID)
+                activeObjectiveAdmission = nil
                 activeTurnTask = nil
                 activeTurnID = nil
                 activeTurnClock = nil
@@ -4208,6 +4224,18 @@ public actor SessionCoordinator {
         afterwards: AfterStep = .reobserve,
         next: NextRoundAhead? = nil
     ) async -> StepFlowResult {
+        let flow = await runSingleStepBody(step, turnDeadline: turnDeadline,
+            executedSteps: &executedSteps, generation: generation, screenTextInPrompt: screenTextInPrompt,
+            reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
+        if case .failure = flow { noteObjectiveIncomplete(generation: generation) }
+        return flow
+    }
+
+    private func runSingleStepBody(
+        _ step: ActionStep, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int,
+        generation: UInt64, screenTextInPrompt: Bool, reobserveAfter: Bool, picture: Bool,
+        afterwards: AfterStep, next: NextRoundAhead?
+    ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
         }
@@ -4677,6 +4705,7 @@ public actor SessionCoordinator {
             } else {
                 // Even if a planner later says "done", an incomplete batch is not evidence of full success.
                 activeTurnClock?.hadUnconfirmedAction = true
+                noteObjectiveIncomplete(generation: generation)
             }
         }
 
@@ -6351,6 +6380,9 @@ public actor SessionCoordinator {
         guard state != newState else {
             return
         }
+        if newState == .error {
+            noteObjectiveIncomplete(generation: activeTurnGeneration)
+        }
         let completionTurnID = newState == .idle && (state == .acting || state == .thinking)
             && pendingConfirmation == nil && activeTurnClock?.acknowledgeAppliedAction == true
             ? activeTurnClock?.turnID : nil
@@ -6373,7 +6405,16 @@ public actor SessionCoordinator {
             } else if let id = completionTurnID, activeTurnID == id, let generation = expectedGeneration,
                       canContinueGeneration(generation), !hasStopped,
                       activeTurnClock?.keepNoticeOrAnswer == false {
-                await overlay.showCompletedTurn()
+                if activeObjectiveAdmission != nil, overlay is any ObjectiveProgressDisplaying {
+                    objectiveProgress(.completedLocally, turnID: id)
+                    // Even when the native ticket was revoked (for example by
+                    // a separately typed confirmation), the actual idle state
+                    // must still be presented. The native held pulse, if any,
+                    // already has priority over idle.
+                    await overlay.show(state: .idle, detail: nil)
+                } else {
+                    await overlay.showCompletedTurn()
+                }
             } else {
                 await overlay.show(state: newState, detail: detail)
             }
@@ -6489,6 +6530,7 @@ public actor SessionCoordinator {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         activeTurnClock?.keepNoticeOrAnswer = true
+        noteObjectiveIncomplete(generation: generation)
         await dependencies.overlay.show(state: .error, detail: message)
         await speakReply(message, generation: generation)
     }

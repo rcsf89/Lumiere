@@ -215,9 +215,9 @@ private final class DesktopShell: Sendable {
             applyInvocationShortcut(preset, persist: true)
         case .hotkeyPressed:
             host.showInvocation(focusVoice: false)
-        case .invocationTextSubmitted(let text):
+        case .invocationTextSubmitted(let text, let objectiveAdmission):
             runReal(.task, create: true) { assembly, activation in
-                await assembly?.submitText(text, admission: activation)
+                await assembly?.submitText(text, admission: activation, objectiveAdmission: objectiveAdmission)
                 return false
             }
         case .invocationVoiceToggle:

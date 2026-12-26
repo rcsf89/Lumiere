@@ -11,12 +11,12 @@ public enum HighlightStyle: String, CaseIterable, Hashable, Codable, Sendable {
 /// A closed, in-memory presentation channel. Neither model prose, a request body nor
 /// an action/step count is accepted. An applied effect is not proof of an entire goal.
 public enum ObjectiveProgressEvent: Int32, Sendable {
-    case began = 1, appliedLocally, blocked, invalidated, finished
+    case began = 1, appliedLocally, blocked, invalidated, finished, completedLocally, incomplete
 }
 
 /// Optional: platforms without a progress surface need not observe these events.
 public protocol ObjectiveProgressDisplaying: Sendable {
-    func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: UUID)
+    func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: UUID, admission: UInt64)
 }
 
 /// The floating, user-visible overlay controlled by the agent.

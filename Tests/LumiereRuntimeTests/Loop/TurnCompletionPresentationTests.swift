@@ -18,17 +18,37 @@ struct TurnCompletionPresentationTests {
         let harness = LoopTestHarness(router: router)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
         #expect(await harness.coordinator.state == .idle)
-        let first = harness.overlay.objective.events
-        #expect(first.map { $0.0 } == [.began, .appliedLocally, .finished])
-        #expect(Set(first.map { $0.1 }).count == 1)
         #expect(await harness.overlay.completionCount == 1)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("outra tarefa"))
-        let second = Array(harness.overlay.objective.events.dropFirst(first.count))
-        #expect(second.map { $0.0 } == [.began, .finished])
-        #expect(second.first?.1 != first.first?.1)
         #expect(await harness.overlay.completionCount == 1)
         await harness.coordinator.stop()
         #expect(await harness.overlay.completionCount == 1)
+    }
+
+    @Test("Only the native typed admission gets correlated terminal evidence")
+    func typedProgressAdmission() async {
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let router = FakeTurnRouter { transcript, _ in
+            transcript.text == "abre o Notas"
+                ? .planner(stream: makePlannedStream([.action(open), .control(.done)]))
+                : .planner(stream: makePlannedStream([.control(.done)]))
+        }
+        let harness = LoopTestHarness(router: router)
+        var a = LoopTestFixtures.transcript("abre o Notas")
+        a.origin = .typed
+        await harness.coordinator.runTurn(transcript: a, objectiveAdmission: 17)
+        let first = harness.overlay.objective.events
+        #expect(first.map { $0.0 } == [.began, .appliedLocally, .completedLocally, .finished])
+        #expect(Set(first.map { $0.1 }).count == 1)
+        #expect(first.allSatisfy { $0.2 == 17 })
+        var b = LoopTestFixtures.transcript("outra tarefa")
+        b.origin = .typed
+        await harness.coordinator.runTurn(transcript: b, objectiveAdmission: 18)
+        let second = Array(harness.overlay.objective.events.dropFirst(first.count))
+        #expect(second.map { $0.0 } == [.began, .finished])
+        #expect(second.first?.1 != first.first?.1)
+        #expect(second.allSatisfy { $0.2 == 18 })
+        await harness.coordinator.stop()
     }
 
     @Test("A success result without an applied effect does not earn completion")
@@ -39,9 +59,12 @@ struct TurnCompletionPresentationTests {
             ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: false)
         })
         let harness = LoopTestHarness(router: router, executor: executor)
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
+        var typed = LoopTestFixtures.transcript("abre o Notas")
+        typed.origin = .typed
+        await harness.coordinator.runTurn(transcript: typed, objectiveAdmission: 19)
         #expect(await executor.executedSteps.map(\.id) == [open.id])
-        #expect(!harness.overlay.objective.events.contains { $0.0 == .appliedLocally })
+        #expect(harness.overlay.objective.events.contains { $0.0 == .incomplete })
+        #expect(!harness.overlay.objective.events.contains { $0.0 == .appliedLocally || $0.0 == .completedLocally })
         #expect(await harness.overlay.completionCount == 0)
         await harness.coordinator.stop()
     }
@@ -57,8 +80,13 @@ struct TurnCompletionPresentationTests {
                                          duration: .zero, effectApplied: applied)
         })
         let harness = LoopTestHarness(router: router, executor: executor)
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre as aplicações"))
+        var typed = LoopTestFixtures.transcript("abre as aplicações")
+        typed.origin = .typed
+        await harness.coordinator.runTurn(transcript: typed, objectiveAdmission: 20)
         #expect(await executor.executedSteps.map(\.id) == [first.id, second.id])
+        #expect(harness.overlay.objective.events.contains { $0.0 == .appliedLocally })
+        #expect(harness.overlay.objective.events.contains { $0.0 == .incomplete })
+        #expect(!harness.overlay.objective.events.contains { $0.0 == .completedLocally })
         #expect(await harness.overlay.completionCount == 0)
         await harness.coordinator.stop()
     }

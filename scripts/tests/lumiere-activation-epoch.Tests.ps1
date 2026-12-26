@@ -28,7 +28,7 @@ Expect ($run.Contains('gate.acceptsRealWork(ticket) && mirror.acceptsActivation(
 Expect (([regex]::Matches($run, 'operation == \.stop \|\| \(!Task\.isCancelled && activation\.isCurrent\)')).Count -eq 2) 'Check queued work before and after the lazy actor hop; Stop remains exempt.'
 Expect ((Before $run 'slot.obtainForRealWork(admission: activation)' 'await work(session?.assembly, activation)') -and $gate.Contains('guard !closed, (admission?.isCurrent ?? true) else { return nil }')) 'Check pending ticket in actor before factory and before delivery.'
 Expect ($gate.Contains('!closed && sessionAvailable && active.contains(ticket.id)') -and $gate.Contains('isCurrentLocked(ticket) && (!ticket.operation.activatesSession || pendingStops.isEmpty)')) 'A closed gate or retired reservation must refuse pending work.'
-Expect ($shell.Contains('submitText(text, admission: activation)') -and $shell.Contains('toggleListening(admission: activation)')) 'Pass the shell ticket into text and voice entry.'
+Expect ($shell.Contains('submitText(text, admission: activation, objectiveAdmission: objectiveAdmission)') -and $shell.Contains('toggleListening(admission: activation)')) 'Pass the shell ticket into text and voice entry.'
 Expect ($shell.Contains('runReal(.stop, create: false)')) 'Explicit Stop must never create a session.'
 $settings = Section $shell 'case .openSettings(let requestID, let onboarding):' 'case .quitRequested:'
 Expect (([regex]::Matches($settings,'guard activation.isCurrent else \{ return false \}')).Count -eq 6) 'Recheck at settings and confirmation closure entry, not as a transaction fence.'

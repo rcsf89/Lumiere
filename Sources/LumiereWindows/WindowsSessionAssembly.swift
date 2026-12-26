@@ -1073,7 +1073,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Runs one finalized text turn to completion (typed into the invocation
     /// bar path uses `FastPathEngine.typedProviderID` so it is always
     /// addressed to the assistant).
-    public func submitText(_ text: String, admission: WindowsExplicitActivationTicket? = nil) async {
+    public func submitText(_ text: String, admission: WindowsExplicitActivationTicket? = nil,
+                           objectiveAdmission: UInt64? = nil) async {
         guard let epoch = activationEpoch(admission: admission) else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1101,7 +1102,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID
         )
-        await session.runTurn(transcript: transcript)
+        // A direct API invocation has no native ticket and therefore no progress pulse.
+        await session.runTurn(transcript: transcript,
+            objectiveAdmission: objectiveAdmission.flatMap { $0 == 0 ? nil : $0 })
     }
 
     /// Starts a voice listening turn. Gated on Windows-session availability

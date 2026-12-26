@@ -14,7 +14,7 @@ public enum WindowsUIAction: Sendable, Equatable {
     /// Global hotkey (default Ctrl+Alt+Space).
     case hotkeyPressed
     /// Text submitted in the invocation bar.
-    case invocationTextSubmitted(String)
+    case invocationTextSubmitted(String, objectiveAdmission: UInt64 = 0)
     /// Invocation bar "Falar" button.
     case invocationVoiceToggle
     /// Tray "Configuracoes...".
@@ -158,7 +158,11 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 2: action = .confirmationResolved(requestID: text, approved: true)
         case 3: action = .confirmationResolved(requestID: text, approved: false)
         case 4: action = .hotkeyPressed
-        case 5: action = .invocationTextSubmitted(text)
+        case 5:
+            guard let separator = text.firstIndex(of: ":") else { return }
+            let prefix = String(text[..<separator])
+            guard let ticket = UInt64(prefix), String(ticket) == prefix else { return }
+            action = .invocationTextSubmitted(String(text[text.index(after: separator)...]), objectiveAdmission: ticket)
         case 6: action = .invocationVoiceToggle
         case 7, 8:
             guard let requestID = UInt64(text), requestID != 0 else { return }
@@ -211,8 +215,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_overlay_show($0, Int32(stateCode), title, detail) }
     }
 
-    fileprivate func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID) {
-        withHandle { lumiere_win_ui_objective_progress($0, event.rawValue, turnID.uuidString) }
+    fileprivate func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID, admission: UInt64) {
+        withHandle { lumiere_win_ui_objective_progress($0, event.rawValue, turnID.uuidString, admission) }
     }
 
     public func setAudioLevel(_ level: Float) {
@@ -315,10 +319,10 @@ public final class WindowsUIHost: @unchecked Sendable {
 /// `requestConfirmation` still suspends until resolved or expired so the
 /// coordinator's own timeout semantics are preserved.
 public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchecked Sendable {
-    public func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID) {
+    public func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID, admission: UInt64) {
         lock.withLock {
             guard !headless, sessionAvailable || event == .invalidated else { return }
-            host?.objectiveProgress(event, turnID: turnID)
+            host?.objectiveProgress(event, turnID: turnID, admission: admission)
         }
     }
 
@@ -365,7 +369,9 @@ public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchec
     public func showCompletedTurn() async {
         lock.withLock {
             guard confirmations.isEmpty, !headless else { return }
-            host?.overlayShow(stateCode: 8)
+            // Untracked turns (including voice) cannot prove native admission
+            // identity. Preserve the normal state but never emit a generic pulse.
+            host?.overlayShow(stateCode: 0)
         }
     }
 
