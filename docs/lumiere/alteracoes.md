@@ -1,5 +1,9 @@
 # Change history — Lumière
 
+## 26/12/2026 - Airspace-inspired local Windows QA round
+
+See the [consolidated implementation record](WINDOWS-QA-ROUND-2026-12-26-AIRSPACE.md) for all nine recommendations, exact integrated revisions, independent review fixes and test evidence. The opt-in packaged startup diagnostic, local microphone selection/check, typed request progress, pointer geometry, Settings focus and corrective admission/journal fences are integrated as a local candidate; hold-to-talk and the update notice remain standalone components, and last-response reread is not implemented. No full application build, complete regression suites, actual package/installation or hardware/UI acceptance was completed in this round; no changes were published.
+
 ## 25/12/2026 - Windows reliability round (19:04–19:19 UTC)
 
 The local range `9cd6653..fe1cdbb` contains 13 commits: native speech/capture reliability, notification-area and mixed-DPI improvements, accessible settings buttons, session lifecycle fences, preservation of unreadable state, SSE bounds and diagnostic evidence. The [consolidated round record](WINDOWS-QA-ROUND-2026-12-25-1904.md) lists each change, recorded checks, standalone fixture observations and pending real tests. The full application build, repository regression suites and hardware/UI acceptance remain unverified; the public Windows upstream head has not advanced.

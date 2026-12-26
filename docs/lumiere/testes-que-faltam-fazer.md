@@ -2,6 +2,12 @@
 
 **All runtime tests below are pending. Do not start them without Rui's authorisation after the Phase A review.** Permission to develop and save code is not permission to run the project.
 
+## Airspace-inspired Windows round (26/12/2026)
+
+- [ ] Follow the [consolidated implementation record and next QA gates](WINDOWS-QA-ROUND-2026-12-26-AIRSPACE.md). First complete the exact-revision build and full suites, including the new Swift regressions; then independently verify the unsigned local QA package and, with separate permission, test its staging and clean installed executable in an offline disposable VM.
+- [ ] Validate physical microphone selection/test and Stop/revocation, typed progress and the voice path's deliberately suppressed generic completion pulse, pointer/drag on mixed-DPI displays with focus loss, and Settings lock/close/reentrancy and accessibility (Narrator, keyboard, contrast, reduced motion). Do not run these with personal data or hardware without separate permission.
+- [ ] Keep hold-to-talk, real update notification/downloader integration and optional last-response replay unavailable until separately implemented and verified. Do not equate synthetic results with runtime acceptance or publish this candidate.
+
 ## Reliability round (25/12/2026, 19:04–19:19 UTC)
 
 - [ ] Use the [consolidated round record](WINDOWS-QA-ROUND-2026-12-25-1904.md) for all 13 changes, per-change verification evidence, the eight pending repository regressions, and the ordered real acceptance cases. First authorise a clean QA environment and resolve the toolchain gate; the first real application check after offline gates is the explicit typed request in a local-only, no-model profile. Do not start the VM or run the application without separate approval.
