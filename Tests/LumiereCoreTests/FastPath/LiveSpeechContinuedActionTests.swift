@@ -6,6 +6,11 @@ import Testing
 /// when more words come after it.
 @Suite("Live speech: an action the sentence goes on with")
 struct LiveSpeechContinuedActionTests {
+    @Test func immediateScrollUsesEuropeanPortugueseWithoutChangingTheEnglishStatus() {
+        #expect(LiveSpeechRequest.scrollDetail(preferredLanguages: ["pt-PT"]) == "A deslocar a página")
+        #expect(LiveSpeechRequest.scrollDetail(preferredLanguages: ["en-US"]) == "Scrolling the page")
+    }
+
     private final class Clock: @unchecked Sendable { var instant = ContinuousClock.now }
 
     private enum Ending: Equatable {

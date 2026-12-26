@@ -98,8 +98,9 @@ std::once_flag logConfigured;
 
 extern "C" int lumiere_win_whisper_compiled(void) { return 1; }
 extern "C" int lumiere_win_whisper_resource(int kind, const uint8_t** bytes, size_t* count) {
-    if (!bytes || !count) return 2;
-    *bytes = nullptr; *count = 0;
+    if (!count) return 2;
+    if (bytes) *bytes = nullptr;
+    *count = 0;
     const wchar_t* name = kind == 1 ? L"LUMIERE_WHISPER_APPROVAL_V1" :
                           kind == 2 ? L"LUMIERE_WHISPER_MODEL_V1" : nullptr;
     if (!name) return 2;
@@ -110,6 +111,8 @@ extern "C" int lumiere_win_whisper_resource(int kind, const uint8_t** bytes, siz
     if (!res) return 1;
     const size_t n = SizeofResource(module, res);
     if (!n || (kind == 1 ? n > kMaxManifest : n != kModelBytes)) return 3;
+    // Size-only preflight: do not map or touch any model bytes.
+    if (!bytes) { *count = n; return 0; }
     HGLOBAL memory = LoadResource(module, res);
     if (!memory) return 1;
     const void* p = LockResource(memory);

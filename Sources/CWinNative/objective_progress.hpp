@@ -7,10 +7,10 @@
 struct LumiereObjectiveProgress {
     std::uint64_t issued = 0, admission = 0;
     std::string turn;
-    bool applied = false, blocked = false, incomplete = false, sealed = false, completed = false;
+    bool scrolling = false, applied = false, blocked = false, incomplete = false, sealed = false, completed = false;
 
     void invalidate() {
-        admission = 0; turn.clear(); applied = blocked = incomplete = sealed = completed = false;
+        admission = 0; turn.clear(); scrolling = applied = blocked = incomplete = sealed = completed = false;
     }
 
     std::uint64_t admitText() {
@@ -28,6 +28,7 @@ struct LumiereObjectiveProgress {
         if (id != turn) return false;
         if (event == 4) { invalidate(); return true; }
         if (sealed) return false;
+        if (event == 8 && !scrolling) { scrolling = true; return true; }
         if (event == 2 && !applied) { applied = true; return true; }
         if (event == 3 && !blocked) { blocked = incomplete = true; return true; }
         if (event == 7 && !incomplete) { incomplete = true; return true; }

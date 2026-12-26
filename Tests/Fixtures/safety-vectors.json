@@ -331,8 +331,8 @@
     "tainted": false,
     "expected": "confirm",
     "expectedRisk": 3,
-    "expectedVoiceConfirmationAllowed": true,
-    "expectedRequiresPhysicalConfirmation": false,
+    "expectedVoiceConfirmationAllowed": false,
+    "expectedRequiresPhysicalConfirmation": true,
     "reason": "contexto transforma return em envio `high`"
   },
   {

@@ -11,7 +11,27 @@ enum WindowsLocalSpeechEngine: String, CaseIterable {
     case fluid = "fluid-speech-pro"
     static let key = "Lumiere.Windows.localSpeechEngine.v1"
     static var runtimeAvailable: Bool { lumiere_stt_static_available() == 1 }
-    static var savedRaw: String { UserDefaults.standard.string(forKey: key) ?? Self.whisper.rawValue }
+    static func storedEngine(defaults: UserDefaults = .standard) -> String {
+        guard let value = defaults.object(forKey: key) else { return Self.whisper.rawValue }
+        // Do not leak or use an arbitrary stored path/URL, or coerce an invalid value.
+        return (value as? String).flatMap(Self.init(rawValue:))?.rawValue ?? "unavailable"
+    }
+    static var savedRaw: String { storedEngine() }
+    /// Called only after saving an explicit Settings engine selection. This resets
+    /// references to the selected bundled model, never a file on disk.
+    static func persistExplicitSelection(_ raw: String, defaults: UserDefaults) {
+        guard let engine = Self(rawValue: raw) else { return }
+        if engine == .whisper {
+            WindowsWhisperLocalPreference.setModelProfile(.base, defaults: defaults)
+            WindowsWhisperLocalPreference.setModelDirectory("", defaults: defaults)
+        }
+        defaults.set(raw, forKey: key)
+    }
+    static func displayedEngine(defaults: UserDefaults = .standard) -> String {
+        let raw = storedEngine(defaults: defaults)
+        return raw == Self.whisper.rawValue && !WindowsWhisperLocalPreference.permitsBundledBase(defaults: defaults)
+            ? "unavailable" : raw
+    }
 
     /// Pure per-engine availability for Settings labels. Eligibility is not
     /// readiness: model files are still verified only when dictation starts.
@@ -42,12 +62,46 @@ enum WindowsLocalSpeechEngine: String, CaseIterable {
         guard let value = Self(rawValue: raw) else { return false }
         return value == .whisper || runtimeAvailable
     }
-    static func decoder(whisper: (any OfflinePortugalDecoder)?, raw: String = savedRaw) -> (any OfflinePortugalDecoder)? {
+    static func decoder(whisper: (any OfflinePortugalDecoder)?, raw: String = savedRaw, defaults: UserDefaults = .standard) -> (any OfflinePortugalDecoder)? {
         switch Self(rawValue: raw) {
-        case .whisper: return whisper
+        case .whisper: return WindowsWhisperLocalPreference.permitsBundledBase(defaults: defaults) ? whisper : nil
         case .parakeet: return runtimeAvailable ? WindowsTransducerDecoder(model: 1) : nil
         case .fluid: return runtimeAvailable ? WindowsTransducerDecoder(model: 2) : nil
         case nil: return nil // Corrupt/future preference never changes the engine silently.
+        }
+    }
+}
+
+/// Diagnostic for the current CLI process/package. No filesystem discovery, audio or inference.
+public enum WindowsLocalSpeechPreflight {
+    public struct Report: Encodable, Sendable {
+        let schema = 1
+        let scope = "current-executable"
+        let locale = "pt-PT"
+        let engine: String
+        let status: String
+        let weightsVerified = false
+        let inferenceTested = false
+    }
+    public static func status() -> Report {
+        let raw = WindowsLocalSpeechEngine.savedRaw
+        let result = classify(raw: raw, baseSelected: WindowsWhisperLocalPreference.permitsBundledBase(),
+                              whisperCompiled: WindowsWhisperPortugalDecoder.engineIsCompiled,
+                              manifestAndSizeEligible: WindowsWhisperActivation.bundledMetadataEligible(),
+                              transducerCompiled: WindowsLocalSpeechEngine.runtimeAvailable)
+        return Report(engine: raw, status: result)
+    }
+    /// Lazy checks: no manifest read for an invalid selection, dormant build or unrelated engine.
+    static func classify(raw: String, baseSelected: @autoclosure () -> Bool, whisperCompiled: @autoclosure () -> Bool,
+                         manifestAndSizeEligible: @autoclosure () -> Bool, transducerCompiled: @autoclosure () -> Bool) -> String {
+        switch WindowsLocalSpeechEngine(rawValue: raw) {
+        case nil: return "unknown-engine"
+        case .whisper:
+            guard baseSelected() else { return "unsupported-model-selection" }
+            guard whisperCompiled() else { return "static-runtime-missing" }
+            return manifestAndSizeEligible() ? "eligible-pending-weight-verification" : "missing-or-unapproved-resources"
+        case .parakeet, .fluid:
+            return transducerCompiled() ? "runtime-present-model-not-checked" : "static-runtime-missing"
         }
     }
 }

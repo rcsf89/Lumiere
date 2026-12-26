@@ -2,24 +2,45 @@
 
 ## Update presentation (local only)
 
-The in-memory notice policy is not connected to the app, an update feed, the network,
-a timer, an installer or a system notification. It consumes an already evaluated
-candidate identity and current activity, and returns display copy only. Opening
-details or recovery is not download approval. Unknown activity, dictation, actions
-and pending confirmations suppress even recovery notices. A new copy of the same
-candidate must respect **Mais tarde**; an explicit visit to Settings may show it
-again. A closed or replaced review cannot apply late results to another review.
-The default Authenticode verifier, channel policy and staging gates are unchanged.
+Open **Definições** explicitly and read the native status text in the system panel.
+In this QA build it reports that no signed channel is configured and that no check
+was made. This is not an "up to date" result. The control is not a button; opening,
+closing or saving Settings must not start a check, transfer, installer or timer.
+Check that Narrator reads it and that it does not overlap the microphone control
+or the permission badges at 100%, 150% and 200% DPI.
+
+The update engine owns the notice policy. A metadata-only parse can be used for
+local diagnostics; it can never create a remote transfer approval or a notice.
+A reviewable candidate needs an independently configured verifier for a detached
+release signature over the exact manifest bytes, a matching channel/publisher
+policy, an available package verifier and a downloader. No production release
+channel or manifest verifier is bundled. The payload must still pass its own size,
+digest and pinned-publisher Authenticode checks; manifest trust is not payload trust.
+
+Unknown activity, dictation, actions and pending confirmations suppress notices.
+Explicit review is not consent to transfer. A transfer requires separate consent
+on the still-open, idle review; closing it, observing busy/unknown activity, or
+withdrawing/replacing the candidate invalidates its token. **Mais tarde** survives an identical
+refresh. A rejected or superseding manifest withdraws the previous candidate;
+late review callbacks cannot modify another candidate. A remote approval is bound
+to its full identity, expires after five minutes and is consumed before staging.
+There is no background notification surface, automatic download, installer launch
+or elevation in this QA integration.
 
 Run `scripts/tests/fixtures/windows-update-notice.swift` together with
 `Sources/LumiereWindows/WindowsUpdateNoticePolicy.swift` as a standalone Swift
 executable. The fixture uses synthetic numeric identities and all seven non-idle
 combinations. The repository test
 `noticeUsesOnlyEvaluatedCandidateAndGrantsNoDownloadApproval` instead feeds the
-real manifest evaluator, with its downloader set to nil and its default fail-closed
-verifier. An evaluated manifest is not a trusted package. A future host must
-invalidate the projection on failed evaluation, re-check activity before drawing,
-use a non-activating surface, and keep real download consent separate.
+real manifest evaluator with no downloader and the fail-closed verifier.
+`authenticatedNoticeFollowsEngineLifecycleWithoutTransfer` injects a fixture
+matching exact bytes (not a signature implementation) and a downloader that fails
+the test if called. It exercises busy states, deferral, tamper rejection,
+withdrawal, stale results and revocation without contacting a release service.
+`downloadApprovalExpiresAtTheDeadlineAndCannotCrossCandidates` tests the exact
+deadline using monotonic instants without waiting five minutes. A future live
+presentation must re-check activity before drawing, avoid activating the window
+and keep review separate from transfer approval.
 
 ## Settings checks
 

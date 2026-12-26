@@ -151,10 +151,13 @@ struct ContinuousActionRunnerTests {
 
     @Test("the pill says what is going on, in the system's language")
     func pillWords() {
-        #expect(SpokenMessages.continuousScrolling(preferredLanguages: ["pt-BR"]) == "Rolando… diga pare")
+        #expect(SpokenMessages.continuousScrolling(preferredLanguages: ["pt-PT"]) == "A deslocar a página. Diz «para» para parar.")
         #expect(SpokenMessages.continuousScrolling(preferredLanguages: ["en-US"]) == "Scrolling… say stop")
-        #expect(SpokenMessages.continuousScrollingUnheard(preferredLanguages: ["pt-BR"])
-            == "Rolando… aperte Esc para parar")
+        #expect(SpokenMessages.continuousScrollingUnheard(preferredLanguages: ["pt-PT"])
+            == "A deslocar a página. Prime Esc para parar.")
+        #expect(ContinuousCommandSpotter.command(in: "para", isFinal: true) == .stop)
+        #expect(SpokenMessages.continuousListeningLost(preferredLanguages: ["pt-PT"])
+            == "Parei de deslocar a página porque deixei de te ouvir.")
         #expect(SpokenMessages.continuousScrollingUnheard(preferredLanguages: ["en-US"])
             == "Scrolling… press Esc to stop")
     }

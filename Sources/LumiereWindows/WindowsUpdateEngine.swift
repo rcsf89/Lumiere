@@ -371,6 +371,7 @@ public enum WindowsUpdateEngineError: Error, Equatable, Sendable {
     case stagingParentMissingOrNotDirectory(String)
     case userDataIsolationViolation(String)
     case payloadSourceUnavailable
+    case releaseManifestNotAuthenticated
     case remoteConsentRequired
     case payloadSizeMismatch(expected: Int64, actual: Int64)
     case payloadDigestMismatch(expected: String, actual: String)
@@ -382,6 +383,13 @@ public enum WindowsUpdateEngineError: Error, Equatable, Sendable {
     case authenticodeThumbprintMismatch(expected: String, actual: String?)
     case httpStatusRejected(Int)
     case stagingFailed(String)
+}
+
+/// Local trust boundary for detached release signatures. A verifier must bind
+/// the exact bytes to the configured release publisher, independently of any
+/// identity declared inside the manifest. No production verifier is bundled.
+public protocol WindowsReleaseManifestVerifying: Sendable {
+    func authenticates(_ manifest: Data, detachedSignature: Data) -> Bool
 }
 
 // MARK: - Windows Update Engine
@@ -410,8 +418,30 @@ public actor WindowsUpdateEngine {
     public private(set) var lastCheck: Date?
     public private(set) var state: State = .idle
 
+    // The QA application has no authenticated release channel or production verifier.
+    // Settings must report absence, not "up to date": no network check took place.
+    static let unconfiguredChannelStatus = "Atualizações: canal assinado não configurado. Não foi feita qualquer consulta."
+
+    typealias Notice = WindowsUpdateNoticePolicy<WindowsUpdateManifest>
+    private var presentation = Notice()
+    private var releaseAuthenticated = false
+    private let releaseVerifier: (any WindowsReleaseManifestVerifying)?
     private var displayedManifest: WindowsUpdateManifest?
-    private var approval: (id: Foundation.UUID, manifest: WindowsUpdateManifest, expires: ContinuousClock.Instant)?
+    struct DownloadApproval: Sendable {
+        let id: Foundation.UUID
+        let manifest: WindowsUpdateManifest
+        let expires: ContinuousClock.Instant
+        init(manifest: WindowsUpdateManifest, issuedAt: ContinuousClock.Instant) {
+            self.id = Foundation.UUID()
+            self.manifest = manifest
+            self.expires = issuedAt.advanced(by: .seconds(300))
+        }
+        func matches(_ token: Foundation.UUID, candidate: WindowsUpdateManifest, at now: ContinuousClock.Instant) -> Bool {
+            token == id && candidate == manifest && now < expires
+        }
+    }
+    private var approval: DownloadApproval?
+    private var approvalReview: Notice.Review?
 
     private let pathInspector: any WindowsPathInspecting
     private let authenticodeVerifier: any WindowsAuthenticodeVerifying
@@ -425,6 +455,7 @@ public actor WindowsUpdateEngine {
         schedule: WindowsUpdateScheduleConfiguration = .disabled,
         pathInspector: any WindowsPathInspecting = SystemWindowsPathInspector(),
         authenticodeVerifier: any WindowsAuthenticodeVerifying = FailClosedAuthenticodeVerifier(),
+        releaseVerifier: (any WindowsReleaseManifestVerifying)? = nil,
         downloader: (any WindowsUpdateDownloading)? = URLSessionWindowsUpdateDownloader()
     ) {
         self.currentVersion = currentVersion
@@ -438,6 +469,7 @@ public actor WindowsUpdateEngine {
         self.schedule = safeSchedule
         self.pathInspector = pathInspector
         self.authenticodeVerifier = authenticodeVerifier
+        self.releaseVerifier = releaseVerifier
         self.downloader = downloader
     }
 
@@ -458,40 +490,123 @@ public actor WindowsUpdateEngine {
     }
 
     /// Parses and validates an update manifest without touching disk or launching any installer.
-    public func evaluateManifest(_ data: Data, at now: Date = Date()) throws -> WindowsUpdateManifest {
-        revokeDownloadApproval()
-        let manifest = try WindowsUpdateManifest.parse(data)
-        try policy.validate(
-            manifest: manifest,
-            currentVersion: currentVersion,
-            currentArchitecture: currentArchitecture,
-            currentWindowsVersion: currentWindowsVersion
-        )
+    public func evaluateManifest(
+        _ data: Data, detachedSignature: Data? = nil, at now: Date = Date()
+    ) throws -> WindowsUpdateManifest {
+        // An identical accepted refresh still revokes a one-shot approval, but
+        // does not undo "Later". A rejected refresh withdraws the old notice.
+        approval = nil
+        let manifest: WindowsUpdateManifest
+        do {
+            manifest = try WindowsUpdateManifest.parse(data)
+            releaseAuthenticated = false
+            if let signature = detachedSignature {
+                guard !signature.isEmpty, signature.count <= WindowsUpdateManifest.maxManifestBytes,
+                      releaseVerifier?.authenticates(data, detachedSignature: signature) == true else {
+                    throw WindowsUpdateEngineError.releaseManifestNotAuthenticated
+                }
+                releaseAuthenticated = true
+            }
+            try policy.validate(
+                manifest: manifest,
+                currentVersion: currentVersion,
+                currentArchitecture: currentArchitecture,
+                currentWindowsVersion: currentWindowsVersion
+            )
+        } catch {
+            revokeDownloadApproval()
+            throw error
+        }
+        // Never invite a review when a downloaded installer could not be verified.
+        let reviewable = releaseAuthenticated && authenticodeVerifier.canVerifyDownloadedUpdates && downloader != nil
+        presentation.evaluated(reviewable ? manifest : nil)
         lastCheck = now
         displayedManifest = manifest
         state = .manifestValidated(manifest.version)
         return manifest
     }
 
+    private func observeNoticeActivity(_ activity: Notice.Activity?) {
+        presentation.activity = activity
+        if activity?.isIdle != true {
+            approval = nil
+            approvalReview = nil
+            presentation.interruptOpenDetails()
+        }
+    }
+
+    /// Local presentation only. The caller supplies a fresh activity snapshot for
+    /// each gesture. Reading, deferring or reviewing never mints a download token.
+    func visibleNotice(while activity: Notice.Activity?) -> (WindowsUpdateManifest, Notice.Copy)? {
+        observeNoticeActivity(activity)
+        guard let candidate = displayedManifest, let copy = presentation.visibleNotice else { return nil }
+        return (candidate, copy)
+    }
+
+    func deferNotice(for candidate: WindowsUpdateManifest, while activity: Notice.Activity?) {
+        observeNoticeActivity(activity)
+        guard displayedManifest == candidate, presentation.visibleNotice != nil else { return }
+        approval = nil
+        presentation.later(for: candidate)
+    }
+
+    func revisitNoticeFromSettings(for candidate: WindowsUpdateManifest, while activity: Notice.Activity?) {
+        observeNoticeActivity(activity)
+        presentation.revisitFromSettings(for: candidate)
+    }
+
+    func reviewNotice(for candidate: WindowsUpdateManifest, while activity: Notice.Activity?) -> Notice.Review? {
+        observeNoticeActivity(activity)
+        return presentation.reviewDetails(for: candidate)
+    }
+
+    func finishNoticeReview(_ review: Notice.Review, outcome: Notice.Outcome) {
+        // A dismissed review cannot leave a live one-shot approval behind.
+        // Conversely a late dismissal must not revoke a newer user's decision.
+        if presentation.finish(review, outcome: outcome) { approval = nil }
+    }
+
     /// Call only after a user confirms the displayed candidate; never from an automatic check.
     /// No network, disk write, startup registration or installation is performed here.
     public func confirmDownload(of manifest: WindowsUpdateManifest) throws -> Foundation.UUID {
-        approval = nil
+        // Compatibility entry point: knowledge of the manifest alone never authorises I/O.
+        try requireTrustedDisplay(manifest)
+        throw WindowsUpdateEngineError.remoteConsentRequired
+    }
+
+    private func requireTrustedDisplay(_ manifest: WindowsUpdateManifest) throws {
         guard displayedManifest == manifest else {
             throw WindowsUpdateEngineError.remoteConsentRequired
         }
         guard authenticodeVerifier.canVerifyDownloadedUpdates else {
             throw WindowsUpdateEngineError.authenticodeVerificationUnavailable
         }
-        let id = Foundation.UUID()
-        approval = (id, manifest, ContinuousClock.now.advanced(by: .seconds(300)))
-        return id
+        guard releaseAuthenticated else {
+            throw WindowsUpdateEngineError.releaseManifestNotAuthenticated
+        }
+    }
+
+    func confirmDownload(of manifest: WindowsUpdateManifest, reviewing receipt: Notice.Review,
+                         while activity: Notice.Activity?) throws -> Foundation.UUID {
+        observeNoticeActivity(activity)
+        try requireTrustedDisplay(manifest)
+        guard activity?.isIdle == true, presentation.isCurrent(receipt), downloader != nil else {
+            throw WindowsUpdateEngineError.remoteConsentRequired
+        }
+        let grant = DownloadApproval(manifest: manifest, issuedAt: .now)
+        approvalReview = receipt
+        approval = grant
+        return grant.id
     }
 
     /// Closing the prompt, changing policy or refreshing the candidate invalidates unused approval.
     public func revokeDownloadApproval() {
         approval = nil
+        approvalReview = nil
         displayedManifest = nil
+        releaseAuthenticated = false
+        presentation.evaluated(nil)
+        if case .manifestValidated = state { state = .idle }
     }
 
     /// Stages the update payload into a brand-new, non-reparse directory, verifies its SHA-256 and
@@ -514,8 +629,9 @@ public actor WindowsUpdateEngine {
         )
 
         if case .remote(let id) = payloadSource {
-            guard let granted = approval, granted.id == id, granted.manifest == manifest,
-                  ContinuousClock.now < granted.expires else {
+            guard releaseAuthenticated, displayedManifest == manifest,
+                  let receipt = approvalReview, presentation.isCurrent(receipt), presentation.activity?.isIdle == true,
+                  let granted = approval, granted.matches(id, candidate: manifest, at: .now) else {
                 throw WindowsUpdateEngineError.remoteConsentRequired
             }
             // Consume before the first suspension or filesystem operation, including on failure.

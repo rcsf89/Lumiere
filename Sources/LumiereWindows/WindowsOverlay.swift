@@ -17,6 +17,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationTextSubmitted(String, objectiveAdmission: UInt64 = 0)
     /// Invocation bar "Falar" button.
     case invocationVoiceToggle
+    case admittedVoiceToggle(UInt64)
+    case vetoScroll(admission: UInt64, turn: Foundation.UUID, up: Bool)
     /// Tray "Configuracoes...".
     case openSettings(requestID: UInt64, onboarding: Bool)
     /// Tray "Sair".
@@ -163,7 +165,9 @@ public final class WindowsUIHost: @unchecked Sendable {
             let prefix = String(text[..<separator])
             guard let ticket = UInt64(prefix), String(ticket) == prefix else { return }
             action = .invocationTextSubmitted(String(text[text.index(after: separator)...]), objectiveAdmission: ticket)
-        case 6: action = .invocationVoiceToggle
+        case 6:
+            guard let ticket = UInt64(text), String(ticket) == text else { return }
+            action = ticket == 0 ? .invocationVoiceToggle : .admittedVoiceToggle(ticket)
         case 7, 8:
             guard let requestID = UInt64(text), requestID != 0 else { return }
             action = .openSettings(requestID: requestID, onboarding: actionID == 8)
@@ -175,6 +179,11 @@ public final class WindowsUIHost: @unchecked Sendable {
             guard let request = WindowsTrainingPresentation.request(text) else { return }
             action = .trainingRequested(requestID: request.id, scenario: request.scenario)
         case 14: action = .settingsListGoModels(json: text)
+        case 43:
+            let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 3, let ticket = UInt64(parts[0]), ticket != 0, String(ticket) == parts[0],
+                  let id = Foundation.UUID(uuidString: String(parts[1])), parts[2] == "up" || parts[2] == "down" else { return }
+            action = .vetoScroll(admission: ticket, turn: id, up: parts[2] == "up")
         case 15: action = .changeInvocationShortcut(text)
         case 16:
             switch text {
@@ -221,6 +230,27 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func setAudioLevel(_ level: Float) {
         withHandle { lumiere_win_ui_overlay_set_audio_level($0, level) }
+    }
+
+    func localGuideScope(_ admission: UInt64) -> WindowCaptureIdentity? {
+        var scope = lumiere_guide_scope()
+        var ok = false
+        withHandle { ok = lumiere_win_ui_guide_scope($0, admission, &scope) == 1 }
+        guard ok, scope.window != 0, let pid = Int32(exactly: scope.pid) else { return nil }
+        return WindowCaptureIdentity(pid: pid, token: Int(bitPattern: scope.window),
+            frame: Rect(x: Double(scope.left), y: Double(scope.top),
+                        width: Double(scope.right) - Double(scope.left), height: Double(scope.bottom) - Double(scope.top)))
+    }
+
+    func presentLocalGuide(_ result: WindowsReadOnlyGuide.Response, admission: UInt64) {
+        let rect: Rect
+        let code: Int32
+        switch result {
+        case .unavailable: code = 0; rect = Rect(x: 0, y: 0, width: 0, height: 0)
+        case .ambiguous: code = 2; rect = Rect(x: 0, y: 0, width: 0, height: 0)
+        case let .marked(target): code = 1; rect = target
+        }
+        withHandle { lumiere_win_ui_present_guide($0, admission, code, rect.minX, rect.minY, rect.size.width, rect.size.height) }
     }
 
     /// `style`: 0=outline, 1=fill, 2=pulse.
@@ -300,6 +330,17 @@ public final class WindowsUIHost: @unchecked Sendable {
     // Atomic native epoch update, not a queued UI command.
     public func microphoneCheckAction(_ begin: Bool) {
         withHandle { lumiere_win_ui_microphone_check_action($0, begin ? 1 : 0) }
+    }
+
+    func publishLocalPttSource() {
+        let model: Int32
+        switch WindowsLocalSpeechEngine(rawValue: WindowsLocalSpeechEngine.savedRaw) {
+        case .parakeet: model = 1
+        case .fluid: model = 2
+        default: model = 0  // No fallback from Whisper, missing or unknown engine.
+        }
+        let endpoint = WindowsMicrophonePreference.storedID()
+        withHandle { handle in endpoint.withCString { lumiere_win_ui_set_ptt_source(handle, model, $0) } }
     }
 
     func setMicrophoneCheckEligible(_ eligible: Bool) {

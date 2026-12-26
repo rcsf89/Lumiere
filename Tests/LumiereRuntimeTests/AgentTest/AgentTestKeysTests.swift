@@ -52,8 +52,34 @@ private actor RecordingSecretStore: SecretStore {
     }
 }
 
+#if os(Windows)
+/// Only the trusted profile root is synthetic. Metadata, ownership and file reads remain real.
+private final class KeysFixtureFileManager: FileManager, @unchecked Sendable {
+    private let fixtureHome: URL
+
+    init(home: URL) {
+        fixtureHome = home
+        super.init()
+    }
+
+    override var homeDirectoryForCurrentUser: URL { fixtureHome }
+}
+#endif
+
 @Suite("AgentTestKeys")
 struct AgentTestKeysTests {
+    /// Relocating TEMP for QA must not cause an otherwise valid synthetic key file to fail
+    /// the Windows profile check. The production loader receives a test-only FileManager;
+    /// its checks, including explicit owner checks and link rejection, are unchanged.
+    private func loadFixture(from file: URL, profile: URL, expectedOwnerID: UInt64? = nil) throws -> [String: String] {
+#if os(Windows)
+        let manager = KeysFixtureFileManager(home: profile)
+#else
+        let manager = FileManager.default
+#endif
+        return try AgentTestKeys.loadEnvironment(from: file, expectedOwnerID: expectedOwnerID, fileManager: manager)
+    }
+
     private func makeTempKeysFile(content: String, permissions: Int = 0o600) throws -> (URL, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumiere-keys-\(UUID().uuidString)", isDirectory: true)
@@ -79,7 +105,7 @@ struct AgentTestKeysTests {
         let (dir, file) = try makeTempKeysFile(content: content, permissions: 0o600)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let env = try AgentTestKeys.loadEnvironment(from: file)
+        let env = try loadFixture(from: file, profile: dir)
         #expect(env == [
             "LUMIERE_TYPESAFE_API_KEY": "ts-secret-123",
             "LUMIERE_GEMINI_API_KEY": "gem-secret-456",
@@ -98,27 +124,35 @@ struct AgentTestKeysTests {
             defer { try? FileManager.default.removeItem(at: dir) }
 
             #expect(throws: (any Error).self) {
-                try AgentTestKeys.loadEnvironment(from: file)
+                try loadFixture(from: file, profile: dir)
             }
         }
     }
 
     @Test func rejectsKeysFileOutsideUserProfile() throws {
-        let outside = URL(fileURLWithPath: "C:\\Users\\Public", isDirectory: true)
-            .appendingPathComponent("lumiere-keys-outside-\(UUID().uuidString).env")
-        try "LUMIERE_GEMINI_API_KEY=secret\n".write(to: outside, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: outside) }
+        // Use a sibling with the same textual prefix, never the machine's shared or personal profile.
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lumiere-keys-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
 
-        #expect(throws: (any Error).self) {
-            try AgentTestKeys.loadEnvironment(from: outside)
-        }
+        let home = scratch.appendingPathComponent("profile", isDirectory: true)
+        let sibling = scratch.appendingPathComponent("profile-other", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: false)
+        let outside = sibling.appendingPathComponent("keys.env")
+        try Data("LUMIERE_TEST_KEY=dummy\n".utf8).write(to: outside)
 
-        // The same file referenced via a `..` hop out of the profile must
-        // also be refused after standardization/resolution.
-        let viaTraversal = URL(fileURLWithPath: FileManager.default.homeDirectoryForCurrentUser.path
-            + "\\..\\Public\\" + outside.lastPathComponent)
-        #expect(throws: (any Error).self) {
-            try AgentTestKeys.loadEnvironment(from: viaTraversal)
+        let viaTraversal = home.appendingPathComponent("..", isDirectory: true)
+            .appendingPathComponent("profile-other", isDirectory: true)
+            .appendingPathComponent("keys.env")
+        for candidate in [outside, viaTraversal] {
+            do {
+                _ = try loadFixture(from: candidate, profile: home)
+                Issue.record("Expected an out-of-profile keys file to be refused")
+            } catch LumiereError.invalidInput(let message) {
+                #expect(message == "keys file must be inside the user profile directory")
+            }
         }
     }
 #else
@@ -130,7 +164,7 @@ struct AgentTestKeysTests {
             defer { try? FileManager.default.removeItem(at: dir) }
 
             #expect(throws: (any Error).self) {
-                try AgentTestKeys.loadEnvironment(from: file)
+                try loadFixture(from: file, profile: dir)
             }
         }
     }
@@ -143,7 +177,7 @@ struct AgentTestKeysTests {
 
         // Bogus expected owner ID must always fail without echoing secret content.
         do {
-            _ = try AgentTestKeys.loadEnvironment(from: file, expectedOwnerID: UInt64.max - 1)
+            _ = try loadFixture(from: file, profile: dir, expectedOwnerID: UInt64.max - 1)
             Issue.record("expected owner mismatch error")
         } catch {
             let description = String(describing: error)
@@ -163,7 +197,7 @@ struct AgentTestKeysTests {
         }
 
         #expect(throws: (any Error).self) {
-            try AgentTestKeys.loadEnvironment(from: link)
+            try loadFixture(from: link, profile: dir)
         }
     }
 
@@ -189,7 +223,7 @@ struct AgentTestKeysTests {
         let (dir, file) = try makeTempKeysFile(content: "export LUMIERE_GEMINI_API_KEY=from-overlay\n",
                                                permissions: 0o600)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let loaded = try AgentTestKeys.loadEnvironment(from: file)
+        let loaded = try loadFixture(from: file, profile: dir)
         let overlay = PrefixedOverlay(env: loaded)
         let base = RecordingSecretStore()
         let geminiRef = SecretRef(name: "provider.gemini.apiKey")
@@ -259,7 +293,7 @@ struct AgentTestKeysTests {
                                                permissions: 0o600)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let env = try AgentTestKeys.loadEnvironment(from: file)
+        let env = try loadFixture(from: file, profile: dir)
         #expect(env["LUMIERE_GEMINI_API_KEY"] == fakeSecret)
 
         let recorder = AgentTestRecorder(command: "abre o Safari", provider: .configured, startedAt: Date())
@@ -282,7 +316,7 @@ struct AgentTestKeysTests {
         let (dir, file) = try makeTempKeysFile(content: content, permissions: 0o600)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let env = try AgentTestKeys.loadEnvironment(from: file)
+        let env = try loadFixture(from: file, profile: dir)
         let store = EnvironmentSecretStore(environment: env)
         #expect(try await store.secret(for: SecretRef(name: "provider.jev.apiKey"))?.reveal() == "jev-key")
         #expect(try await store.secret(for: SecretRef(name: "provider.gemini.apiKey"))?.reveal() == "gem-key")

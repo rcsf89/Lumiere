@@ -73,6 +73,8 @@ typedef void (*lumiere_win_audio_error_callback)(int32_t error_code, const char*
 // communications capture endpoint. Any other string must match exactly.
 int lumiere_win_selected_microphone_available(const char* endpoint_id);
 void lumiere_win_ui_set_microphone_check_eligible(void* handle, int eligible);
+// Preference metadata only: no capture, model loading, download or fallback.
+void lumiere_win_ui_set_ptt_source(void* handle, int model_id, const char* endpoint_id);
 // Balanced, thread-safe lease across admitted asynchronous shell work.
 void lumiere_win_ui_microphone_check_action(void* handle, int begin);
 void* lumiere_win_audio_input_start(
@@ -144,6 +146,7 @@ int lumiere_win_sapi_synthesize_interruptible(const char* text_utf8, const char*
 int lumiere_win_whisper_compiled(void);
 // Borrowed, immutable RCDATA in this process image, never external files.
 // kind: 1=manifest, 2=model; lifetime is that of the main executable.
+// Pass a null bytes output for a PE size-only query (no LoadResource).
 int lumiere_win_whisper_resource(int kind, const uint8_t** bytes, size_t* count);
 // The approved manifest is an immutable build input pinned by SHA256 in
 // the executable. Model metadata must also match the compiled model pins.
@@ -237,6 +240,17 @@ void lumiere_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8);
 void lumiere_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8);
 // All of the answer so far; complete, it closes by itself after the time it takes to read.
 void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
+// A local guide may only inspect the external window that was foreground
+// before the person opened the composer. This identifies a window, not a
+// desktop tap, a coordinate from a model, or permission to send any input.
+typedef struct {
+    uintptr_t window;
+    uint32_t pid;
+    int32_t left, top, right, bottom;
+} lumiere_guide_scope;
+int lumiere_win_ui_guide_scope(void* handle, uint64_t admission, lumiere_guide_scope* out);
+void lumiere_win_ui_present_guide(void* handle, uint64_t admission, int result,
+                                  double x, double y, double width, double height);
 // Dismiss only the matching outstanding confirmation; a stale response is ignored.
 void lumiere_win_ui_overlay_dismiss_confirmation(void* handle, const char* request_id_utf8);
 void lumiere_win_ui_overlay_hide(void* handle);

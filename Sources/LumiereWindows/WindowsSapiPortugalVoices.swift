@@ -81,7 +81,12 @@ public enum WindowsSapiPortugalPreference {
     private static let invalidStoredID = "Lumiere.invalidVoiceToken"
 
     public static func storedID(in defaults: UserDefaults = .standard) -> String? {
-        guard let raw = defaults.object(forKey: key) else { return nil }
+        storedID(read: defaults.object(forKey:))
+    }
+
+    /// The caller can supply a per-installation store; tests never touch any defaults domain.
+    static func storedID(read: (String) -> Any?) -> String? {
+        guard let raw = read(key) else { return nil }
         guard let id = raw as? String, id.isEmpty || WindowsSapiPortugalVoices.valid(id, maxBytes: 2048) else {
             // A corrupted preference is a failed exact selection, never an
             // automatic fallback or permission to use a remote voice.

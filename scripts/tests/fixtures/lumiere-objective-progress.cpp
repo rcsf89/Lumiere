@@ -46,6 +46,11 @@ int main() {
     const auto tf = p.admitText();
     assert(p.accept(1,tf,c) && p.accept(2,tf,c) && p.accept(5,tf,c));
     assert(!p.accept(6,tf,c) && !p.permitsCompletion()); // finished without correlated terminal proof
+    const auto voice = p.admitText();
+    assert(p.accept(1, voice, b) && p.accept(8,voice,b) && p.scrolling);
+    assert(!p.permitsCompletion() && !p.accept(6,voice,b)); // scroll can be vetoed; not proof of success
+    assert(!p.accept(8,voice,a) && !p.accept(8,voice,b)); // stale/duplicate scope
+    p.invalidate(); assert(!p.scrolling && !p.accept(8,voice,b));
     p.issued = UINT64_MAX;
     assert(!p.admitText() && !p.accept(1,tf,c)); // no wrap or reused admission
     std::puts("Objective progress fixture passed (native admission, A-B-C, terminal identity, refusal, failure, Stop and sealed reset).");

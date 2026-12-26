@@ -124,7 +124,7 @@ public enum ContinuousScreenChange {
 public struct ContinuousRunStatus: Hashable, Sendable {
     /// The repeated step.
     public var action: Action
-    /// The words the pill shows ("Rolando… diga pare", or how to stop with the keyboard when nothing listens).
+    /// The words the pill shows ("A deslocar a página. Diz «para» para parar.", or how to stop with the keyboard when nothing listens).
     public var detail: String
     /// Whether the stop-only microphone is open.
     public var listeningForStop: Bool
@@ -142,12 +142,12 @@ public struct ContinuousRunStatus: Hashable, Sendable {
 extension SpokenMessages {
     /// The pill while a continuous scroll runs.
     public static func continuousScrolling(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages) ? "Rolando… diga pare" : "Scrolling… say stop"
+        isPortuguese(preferredLanguages) ? "A deslocar a página. Diz «para» para parar." : "Scrolling… say stop"
     }
 
     /// The pill while a continuous scroll runs and no microphone could open: one Esc stops it.
     public static func continuousScrollingUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages) ? "Rolando… aperte Esc para parar" : "Scrolling… press Esc to stop"
+        isPortuguese(preferredLanguages) ? "A deslocar a página. Prime Esc para parar." : "Scrolling… press Esc to stop"
     }
 
     /// The continuous scroll came to where the page ends, or begins.
@@ -161,7 +161,7 @@ extension SpokenMessages {
     /// The scroll ended because the microphone that waits for "pare" stopped hearing.
     public static func continuousListeningLost(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
-            ? "Parei de rolar: a escuta caiu e eu não ouviria você dizer pare."
+            ? "Parei de deslocar a página porque deixei de te ouvir."
             : "I stopped scrolling: listening failed, so I would not hear you say stop."
     }
 }

@@ -375,6 +375,10 @@ public struct LiveSpeechRequest: Hashable, Sendable {
         self.skippedClauses = skippedClauses
     }
 
+    static func scrollDetail(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        localizedText("A deslocar a página", "Scrolling the page", preferredLanguages)
+    }
+
     /// What an early clause did, in the person's terms ("Opened Notes"); nil when there is no short way to say it.
     public static func doneSummary(clause: LiveSpeechClauseKind, application: FastPathApplication?) -> String? {
         switch clause {
@@ -786,7 +790,7 @@ public struct LiveSpeechCoordinator: Sendable {
             return localAction(segment, action: action, transcript: transcript, clause: .navigation,
                                detail: localizedText("Apertando a tecla", "Pressing the key"))
         case .scroll:
-            return localAction(segment, action: action, transcript: transcript, clause: .scroll, detail: localizedText("Rolando a página", "Scrolling the page"))
+            return localAction(segment, action: action, transcript: transcript, clause: .scroll, detail: LiveSpeechRequest.scrollDetail())
         case let .press(combo):
             // Only creation, never arbitrary shortcuts (send/delete/close/save are turns), and only in the app
             // this request opened: Cmd+N must never land in whatever happened to be in front.

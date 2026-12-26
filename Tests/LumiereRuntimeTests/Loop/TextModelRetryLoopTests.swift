@@ -8,7 +8,7 @@ import LumiereTestSupport
 
 /// The one new try after the text model did not answer in time (field logs 04:09–07:26, 21/12/2026).
 ///
-/// Every case runs the real `TurnRouterEngine` (prompt, wait limits, parser) and the real `SessionCoordinator` over
+/// Provider integration cases run the real `TurnRouterEngine` (prompt, wait limits, parser) and `SessionCoordinator` over
 /// scripted text models that hang (nothing written until cancelled, as a server sending only keep-alives), fail with
 /// the transport's own timeout, or answer. Only an attempt that hangs on purpose has a short limit (200 ms instead of
 /// 15 s); one that answers gets a ceiling far above any stall, so a loaded machine never makes it late.
@@ -97,20 +97,42 @@ struct TextModelRetryLoopTests {
         await harness.coordinator.stop()
     }
 
-    @Test("Control: a timeout after a step of the SAME answer ran gets no new try, so that step is never repeated")
-    func noNewTryAfterAStepOfTheSameAnswer() async {
+    @Test("A model line buffered before a transport timeout never acts; only the completed retry acts")
+    func noStepFromUncommittedAnswer() async throws {
         let model = LateScriptedTextModel(
             id: "quebragalho", name: "QuebraGalho",
-            planner: [.linesThenTransportTimeout(["press cmd+n"]), .lines(["press cmd+n", "done"])]
+            planner: [.linesThenTransportTimeout(["press cmd+p"]), .lines(["press cmd+n", "done"])]
         )
         let log = RetestLogLines()
         let harness = LoopTestHarness(router: Self.router([model], calls: RetestLogLines()), diagnostics: log.append)
-
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("cria um documento novo no TextEdit"))
-        #expect(await waitUntil { await harness.coordinator.state == .error })
+        let completeAction: Action = .press(try KeyCombo(key: "n", modifiers: [.command]))
+        #expect(await harness.coordinator.state == .idle)
+        #expect(model.freshConnectionPerCall == [false, true])
+        #expect(await harness.gate.evaluatedSteps.map(\.action) == [completeAction])
+        #expect(await harness.executor.executedSteps.map(\.action) == [completeAction])
+        #expect(log.lines.contains { $0.contains("new try attempt=2 kind=transport-timeout") })
+        await harness.coordinator.stop()
+    }
 
-        #expect(model.requestCount == 1)
-        #expect(await harness.executor.executedSteps.count == 1)
+    @Test("Control: a timeout after a step of the SAME answer ran gets no new try, so that step is never repeated")
+    func noNewTryAfterAStepOfTheSameAnswer() async throws {
+        // Test the coordinator at its admitted-step boundary. The actual provider parser above withholds actions
+        // until a verified finish, so a partially written provider reply cannot exercise this post-effect branch.
+        let step = LoopTestFixtures.step(.press(try KeyCombo(key: "n", modifiers: [.command])), origin: .planner)
+        let executor = FakeStepExecutor()
+        let stream = AdmittedStepThenTimeout(step: step, executor: executor)
+        let router = FakeTurnRouter(routeHandler: { _, _ in
+            .planner(stream: AsyncThrowingStream(unfolding: { try await stream.next() }))
+        }, continueHandler: { _, _ in makePlannedStream([.action(step), .control(.done)]) })
+        let log = RetestLogLines()
+        let harness = LoopTestHarness(router: router, executor: executor, diagnostics: log.append)
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("cria um documento novo no TextEdit"))
+
+        #expect(await harness.coordinator.state == .error)
+        #expect(await router.routedTranscripts.count == 1)
+        #expect(await router.continuationContexts.isEmpty)
+        #expect(await executor.executedSteps.map(\.id) == [step.id])
         #expect(log.lines.contains { $0.contains("late after 1 step(s) of this answer; no new try") })
         let thinking = await harness.overlay.states.filter { $0.0 == .thinking }.compactMap(\.1)
         #expect(!thinking.contains(TextModelRetry.retryingMessage()))
@@ -225,6 +247,26 @@ struct TextModelRetryLoopTests {
     }
 }
 
+/// The pull-based coordinator path (no read-ahead in this fixture) sees its first step, then the timeout.
+private actor AdmittedStepThenTimeout {
+    let step: ActionStep
+    let executor: FakeStepExecutor
+    var emitted = false
+    init(step: ActionStep, executor: FakeStepExecutor) {
+        self.step = step
+        self.executor = executor
+    }
+    func next() async throws -> PlannedStep? {
+        guard emitted else {
+            emitted = true
+            return .action(step)
+        }
+        let admittedIDs = await executor.executedSteps.map(\.id)
+        #expect(admittedIDs == [step.id])
+        throw LumiereError.timeout
+    }
+}
+
 /// A text model that plays a script, separately for planner requests and for direct-writing requests (told apart by
 /// the writer's fixed system text). Records, per call, whether it was asked on a connection of its own.
 final class LateScriptedTextModel: GeneratorProvider, @unchecked Sendable {
@@ -288,8 +330,6 @@ final class LateScriptedTextModel: GeneratorProvider, @unchecked Sendable {
                         continuation.yield(.finished(GenerationUsage(model: "scripted", total: .zero)))
                     case let .linesThenTransportTimeout(lines):
                         for line in lines { continuation.yield(.textDelta(line + "\n")) }
-                        // Let the loop run the step before the failure arrives, as on the network.
-                        try await Task.sleep(for: .milliseconds(50))
                         throw LumiereError.timeout
                     }
                     continuation.finish()

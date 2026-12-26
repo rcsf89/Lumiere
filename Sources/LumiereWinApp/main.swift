@@ -224,6 +224,18 @@ private final class DesktopShell: Sendable {
                 await assembly?.submitText(text, admission: activation, objectiveAdmission: objectiveAdmission)
                 return false
             }
+        case .vetoScroll(let ticket, let turn, let up):
+            let slot = realSession
+            Task {
+                // A veto can never activate a coordinator, open a microphone or be dictated to a model.
+                guard let existing = await slot.existing() else { return }
+                await existing.assembly.vetoContinuousScroll(admission: ticket, turn: turn, up: up)
+            }
+        case .admittedVoiceToggle(let ticket):
+            runReal(.voice, create: true) { assembly, activation in
+                await assembly?.toggleListening(admission: activation, objectiveAdmission: ticket)
+                return false
+            }
         case .invocationVoiceToggle:
             runReal(.voice, create: true) { assembly, activation in
                 await assembly?.toggleListening(admission: activation)

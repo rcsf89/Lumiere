@@ -8,20 +8,19 @@ struct WindowsSapiPortugalPreferenceTests {
     private let helia = WindowsSapiPortugalVoice(id: "fixture-H", name: "Voz H")
     private let other = WindowsSapiPortugalVoice(id: "fixture-O", name: "Voz O")
 
-    @Test func absentAutomaticAndUnavailableAreDifferent() throws {
-        let suite = "PortugalVoiceTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set("old", forKey: "Lumiere.sapiPortugalVoiceID")
-        #expect(WindowsSapiPortugalPreference.storedID(in: defaults) == nil)
-        defaults.set("", forKey: WindowsSapiPortugalPreference.key)
-        #expect(WindowsSapiPortugalPreference.storedID(in: defaults) == "")
-        defaults.set(helia.id, forKey: WindowsSapiPortugalPreference.key)
-        #expect(WindowsSapiPortugalPreference.storedID(in: defaults) == helia.id)
+    @Test func absentAutomaticAndUnavailableAreDifferent() {
+        let key = WindowsSapiPortugalPreference.key
+        var values: [String: Any] = ["Fixture.OtherInstallation.sapiPortugalVoiceID": "old"]
+        func selectedID() -> String? { WindowsSapiPortugalPreference.storedID { values[$0] } }
+        #expect(selectedID() == nil)
+        values[key] = ""
+        #expect(selectedID() == "")
+        values[key] = helia.id
+        #expect(selectedID() == helia.id)
         #expect(WindowsSapiPortugalPreference.accepts(helia.id, previous: helia.id, installed: [other]))
         #expect(!WindowsSapiPortugalPreference.accepts("unknown", previous: helia.id, installed: [other]))
-        defaults.set(42, forKey: WindowsSapiPortugalPreference.key)
-        #expect(WindowsSapiPortugalPreference.storedID(in: defaults)?.isEmpty == false)
+        values[key] = 42
+        #expect(selectedID()?.isEmpty == false)
     }
 
     @Test func localChoiceIsNotAFallbackAndDoesNotReviveRemote() {

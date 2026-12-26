@@ -164,8 +164,39 @@ struct ClaudeCodeSubscriptionConfigurationTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json"))
-        try store.save(configuration)
-        #expect(try store.load() == configuration)
+        var stage: SecureFileStorage.WriteStage?
+        do {
+            try store.save(configuration, observeWrite: { stage = $0 })
+        } catch {
+            // A sharing violation can surface as a Cocoa permission error. Report the exact
+            // stage without dumping the URL, profile path, configuration or underlying error text.
+            let ns = error as NSError
+            let underlying = ns.userInfo[NSUnderlyingErrorKey] as? any Error
+            let sharing = underlying.map { String(describing: $0) == "Win32Error(code: 32)" } ?? false
+            Issue.record("Configuration save failed at \(stage?.rawValue ?? "validation"); error code \(ns.code), Win32 sharing violation: \(sharing).")
+            return
+        }
+        let loaded = try store.load()
+        #expect(loaded == configuration)
+    }
+
+    @Test func writeFailureStagesAreDistinctAndNeverTurnIntoSuccess() {
+        enum Injected: Error { case expected }
+        for failAt in [SecureFileStorage.WriteStage.publish, .applyFilePermissions] {
+            var stages: [SecureFileStorage.WriteStage] = []
+            do {
+                try SecureFileStorage.finishWrite(observeStage: { stages.append($0) }, publish: {
+                    if failAt == .publish { throw Injected.expected }
+                }, secure: {
+                    if failAt == .applyFilePermissions { throw Injected.expected }
+                })
+                Issue.record("Expected an injected file error")
+            } catch Injected.expected {
+                #expect(stages == (failAt == .publish ? [.publish] : [.publish, .applyFilePermissions]))
+            } catch {
+                Issue.record("The original error was not preserved")
+            }
+        }
     }
 
     @Test func factoryBuildsTheGeneratorWithoutAnySecret() async throws {

@@ -146,20 +146,33 @@ struct ChatGPTSubscriptionGeneratorTests {
     }
 
     @Test func incompleteOrTruncatedStreamsAreNotSuccess() async {
-        let incomplete = await failure([.text("""
-        data: {"type":"response.output_text.delta","delta":"meia"}
+        // An explicitly reported output limit is a cut; EOF or an unspecified reason is
+        // incomplete. None may produce a finished event, even after delivering some text.
+        func check(_ terminal: String?, expected: ChatGPTSubscriptionError) async {
+            var stream = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"meia\"}\n\n"
+            if let terminal { stream += "data: \(terminal)\n\n" }
+            let transport = ScriptedSSEHTTPTransport(steps: [.text(stream)])
+            var text = ""
+            var finished = false
+            var caught: ChatGPTSubscriptionError?
+            do {
+                for try await event in generator(transport).generate(.hello) {
+                    switch event {
+                    case let .textDelta(delta): text += delta
+                    case .finished: finished = true
+                    }
+                }
+            } catch { caught = error as? ChatGPTSubscriptionError }
 
-        data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+            #expect(text == "meia")
+            #expect(!finished)
+            #expect(caught == expected)
+        }
 
-
-        """)])
-        #expect(incomplete == .incompleteResponse)
-        let truncated = await failure([.text("""
-        data: {"type":"response.output_text.delta","delta":"meia"}
-
-
-        """)])
-        #expect(truncated == .incompleteResponse)
+        await check(#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#, expected: .cutResponse)
+        await check(#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"unrecognised_reason"}}}"#, expected: .incompleteResponse)
+        await check(#"{"type":"response.incomplete","response":{}}"#, expected: .incompleteResponse)
+        await check(nil, expected: .incompleteResponse)
     }
 
     @Test func missingSignInNeverReachesTheNetwork() async {

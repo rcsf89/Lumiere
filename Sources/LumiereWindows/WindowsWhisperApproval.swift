@@ -135,6 +135,20 @@ public struct WindowsWhisperActivation: Sendable {
     // An approved distribution can carry immutable RCDATA resources instead
     // of reading a path from settings. This never searches the disk, downloads
     // weights or initialises inference. The first voice request calls prepare().
+    /// Read the small approval manifest; inspect only the PE size entry of the weights.
+    /// Does not map/read weights, open the microphone, hash the model or load inference.
+    static func bundledMetadataEligible() -> Bool {
+        guard WindowsWhisperPortugalDecoder.engineIsCompiled else { return false }
+        var manifest: UnsafePointer<UInt8>?
+        var manifestCount = 0, modelCount = 0
+        guard lumiere_win_whisper_resource(1, &manifest, &manifestCount) == 0,
+              let manifest, (1...WindowsWhisperApprovalManifest.maxManifestBytes).contains(manifestCount),
+              lumiere_win_whisper_resource(2, nil, &modelCount) == 0,
+              modelCount == WindowsWhisperApprovalManifest.candidateModelBytes else { return false }
+        let bytes = Data(bytes: manifest, count: manifestCount)
+        return (try? WindowsWhisperApprovalManifest.verifyForThisBuild(bytes)) != nil
+    }
+
     public static func bundledDecoderIfAvailable() -> (any OfflinePortugalDecoder)? {
         guard WindowsWhisperPortugalDecoder.engineIsCompiled else { return nil }
         func resource(_ kind: Int32, maximum: Int) -> Data? {
@@ -201,6 +215,20 @@ public enum WindowsWhisperModelProfile: String, CaseIterable, Sendable {
 public enum WindowsWhisperLocalPreference {
     public static let modelProfileKey = "Lumiere.whisperModelProfile"
     public static let modelDirectoryKey = "Lumiere.whisperModelDirectory"
+
+    /// Only the pinned multilingual base inside this executable is currently approved.
+    /// Never treat an invalid, external or legacy choice as consent to use base.
+    static func permitsBundledBase(defaults: UserDefaults = .standard) -> Bool {
+        let profile = defaults.object(forKey: modelProfileKey), directory = defaults.object(forKey: modelDirectoryKey)
+        return (profile == nil || (profile as? String) == WindowsWhisperModelProfile.base.rawValue) &&
+               (directory == nil || (directory as? String) == "")
+    }
+
+    /// Does not expose a path or untrusted stored text to the UI.
+    static func profileForDisplay(defaults: UserDefaults = .standard) -> String {
+        guard let candidate = defaults.object(forKey: modelProfileKey) else { return WindowsWhisperModelProfile.base.rawValue }
+        return (candidate as? String).flatMap(WindowsWhisperModelProfile.init(rawValue:))?.rawValue ?? "unavailable"
+    }
 
     public static func modelProfile(defaults: UserDefaults = .standard) -> WindowsWhisperModelProfile {
         let raw = defaults.string(forKey: modelProfileKey) ?? ""

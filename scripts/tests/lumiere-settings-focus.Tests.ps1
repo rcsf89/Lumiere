@@ -35,7 +35,7 @@ Check ($show -match 'if \(ownsSettingsPresentation\(\) && IsWindowVisible\(e->se
 $cancel=Section $src 'void cancelSettingsPresentation(' 'LRESULT CALLBACK settingsProc('
 Check ($cancel.Contains('e->settingsPresentation.cancel();') -and $cancel.Contains('e->settingsRequestOrigin = nullptr;')) 'Close and native revocation retire both pending and already consumed requests.'
 $session=Section $src 'void setSessionAvailable(UiEngine* e, bool available) {' 'bool sessionKnownUnlocked('
-Check ($session -match '(?s)e->sessionAvailable = available;\s*if \(!available\) cancelSettingsPresentation\(e\);.*if \(changed\) fireAction\(e, 16,') 'Session loss revokes the native request before notifying Swift; unlock does not reissue it.'
+Check ($session -match '(?s)e->sessionAvailable = available;\s*if \(!available\)\s*\{\s*e->guideOrigin = \{\};\s*cancelSettingsPresentation\(e\);\s*\}.*if \(changed\) fireAction\(e, 16,') 'Session loss revokes the native request before notifying Swift; unlock does not reissue it.'
 Check ($show -match '(?s)createSettingsWindow\(e\);\s*\}\s*if \(!ownsSettingsPresentation\(\)\) return;.*populateSettingsForm' -and ([regex]::Matches($show,'if \(!ownsSettingsPresentation\(\)\) return;')).Count -ge 5) 'Revalidate the same generation across reentrant window operations.'
 Check (([regex]::Matches($show,'ShowWindow\(e->settingsHwnd, SW_SHOWNOACTIVATE\);')).Count -eq 2 -and !($show -match 'ShowWindow\(e->settingsHwnd,\s*(SW_RESTORE|SW_SHOW)\)')) 'Both ShowWindow attempts are non-activating; only the final fenced call can activate.'
 Write-Output "PASS $count Settings focus source assertions; not a desktop test."

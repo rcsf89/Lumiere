@@ -708,7 +708,17 @@ extension VoiceIO {
     }
 }
 
-extension VoicePipeline: VoiceIO {
+/// A voice source able to bind its final to a particular microphone opening.
+protocol ObjectiveVoiceCapture: VoiceIO {
+    func startListening(locale: String, format: AudioFormat, captureID: UUID) async throws
+}
+
+extension VoicePipeline: VoiceIO, ObjectiveVoiceCapture {
+    func startListening(locale: String, format: AudioFormat, captureID: UUID) async throws {
+        try await start(locale: locale, format: format, captureID: captureID)
+        guard isListeningNow else { throw CancellationError() }
+    }
+
     public func startListening(locale: String, format: AudioFormat) async throws {
         try await start(locale: locale, format: format)
         guard isListeningNow else { throw CancellationError() }

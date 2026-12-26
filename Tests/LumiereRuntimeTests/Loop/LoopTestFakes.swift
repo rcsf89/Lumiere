@@ -503,7 +503,12 @@ actor FakeStepExecutor: StepExecutor {
 
 // MARK: - Fake VoiceIO
 
-actor FakeVoiceIO: VoiceIO {
+actor FakeVoiceIO: VoiceIO, ObjectiveVoiceCapture {
+    private(set) var captureID: UUID?
+    func startListening(locale: String, format: AudioFormat, captureID: UUID) async throws {
+        self.captureID = captureID
+        try await startListening(locale: locale, format: format)
+    }
     nonisolated let events: AsyncStream<VoiceEvent>
     private let eventsContinuation: AsyncStream<VoiceEvent>.Continuation
     nonisolated let errors: AsyncStream<LumiereError>

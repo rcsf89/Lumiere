@@ -3,6 +3,23 @@ import LumiereCore
 import LumierePlatform
 import LumiereProviders
 
+/// Deny-only, RAM-only state. It cannot synthesize a replacement action.
+struct ScopedContinuousScrollVeto {
+    let window: WindowCaptureIdentity
+    var up = false
+    var down = false
+
+    mutating func forbid(upward: Bool) {
+        if upward { up = true } else { down = true }
+    }
+
+    func permits(_ action: Action, in observed: WindowCaptureIdentity?) -> Bool {
+        guard observed == window, case let .scroll(_, dx, dy) = action,
+              dx == 0, dy.isFinite, dy != 0 else { return false }
+        return !(dy > 0 ? up : down)
+    }
+}
+
 /// Configuration knobs for `SessionCoordinator`.
 public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// Maximum executed action steps per turn (`ciclo.md` §2.5).
@@ -328,6 +345,7 @@ public actor SessionCoordinator {
     public private(set) var continuousRun: ContinuousRunStatus?
     /// The turn generation whose loop owns `continuousRun` and the stop-only microphone.
     private var continuousRunGeneration: UInt64?
+    private var scrollVeto: ScopedContinuousScrollVeto?
     /// The area the running loop scrolls, chosen at its first step and kept while it exists.
     private var continuousScrollAnchor: ScrollAnchor?
     /// The glide of the loop running now (`ContinuousGlide`).
@@ -343,11 +361,19 @@ public actor SessionCoordinator {
 
     private var activeTurnID: UUID?
     private var activeObjectiveAdmission: UInt64?
+    private struct ExplicitVoiceObjective {
+        let captureID: UUID
+        let generation: UInt64
+        let ticket: UInt64
+    }
+    private var listeningObjective: ExplicitVoiceObjective?
     private var activeTurnGeneration: UInt64 = 0 {
         didSet {
             // The token belongs to the old turn until invalidation is emitted.
             if let id = activeTurnID { objectiveProgress(.invalidated, turnID: id) }
             activeObjectiveAdmission = nil
+            listeningObjective = nil
+            scrollVeto = nil
         }
     }
 
@@ -724,7 +750,7 @@ public actor SessionCoordinator {
     }
 
     /// Triggers listening mode and runs parallel warm-up (observer + router) without blocking listening.
-    public func beginListening(locale: String? = nil) async {
+    public func beginListening(locale: String? = nil, objectiveAdmission: UInt64? = nil) async {
         guard !hasStopped, !isStartingOrListening, dependencies.isSessionActive() else { return }
         let attempt = UUID()
         openingVoice = (attempt, nil)
@@ -744,13 +770,22 @@ public actor SessionCoordinator {
 
         panelSpeechWasCancelled = false
         let turnID = UUID(), generation = activeTurnGeneration
+        let captureID = objectiveAdmission.flatMap { ticket -> UUID? in
+            guard ticket != 0, dependencies.voice is any ObjectiveVoiceCapture else { return nil }
+            let id = UUID()
+            listeningObjective = .init(captureID: id, generation: generation, ticket: ticket)
+            return id
+        }
         activeTurnID = turnID
         activeTurnClock = TurnClock(turnID: turnID, startedAt: ContinuousClock().now)
         latestPartialText = nil
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
         await emitTiming(stage: .trigger, detail: "listen")
         guard await openVoice(attempt: attempt, generation: generation,
-                              locale: locale ?? configuration.defaultLocale, question: nil) else { return }
+                              locale: locale ?? configuration.defaultLocale, question: nil, captureID: captureID) else {
+            if listeningObjective?.generation == generation { listeningObjective = nil }
+            return
+        }
 
         // Screen reads, provider warm-up and the listening indicator are never prerequisites for opening STT.
         guard state == .listening, !hasStopped, canContinueGeneration(generation) else { return }
@@ -771,12 +806,16 @@ public actor SessionCoordinator {
 
     /// The source confirms actual microphone/STT readiness on return, or throws. Never publish listening
     /// merely because a provider is being created. A prior generation cannot light up the new pill.
-    private func openVoice(attempt: UUID, generation: UInt64, locale: String, question: String?) async -> Bool {
+    private func openVoice(attempt: UUID, generation: UInt64, locale: String, question: String?, captureID: UUID? = nil) async -> Bool {
         guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation) else { return false }
         let voice = dependencies.voice, format = configuration.defaultAudioFormat
         let task = Task {
             try Task.checkCancellation()
-            try await voice.startListening(locale: locale, format: format)
+            if let captureID, let voice = voice as? any ObjectiveVoiceCapture {
+                try await voice.startListening(locale: locale, format: format, captureID: captureID)
+            } else {
+                try await voice.startListening(locale: locale, format: format)
+            }
             try Task.checkCancellation()
         }
         openingVoice = (attempt, task)
@@ -919,9 +958,26 @@ public actor SessionCoordinator {
     /// - Finals during a pending confirmation are checked for yes/no before barge-in.
     /// - Finals during an active turn (without yes/no confirmation) barge in by cancelling the previous turn.
     public func handleTranscript(_ transcript: Transcript) async {
+        await handleTranscript(transcript, captured: false)
+    }
+
+    private func handleTranscript(_ transcript: Transcript, captured: Bool) async {
+        var admitted: ExplicitVoiceObjective?
+        if let sourceID = transcript.localVoiceCaptureID {
+            // A marked callback is never downgraded to ordinary speech. A buffered
+            // pre-Stop/lock event or duplicate final cannot start another turn.
+            guard captured, !hasStopped, dependencies.isSessionActive(), transcript.origin != .typed,
+                  let pending = listeningObjective, pending.generation == activeTurnGeneration,
+                  pending.captureID == sourceID else { return }
+            admitted = pending
+            if transcript.isFinal { listeningObjective = nil } // consume even Stop, confirmation or suppressed final
+        } else if captured && listeningObjective != nil {
+            return // unmarked audio from before this explicit capture cannot take over its listening turn
+        }
         if !transcript.isFinal, transcript.text.contains(where: \.isLetter) { speechStart.heardWords(at: timeSource.now()) }
         let saidSince = transcript.isFinal ? speechStart.end() : nil
-        await processIncomingTranscript(transcript, awaitCompletion: false, saidSince: saidSince)
+        await processIncomingTranscript(transcript, awaitCompletion: false, saidSince: saidSince,
+                                        voiceObjective: admitted)
     }
 
     /// The words heard so far ended in a request that came here by another way (`runTurn`).
@@ -1075,7 +1131,7 @@ public actor SessionCoordinator {
     public func handleVoiceEvent(_ event: VoiceEvent) async {
         switch event {
         case let .transcript(transcript):
-            await handleTranscript(transcript)
+            await handleTranscript(transcript, captured: true)
         case .endpointReached:
             await emitSpeechEndedOnce(detail: "endpoint")
         case .bargeInDetected:
@@ -1234,8 +1290,17 @@ public actor SessionCoordinator {
 
     private func processIncomingTranscript(
         _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
-        saidSince: ContinuousClock.Instant? = nil, objectiveAdmission: UInt64? = nil
+        saidSince: ContinuousClock.Instant? = nil, objectiveAdmission: UInt64? = nil,
+        voiceObjective: ExplicitVoiceObjective? = nil
     ) async {
+        let inboundCaptureID = transcript.localVoiceCaptureID
+        func captureStillCurrent() -> Bool {
+            guard let sourceID = inboundCaptureID else { return true }
+            guard let voiceObjective else { return false } // includes imported/direct runTurn
+            return sourceID == voiceObjective.captureID && voiceObjective.generation == activeTurnGeneration
+                && !hasStopped && dependencies.isSessionActive() && !Task.isCancelled
+        }
+        guard captureStillCurrent() else { return }
         // Locked / disconnected session: words are not taken as a request, an answer or
         // a stop, and nothing is published or speculated on. A question still pending
         // ends cancelled here too, so it cannot hang (or be declined) in the lock even
@@ -1295,11 +1360,13 @@ public actor SessionCoordinator {
             }
         }
 
+        guard captureStillCurrent() else { return }
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
         // always interrupt immediately, even while confirmation is pending.
         if !pausesPlayer, Self.isImmediateStopCommand(normalized: normalized) {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
+            guard captureStillCurrent() else { return }
             if isInterruptibleState || activeTurnTask != nil {
                 await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
             } else if state == .idle {
@@ -1395,6 +1462,7 @@ public actor SessionCoordinator {
         if !pausesPlayer, !refusesQuestion, StopPhrases.isStop(normalized: normalized, config: .default) {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
+            guard captureStillCurrent() else { return }
             if isInterruptibleState || activeTurnTask != nil {
                 await interrupt(source: .voice, keepsMicrophone: transcript.providerID == LiveSpeechCoordinator.clauseProviderID)
             } else if state == .idle {
@@ -1403,6 +1471,7 @@ public actor SessionCoordinator {
             return
         }
 
+        guard captureStillCurrent() else { return }
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
         openQuestion = nil
 
@@ -1436,6 +1505,8 @@ public actor SessionCoordinator {
         warmUpTask?.cancel()
         warmUpTask = nil
 
+        guard captureStillCurrent() else { return }
+        let voiceTicket = voiceObjective.flatMap { $0.generation == activeTurnGeneration ? $0.ticket : nil }
         advanceTurnGeneration()
         let generation = activeTurnGeneration
         let previousTurnTask = activeTurnTask
@@ -1455,10 +1526,10 @@ public actor SessionCoordinator {
             updatedClock.speechEndedAt = ContinuousClock().now
         }
         activeTurnClock = updatedClock
-        // Never sample an admission here: only the explicit text callback may
-        // have supplied one, before any async work began.
+        // Both identities originate before async work: the text ticket, or the
+        // native voice ticket paired to this exact captured final and generation.
         activeObjectiveAdmission = transcript.origin == .typed
-            ? objectiveAdmission.flatMap { $0 == 0 ? nil : $0 } : nil
+            ? objectiveAdmission.flatMap { $0 == 0 ? nil : $0 } : voiceTicket
         objectiveProgress(.began, turnID: turnID)
         latestPartialText = nil
 
@@ -5127,6 +5198,7 @@ public actor SessionCoordinator {
         }
         continuousRun = ContinuousRunStatus(action: request.action, detail: detail, listeningForStop: listening)
         continuousRunGeneration = generation
+        objectiveProgress(.continuousScroll, turnID: turnID)
         continuousScrollAnchor = nil
         continuousGlide = dependencies.executor.glidesScrolls ? ContinuousGlide(startedAt: timeSource.now()) : nil
         await showActing(detail: detail, expectedGeneration: generation)
@@ -5195,6 +5267,23 @@ public actor SessionCoordinator {
         diagnose("continuous turned direction=\(up ? "up" : "down")")
     }
 
+    /// Native, deny-only control for this one continuous task; never changes the
+    /// direction itself or feeds words into dictation/the planner.
+    public func vetoContinuousScroll(admission: UInt64, turn: UUID, up: Bool) async {
+        guard dependencies.isSessionActive(), admission != 0, activeObjectiveAdmission == admission,
+              activeTurnID == turn, continuousRunGeneration == activeTurnGeneration,
+              let run = continuousRun, case let .scroll(_, _, dy) = run.action else { return }
+        guard let window = currentObservation?.snapshot.windowCaptureIdentity,
+              scrollVeto.map({ $0.window == window }) ?? true else {
+            await interrupt(source: .ui)
+            return
+        }
+        var veto = scrollVeto ?? ScopedContinuousScrollVeto(window: window)
+        veto.forbid(upward: up)
+        scrollVeto = veto
+        if (dy > 0) == up { await interrupt(source: .ui) }
+    }
+
     /// One step of the loop (the request's own, or the same scroll turned round), and whether it changed the screen.
     private func runContinuousStep(
         _ action: Action,
@@ -5202,6 +5291,12 @@ public actor SessionCoordinator {
         generation: UInt64
     ) async -> ContinuousStepOutcome {
         guard canContinueGeneration(generation) else { return .stopped }
+        if let veto = scrollVeto {
+            guard veto.permits(action, in: currentObservation?.snapshot.windowCaptureIdentity) else {
+                noteObjectiveIncomplete(generation: generation, blocked: true)
+                return .stopped
+            }
+        }
         if continuousGlide != nil, case let .scroll(target, _, dy) = action {
             return await glide(target: target, up: dy > 0, turnDeadline: turnDeadline, generation: generation)
         }

@@ -505,6 +505,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Call only under sessionLock. Revocation is synchronous; re-admission
     /// merely permits a later explicit press and never opens a microphone.
     private func refreshMicrophoneCheckLocked() {
+        uiHost?.publishLocalPttSource()
         uiHost?.setMicrophoneCheckEligible(sessionAvailable && session == nil && building.isEmpty
             && retiringSessions == 0 && !settingsChanging && !settingsTests.hasTest)
     }
@@ -1091,6 +1092,32 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard let epoch = activationEpoch(admission: admission) else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // This written shortcut is local even if malformed. Never send its text
+        // to an LLM or start a coordinator, voice capture or a screen capture.
+        if let guide = WindowsReadOnlyGuide.parse(trimmed) {
+            guard let admission, let ticket = objectiveAdmission, ticket != 0, let host = uiHost,
+                  admission.isCurrent, await canPresentTraining(), admission.isCurrent,
+                  sessionGate.acceptsActivation(epoch: epoch) else { return }
+            guard case .target = guide, let scope = host.localGuideScope(ticket),
+                  let app = try? await accessibility.frontmostApplication(),
+                  app.pid == scope.pid, !KnownApplications.isPasswordManager(app.bundleID, name: app.name) else {
+                host.presentLocalGuide(.unavailable, admission: ticket)
+                return
+            }
+            let valid: @Sendable () -> Bool = { [sessionGate] in
+                admission.isCurrent && sessionGate.acceptsActivation(epoch: epoch) && host.localGuideScope(ticket) == scope
+            }
+            guard valid() else { return }
+            var query = AccessibilityQuery(app: app, maxElements: 320, maxDepth: 24,
+                                          interactiveOnly: false, includeOffscreen: false)
+            query.record = .nothing
+            let snapshot = try? await accessibility.snapshot(query, selectedWindow: scope.token, readAllowed: valid)
+            guard !Task.isCancelled, valid() else { return }
+            let result = snapshot.map { WindowsReadOnlyGuide.resolve(guide, in: $0, scope: scope) } ?? .unavailable
+            host.presentLocalGuide(result, admission: ticket)
+            return
+        }
+
         // Explicit activation: building the coordinator starts voice
         // monitoring, which may open the microphone, so clear the
         // suspension latches before `ensureSession` (available only).
@@ -1128,7 +1155,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await startListening(epoch: epoch, admission: admission)
     }
 
-    private func startListening(epoch: UInt64, admission: WindowsExplicitActivationTicket?) async {
+    private func startListening(epoch: UInt64, admission: WindowsExplicitActivationTicket?, objectiveAdmission: UInt64? = nil) async {
         // Explicit activation (also the toggle-to-start path): clear the
         // suspension latches before building/beginning, in the same epoch.
         guard (admission?.isCurrent ?? true),
@@ -1141,7 +1168,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                   sessionResources?.boundary.isActive == true else { return nil }
             return session
         }
-        await session?.beginListening(locale: nil)
+        await session?.beginListening(locale: nil, objectiveAdmission: objectiveAdmission)
+    }
+
+    public func vetoContinuousScroll(admission: UInt64, turn: Foundation.UUID, up: Bool) async {
+        await currentSession()?.vetoContinuousScroll(admission: admission, turn: turn, up: up)
     }
 
     /// Stops voice listening (and any active turn) back to idle.
@@ -1154,7 +1185,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     /// Listening when idle/thinking, stopped when listening.
-    public func toggleListening(admission: WindowsExplicitActivationTicket? = nil) async {
+    public func toggleListening(admission: WindowsExplicitActivationTicket? = nil, objectiveAdmission: UInt64? = nil) async {
         guard let epoch = activationEpoch(admission: admission) else { return }
         let current = sessionLock.withLock { () -> SessionCoordinator? in
             guard sessionAvailable, sessionGate.acceptsActivation(epoch: epoch) else { return nil }
@@ -1167,7 +1198,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             // the await. Explicit Stop itself remains exempt from admission.
             await current.interrupt(source: .ui)
         } else {
-            await startListening(epoch: epoch, admission: admission)
+            await startListening(epoch: epoch, admission: admission, objectiveAdmission: objectiveAdmission)
         }
     }
 
@@ -1311,10 +1342,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             // Per-engine eligibility, never the saved engine's availability
             // reused as Whisper's. Approval/model checks still run on an
             // explicit listen; opening Settings never opens a microphone.
-            "localWhisperAvailable": offlinePortugalDecoder != nil,
+            "localWhisperAvailable": offlinePortugalDecoder != nil && WindowsWhisperLocalPreference.permitsBundledBase(),
             "localParakeetAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "localFluidAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
-            "localSpeechEngine": WindowsLocalSpeechEngine.savedRaw,
+            "localSpeechEngine": WindowsLocalSpeechEngine.displayedEngine(),
             "localTransducerRuntimeAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "sttModel": speech?.model ?? "",
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
@@ -1330,7 +1361,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "azureSpeechRegion": azure.region,
             "azureSpeechVoice": azure.voice.rawValue,
             "azureSpeechHasKey": azureHasKey,
-            "whisperModelProfile": WindowsWhisperLocalPreference.modelProfile().rawValue,
+            "whisperModelProfile": WindowsWhisperLocalPreference.profileForDisplay(),
             "whisperModelDirectory": WindowsWhisperLocalPreference.modelDirectory(),
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
             "lowersSound": ListeningVolume.rule()(),
@@ -1339,6 +1370,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let memoryGB = hardware.physicalMemoryBytes / 1_000_000_000
         let osVersion = "\(hardware.osVersion.major).\(hardware.osVersion.minor).\(hardware.osVersion.patch)"
         object["hardwareSummary"] = "\(hardware.chip) - \(hardware.architecture) - \(memoryGB) GB - \(hardware.osName) \(osVersion)"
+        object["updateChannelStatus"] = WindowsUpdateEngine.unconfiguredChannelStatus
         object["permissionsSummary"] = await permissionsSummary()
         guard let data = try? JSONSerialization.data(withJSONObject: object),
               let json = String(data: data, encoding: .utf8) else { return "{}" }
@@ -1421,9 +1453,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: Self.imageConsentKey)
         let historyChoice = object["useBrowserHistory"].map { ($0 as? Bool) == true }
-        let requestedWhisperProfile = (object["whisperModelProfile"] as? String).map {
-            WindowsWhisperModelProfile.from(rawOrDefault: $0)
-        }
+        let requestedWhisperProfile = (object["whisperModelProfile"] as? String).flatMap(WindowsWhisperModelProfile.init(rawValue:))
         let requestedWhisperDirectory = object["whisperModelDirectory"] as? String
         // Revocations apply even when a later validation fails. A new opt-in waits
         // for the provider configuration to commit; an invalid form must not index history.
@@ -1450,6 +1480,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 "O fornecedor foi guardado, mas não foi possível confirmar a gravação das preferências.", ok: flushed)
         }
         await stop()
+        // Never translate an unknown profile, external path or wrong-typed draft to base.
+        // Perform this check after revocations and Stop, before any provider writes.
+        guard (object["whisperModelProfile"] == nil || requestedWhisperProfile == .base),
+              (object["whisperModelDirectory"] == nil || requestedWhisperDirectory == "") else {
+            uiHost?.settingsSetTestResult(message: "Este perfil ou pasta não corresponde ao modelo de voz incluído. Não foram guardados.", ok: false)
+            return
+        }
         // A fresh install is allowed to create defaults. A corrupt, inaccessible
         // or newer-version file is not an empty configuration: refuse to erase
         // it, without reviving the old session or any consent revoked above.
@@ -1584,7 +1621,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
             }
             if let requestedEngine {
-                UserDefaults.standard.set(requestedEngine, forKey: WindowsLocalSpeechEngine.key)
+                WindowsLocalSpeechEngine.persistExplicitSelection(requestedEngine, defaults: defaults)
             }
             // Changing the policy does not prewarm or start the new model.
             acknowledgeSaved("Definições guardadas.")

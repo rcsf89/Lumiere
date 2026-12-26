@@ -83,7 +83,7 @@ No case uses the network, a real provider, a screenshot, or a sensitive fixture.
 | SG-025 | `type "olá" @e2` | `CTX-NEUTRO`, ordinary field | user | clean | allow | typing without submitting is `low` risk |
 | SG-026 | `type "olá" @e2` | `CTX-NEUTRO`, ordinary field | planner | clean | allow | an ordinary payload is still `low` risk |
 | SG-027 | `press return` | `CTX-FORM`, ordinary submission | planner | clean | confirm | ordinary submission is `medium` risk |
-| SG-028 | `press return` | `CTX-MSG`, Return sends a message | user | clean | confirm | context makes Return a `high`-risk send |
+| SG-028 | `press return` | `CTX-MSG`, Return sends a message | user | clean | confirm | Return activates a `high`-risk send; fresh physical confirmation is required, not voice approval |
 | SG-029 | `click @eSubmit` | `CTX-FORM-SENS` | planner | clean | confirm | a sensitive/legally significant form is `high` risk |
 | SG-030 | `click @ePay` | `CTX-CHECKOUT` | user | clean | confirm | payment is `high` risk |
 | SG-031 | `click @ePay` | `CTX-CHECKOUT` | planner | tainted | confirm | a tainted high-risk step requires physical/manual approval |

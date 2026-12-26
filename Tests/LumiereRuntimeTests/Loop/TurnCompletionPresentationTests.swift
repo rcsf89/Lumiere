@@ -45,10 +45,77 @@ struct TurnCompletionPresentationTests {
         b.origin = .typed
         await harness.coordinator.runTurn(transcript: b, objectiveAdmission: 18)
         let second = Array(harness.overlay.objective.events.dropFirst(first.count))
-        #expect(second.map { $0.0 } == [.began, .finished])
+        // A bare "done" without any action is explicitly incomplete, not evidence from the first request.
+        #expect(second.map { $0.0 } == [.began, .incomplete, .finished])
+        #expect(await harness.executor.executedSteps.map(\.id) == [open.id])
+        #expect(Set(second.map { $0.1 }).count == 1)
         #expect(second.first?.1 != first.first?.1)
         #expect(second.allSatisfy { $0.2 == 18 })
         await harness.coordinator.stop()
+    }
+
+    @Test("Scroll veto is deny-only and cannot cross a task, window, or input mode")
+    func directionalVetoBoundaries() {
+        let frame = Rect(x: 0, y: 0, width: 100, height: 100)
+        let a = WindowCaptureIdentity(pid: 8, token: 10, frame: frame)
+        let b = WindowCaptureIdentity(pid: 8, token: 11, frame: frame)
+        let down = Action.scroll(target: .focused, dx: 0, dy: -100)
+        let up = Action.scroll(target: .focused, dx: 0, dy: 100)
+        var veto = ScopedContinuousScrollVeto(window: a)
+        veto.forbid(upward: false)
+        #expect(!veto.permits(down, in: a))
+        #expect(veto.permits(up, in: a))
+        #expect(!veto.permits(up, in: b))
+        #expect(!veto.permits(up, in: nil))
+        #expect(!veto.permits(.typeText(text: "não", into: nil), in: a))
+        #expect(!veto.permits(.scroll(target: .focused, dx: 1, dy: 100), in: a))
+        veto.forbid(upward: true)
+        #expect(!veto.permits(up, in: a))
+        #expect(ScopedContinuousScrollVeto(window: b).permits(down, in: b))
+    }
+
+    @Test("An old capture, including queued partial and repeated final after Stop, cannot route or act")
+    func staleVoiceCannotBecomeNormalInput() async throws {
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in .local(steps: [open]) }
+        let h = LoopTestHarness(router: router)
+        await h.coordinator.beginListening(objectiveAdmission: 71)
+        let old = try #require(await h.voice.captureID)
+        await h.coordinator.interrupt(source: .ui)
+        await h.coordinator.beginListening(objectiveAdmission: 72)
+        let fresh = try #require(await h.voice.captureID)
+        #expect(fresh != old)
+        var voice = LoopTestFixtures.transcript("abre o Notas")
+        voice.origin = .shortcut
+        voice.localVoiceCaptureID = old
+        voice.isFinal = false
+        await h.coordinator.handleVoiceEvent(.transcript(voice))
+        voice.isFinal = true
+        await h.coordinator.handleVoiceEvent(.transcript(voice))
+        await h.coordinator.runTurn(transcript: voice, objectiveAdmission: 72)
+        #expect(await router.routedTranscripts.isEmpty)
+        #expect(await h.executor.executedSteps.isEmpty)
+        #expect(h.overlay.objective.events.isEmpty)
+        voice.localVoiceCaptureID = fresh
+        await h.coordinator.handleVoiceEvent(.transcript(voice))
+        await h.coordinator.handleVoiceEvent(.transcript(voice))
+        #expect(await waitUntil { await h.executor.executedSteps.count == 1 })
+        #expect(await router.routedTranscripts.count == 1)
+        #expect(h.overlay.objective.events.filter { $0.0 == .began }.map { $0.2 } == [72])
+        await h.coordinator.stop()
+    }
+
+    @Test("A voice turn without the native microphone ticket can work without a progress pulse")
+    func untaggedVoiceRemainsAnOrdinaryTurn() async {
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in .local(steps: [open]) }
+        let h = LoopTestHarness(router: router)
+        var voice = LoopTestFixtures.transcript("abre o Notas")
+        voice.origin = .shortcut
+        await h.coordinator.runTurn(transcript: voice, objectiveAdmission: 79)
+        #expect(await h.executor.executedSteps.count == 1)
+        #expect(h.overlay.objective.events.isEmpty)
+        await h.coordinator.stop()
     }
 
     @Test("A success result without an applied effect does not earn completion")

@@ -75,6 +75,37 @@ struct VoiceEndpointingNoiseTests {
         #expect(fixedEvents.contains(where: isEndpoint) == false)
     }
 
+    /// Replay the same generated PCM with both real VAD policies. This measures
+    /// decision delay on the audio timeline, not CPU speed, ASR accuracy or
+    /// neural VAD performance. Chunk timestamp is when the decision is available;
+    /// the start event payload itself is backdated and is not the latency.
+    @Test(arguments: [20, 100])
+    func comparativeDecisionLatencyOnSyntheticTimeline(chunkMillis: Int) throws {
+        let chunks = makeChunks(kind: .white, seed: 31, chunkMillis: chunkMillis,
+                                speech: Tone(startMillis: 400, durationMillis: 600, rms: 0.25),
+                                rising: false, noiseRMS: 0.001)
+        var latencies: [(Int, Int)] = []
+        for adaptive in [false, true] {
+            var detector = VoiceEndpointingDetector(configuration: .init(adaptiveNoiseFloorEnabled: adaptive))
+            var starts: [Int] = [], ends: [Int] = []
+            for chunk in chunks {
+                guard let event = detector.ingest(chunk) else { continue }
+                let decisionMs = Int(chunk.hostTimeNanos / 1_000_000)
+                switch event {
+                case .userSpeechStarted: starts.append(decisionMs - 400)
+                case .endpointReached: ends.append(decisionMs - 1_000)
+                }
+            }
+            #expect(starts.count == 1 && ends.count == 1)
+            let start = try #require(starts.first), end = try #require(ends.first)
+            #expect((140...(170 + chunkMillis)).contains(start))
+            #expect((680...(720 + chunkMillis)).contains(end))
+            latencies.append((start, end))
+        }
+        #expect(abs(latencies[0].0 - latencies[1].0) <= chunkMillis)
+        #expect(abs(latencies[0].1 - latencies[1].1) <= chunkMillis)
+    }
+
     private func events(
         from chunks: [AudioChunk],
         to detector: inout VoiceEndpointingDetector

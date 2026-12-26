@@ -162,6 +162,14 @@ public actor VoicePipeline {
     private var isListening = false
     private var startingListenToken: UInt64?
     private var listenGeneration: UInt64 = 0
+    private var objectiveCaptureID: UUID?
+
+    private func publishInput(_ input: Transcript, generation: UInt64) {
+        guard acceptsInput(generation) else { return }
+        var result = input
+        result.localVoiceCaptureID = objectiveCaptureID // always replace untrusted provider fields
+        eventsContinuation.yield(.transcript(result))
+    }
     private var isSpeaking = false
     private var isMuted = false
     private var speechGeneration: UInt64 = 0
@@ -235,9 +243,14 @@ public actor VoicePipeline {
     /// If `stop()` or `cancel()` arrives mid-start, the in-flight start aborts
     /// cleanly without leaking the session or microphone.
     public func start(locale: String, format: AudioFormat) async throws {
+        try await start(locale: locale, format: format, captureID: nil)
+    }
+
+    func start(locale: String, format: AudioFormat, captureID: UUID?) async throws {
         guard !isListening, startingListenToken == nil else { return }
         listenGeneration &+= 1
         let generation = listenGeneration
+        objectiveCaptureID = captureID
         startingListenToken = generation
         defer {
             if startingListenToken == generation {
@@ -614,7 +627,7 @@ public actor VoicePipeline {
             transcriptTask.cancel()
             // An uncooperative provider may return after Stop or after a new listening turn.
             if acceptsInput(generation) {
-                for transcript in pending.drain() { eventsContinuation.yield(.transcript(transcript)) }
+                for transcript in pending.drain() { publishInput(transcript, generation: generation) }
             }
         }
 
@@ -628,7 +641,7 @@ public actor VoicePipeline {
                     words.hear(transcript)
                     // Too low for the detector, and still words: the person is talking.
                     if !manualEndpointing, words.hasWords { announceSpeech() }
-                    eventsContinuation.yield(.transcript(transcript))
+                    publishInput(transcript, generation: generation)
                 }
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
@@ -702,7 +715,7 @@ public actor VoicePipeline {
             await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
             guard acceptsInput(generation) else { return false }
             for transcript in pending.drainAndResetFinal() {
-                eventsContinuation.yield(.transcript(transcript))
+                publishInput(transcript, generation: generation)
             }
             detector.reset()
             words.reset()
@@ -735,7 +748,7 @@ public actor VoicePipeline {
         await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
         guard acceptsInput(generation) else { return }
         for transcript in pending.drainAndResetFinal() {
-            eventsContinuation.yield(.transcript(transcript))
+            publishInput(transcript, generation: generation)
         }
         // A stop() that crossed the wait already tore listening down and emits nothing more.
         guard listenGeneration == generation, isListening else { return }

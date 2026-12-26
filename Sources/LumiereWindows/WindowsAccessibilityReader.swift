@@ -162,7 +162,16 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func snapshot(_ query: AccessibilityQuery, selectedWindow: Int?) async throws -> AccessibilitySnapshot {
-        let windows = collectWindows()
+        try await snapshot(query, selectedWindow: selectedWindow, readAllowed: nil)
+    }
+
+    /// The local guide pins the foreground window from native admission.
+    /// No other windows (including their titles) or screenshots are needed.
+    func snapshot(_ query: AccessibilityQuery, selectedWindow: Int?,
+                  readAllowed: (@Sendable () -> Bool)?) async throws -> AccessibilitySnapshot {
+        try Task.checkCancellation()
+        guard readAllowed?() ?? true else { throw CancellationError() }
+        let windows = readAllowed != nil ? [foregroundWindow()].compactMap { $0 } : collectWindows()
         let rootWindow: WindowInfo?
         if let selectedWindow {
             guard let app = query.app else { throw LumiereError.invalidInput("A scoped window requires a process.") }
@@ -196,25 +205,25 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         }
         // Never ask for the whole desktop on the protected agent path just because foreground lookup failed.
         try Self.requireSnapshotWindow(windowIdentity, scoped: requireWindowScopedSnapshots)
-        let jsonText: String?
-        if let rootWindow {
-            jsonText = Self.string(from: lumiere_uia_snapshot_for_window(
-                uintptr_t(bitPattern: UnsafeRawPointer(rootWindow.handle)),
-                Int32(clamping: max(1, query.maxElements)),
-                Int32(clamping: max(0, query.maxShownInPage ?? 0)),
-                Int32(clamping: max(0, query.maxDepth)),
-                query.interactiveOnly ? 1 : 0,
-                query.includeOffscreen ? 1 : 0
-            ))
-        } else {
-            jsonText = Self.string(from: lumiere_uia_snapshot_desktop(
-                Int32(clamping: max(1, query.maxElements)),
-                Int32(clamping: max(0, query.maxShownInPage ?? 0)),
-                Int32(clamping: max(0, query.maxDepth)),
-                query.interactiveOnly ? 1 : 0,
-                query.includeOffscreen ? 1 : 0
+        // Keep only value-type window/query arguments on the worker. Never
+        // fall back to a desktop read on timeout, cancellation or contention.
+        let token = windowIdentity?.token
+        let jsonText = try await WindowsSnapshotReadLane.shared.read { () -> String? in
+            guard readAllowed?() ?? true else { throw CancellationError() }
+            let count = Int32(clamping: max(1, query.maxElements))
+            let page = Int32(clamping: max(0, query.maxShownInPage ?? 0))
+            let depth = Int32(clamping: max(0, query.maxDepth))
+            if let token {
+                return Self.string(from: lumiere_uia_snapshot_for_window(
+                    UInt(bitPattern: token), count, page, depth,
+                    query.interactiveOnly ? 1 : 0, query.includeOffscreen ? 1 : 0
+                ))
+            }
+            return Self.string(from: lumiere_uia_snapshot_desktop(
+                count, page, depth, query.interactiveOnly ? 1 : 0, query.includeOffscreen ? 1 : 0
             ))
         }
+        guard readAllowed?() ?? true else { throw CancellationError() }
         guard let jsonText, let data = jsonText.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(SnapshotJSON.self, from: data) else {
             // Observation failed: report it instead of an empty snapshot,
@@ -259,7 +268,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         )
         snapshot.offscreenLeftOut = decoded.offscreenLeftOut
         if requireWindowScopedSnapshots, let identity = windowIdentity {
-            let current = query.app == nil ? foregroundWindow() : collectWindows().first {
+            let current = query.app == nil || readAllowed != nil ? foregroundWindow() : collectWindows().first {
                 handleValue($0.handle) == identity.token
             }
             guard identity.pid == app.pid, rootPid == Int(identity.pid), let current,

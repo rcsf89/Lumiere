@@ -1,4 +1,6 @@
-/// Local-only policy for a future, non-activating Windows update notice. A validated
+import Foundation
+
+/// Local-only presentation policy used by WindowsUpdateEngine. A validated
 /// manifest is not a verified installer. This type has no I/O, timer or install action.
 struct WindowsUpdateNoticePolicy<Candidate: Equatable & Sendable>: Sendable {
     enum Phase: Sendable { case available, reviewing, recovery, finished }
@@ -27,12 +29,14 @@ struct WindowsUpdateNoticePolicy<Candidate: Equatable & Sendable>: Sendable {
     /// Opaque, local ticket for matching an outcome; never an engine approval.
     struct Review: Equatable, Sendable {
         fileprivate let candidate: Candidate
+        fileprivate let issuer: Foundation.UUID
         fileprivate let serial: UInt64
     }
 
     private var candidate: Candidate?
     private var phase: Phase = .available
     private var deferred: Candidate?
+    private let issuer = Foundation.UUID()
     private var serial: UInt64 = 0
     // Unknown activity must not be interpreted as idle.
     var activity: Activity?
@@ -59,6 +63,17 @@ struct WindowsUpdateNoticePolicy<Candidate: Equatable & Sendable>: Sendable {
         deferred = id
     }
 
+    mutating func interruptOpenDetails() {
+        guard case .reviewing = phase else { return }
+        deferred = candidate
+        phase = .available
+    }
+
+    func isCurrent(_ review: Review) -> Bool {
+        guard case .reviewing = phase else { return false }
+        return review.issuer == issuer && review.candidate == candidate && review.serial == serial
+    }
+
     /// An explicit visit to the update section, never an idle/timer callback.
     mutating func revisitFromSettings(for id: Candidate) {
         guard id == candidate, activity?.isIdle == true else { return }
@@ -70,14 +85,15 @@ struct WindowsUpdateNoticePolicy<Candidate: Equatable & Sendable>: Sendable {
         guard id == candidate, visibleNotice != nil, serial < UInt64.max else { return nil }
         serial += 1
         phase = .reviewing
-        return Review(candidate: id, serial: serial)
+        return Review(candidate: id, issuer: issuer, serial: serial)
     }
 
     enum Outcome: Sendable { case closed, transferFailed, handled }
 
     /// Accept only the current details session; discard stale or duplicate callbacks.
-    mutating func finish(_ review: Review, outcome: Outcome) {
-        guard case .reviewing = phase, review.candidate == candidate, review.serial == serial else { return }
+    @discardableResult
+    mutating func finish(_ review: Review, outcome: Outcome) -> Bool {
+        guard isCurrent(review) else { return false }
         switch outcome {
         case .closed:
             deferred = review.candidate
@@ -85,5 +101,6 @@ struct WindowsUpdateNoticePolicy<Candidate: Equatable & Sendable>: Sendable {
         case .transferFailed: phase = .recovery
         case .handled: phase = .finished
         }
+        return true
     }
 }

@@ -105,10 +105,10 @@ struct WakePhraseDetectorTests {
     }
 
     @Test func partialTextWaitsOnACutName() {
-        #expect(Self.portugueseDetector.evaluate("Ver", isFinal: false) == .pending)
-        #expect(Self.portugueseDetector.evaluate("Versa", isFinal: false) == .pending)
+        #expect(Self.portugueseDetector.evaluate("Lum", isFinal: false) == .pending)
+        #expect(Self.portugueseDetector.evaluate("Lumi", isFinal: false) == .pending)
         #expect(Self.portugueseDetector.evaluate("Oi", isFinal: false) == .pending)
-        #expect(Self.portugueseDetector.evaluate("Ver", isFinal: true) == .noMatch)
+        #expect(Self.portugueseDetector.evaluate("Lum", isFinal: true) == .noMatch)
         #expect(Self.portugueseDetector.evaluate("", isFinal: false) == .pending)
         #expect(Self.portugueseDetector.evaluate("", isFinal: true) == .noMatch)
     }

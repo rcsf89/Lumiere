@@ -1,5 +1,33 @@
 # Change history — Lumière
 
+## 26 December 2026 – Local QA candidate after Antigravity Round 3
+
+The last full result applies to the **Round 3 baseline only**: 4,193 passed, 0 failed and 18 skipped (4,211 tests in 543 suites). The Round 3 patch and report were preserved. Six workstreams then changed the existing QA checkout based on `776aa40`. Nothing was pushed to GitHub or applied to the original checkout. **The new candidate is not yet a full-suite or live Windows pass.** Earlier entries below describe earlier states.
+
+| Area | What changed | What the evidence does not establish |
+| --- | --- | --- |
+| Hold to talk | The Windows UI has an explicit local draft flow. Physical down/up must match. Losing scope cancels rather than sending. The capture gate stays closed unless a local PT-PT engine/model is qualified. 66 synthetic C++ checks passed. | No engine/model has been qualified for this feature. Usable end-to-end recording, transcription and microphone privacy on real hardware are not claimed. |
+| Local speech | `lumiere-win local-speech-status` reports eligibility in the current executable without loading weights, opening a microphone, or falling back to another engine/cloud. Nine static contracts plus the transducer policy were checked; three Swift suites were type-checked. | A manifest or compiled runtime does not prove weight integrity, inference, offline isolation or PT-PT quality. |
+| Updates | The System settings card distinguishes “signed channel not configured” from “up to date”. The engine requires an authenticated manifest, a currently open review, idle activity, payload verification capability and one-shot expiring consent; closure, interruption and candidate changes invalidate unused approval. | No real signed feed, production verification chain, automatic installation or successful Windows delivery is configured. |
+| Objective progress and replay | Explicit voice progress uses a physical admission ticket bound to a capture and generation. Stale/duplicate captures must not route as fresh requests. A direction veto belongs to the current scrolling task/window; visual rereading is limited to the active card. The voice/progress boundary had 17 source checks. | A displayed local change is not proof of goal completion. These are not end-to-end voice tests. Spoken replay via TTS is still pending. |
+| Accessibility and guide | UI Automation reads use one worker with a two-second caller deadline. A guide may identify a unique local control; ambiguity or stale scope must produce no input. Isolated type-checking was performed; five Swift test cases were added. | Neither the five cases nor the real UI were run in this round. A hung in-flight COM call is not killed or restarted: later reads fail closed until the worker returns. |
+| Visual and effect QA; PT-PT copy | `lumiere-win vision-qa` provides three synthetic images and reports hits and median/worst pixel and display-point errors. A local WinForms test oracle distinguishes an observed checkbox transition from prior state or mere dispatch; its 16 in-memory checks passed. Four scroll messages now use PT-PT, including immediate speech and loss of listening. | No real model, captured screen, desktop click or remote outcome was tested. The scoped Undo is for the test checkbox only, not a global undo feature. |
+
+See the [independent acceptance checklist](testes-que-faltam-fazer.md) and [synthetic pointing / local effect protocol](WINDOWS-SYNTHETIC-VISION-EFFECT-QA.md). No benchmark from another project is evidence for Lumière.
+
+## 26/12/2026, 02:35 UTC - QA-only regression correction candidate
+
+The Antigravity round on the `776aa40` QA copy reached a successful build after two test-macro fixes and then ran 4,209 tests in 543 suites (4,178 passed, 13 failed with 18 issues across nine suites, 18 skipped). Six agents subsequently prepared candidate corrections for 12 of those 13 failing cases. The final case, a configuration write failure reporting `Win32Error(code: 32)`, remains unresolved pending a diagnostic rerun.
+
+- `SG-028`: corrected the expected high-risk send confirmation to require physical input and disallow voice; the production safety policy is unchanged.
+- Wake and transcript fixtures: use partial Lumiere name strings, reject a final cut name, and verify a 19-character PT-PT transcript (20 UTF-8 bytes). No changes to wake detection or transcript logging defaults.
+- SAPI preference: a shared decode path accepts a read-only in-memory test store instead of a potentially contaminated defaults domain. Agent key fixtures use an isolated synthetic profile root, retaining ownership and path checks; no permissive production key loader was introduced.
+- ChatGPT stream and turn presentation: distinguish output cuts from incomplete streams, require no finished event on either failure, and expect incomplete objective evidence when a new typed turn performs no action.
+- Text model retry: test the buffered/uncommitted provider line separately from an already admitted coordinator step. The first can retry without effects; the second must not retry or repeat the executed step.
+- Claude configuration: add sanitised write-phase observation for the isolated round-trip diagnostic and a new regression for failure propagation during publish/final permissions. No retry, false success, path/secret logging or relaxation of file security; the original Windows sharing-violation cause is not yet demonstrated.
+
+All changes are confined to the existing QA copy, retaining the previous Antigravity report and macro fixes. No compilation or SwiftPM suite was run in this correction round; all candidate corrections and added regressions await independent execution. The original source candidate and GitHub remain unchanged. See [outstanding tests](testes-que-faltam-fazer.md) for the next acceptance gates.
+
 ## 26/12/2026 - Airspace-inspired local Windows QA round
 
 See the [consolidated implementation record](WINDOWS-QA-ROUND-2026-12-26-AIRSPACE.md) for all nine recommendations, exact integrated revisions, independent review fixes and test evidence. The opt-in packaged startup diagnostic, local microphone selection/check, typed request progress, pointer geometry, Settings focus and corrective admission/journal fences are integrated as a local candidate; hold-to-talk and the update notice remain standalone components, and last-response reread is not implemented. No full application build, complete regression suites, actual package/installation or hardware/UI acceptance was completed in this round; no changes were published.

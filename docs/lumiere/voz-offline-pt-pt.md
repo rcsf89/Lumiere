@@ -2,6 +2,21 @@
 
 **Status: the architecture and adapter are implemented and have undergone source review. No production recognizer is included, no models are installed, and neither accent quality nor runtime behavior has been tested.** As delivered, this copy allows typing in local mode but does not transcribe microphone input. Reading responses aloud in a Portuguese voice is distinct from recognizing speech.
 
+## Check the selected local recognizer without listening
+
+Run `lumiere-win local-speech-status` from the QA package. The command accepts no paths and changes no settings. Its JSON applies to **that executable** and its own preferences, not another installation or the GUI binary. It never opens a microphone, starts inference, reads model contents, downloads a model or contacts a provider. The status is one of:
+
+| Status | Meaning |
+| --- | --- |
+| `unknown-engine` | The saved selection is invalid; another engine is not substituted. |
+| `unsupported-model-selection` | The saved Whisper filename or folder does not mean the exact approved bundled base model. In Settings, explicitly select Whisper again to choose the bundled model; no files are removed. |
+| `static-runtime-missing` | This build does not provide the selected reviewed native runtime. Use typing. |
+| `missing-or-unapproved-resources` | The bounded embedded Whisper approval manifest or the model resource's exact size does not match the reviewed build. |
+| `eligible-pending-weight-verification` | Whisper's pinned manifest and model size match. The model contents still have to pass verification on explicit preparation. |
+| `runtime-present-model-not-checked` | Only the selected transducer runtime is compiled. No model or manifest was inspected by this diagnostic. |
+
+`weightsVerified` and `inferenceTested` are always **false** in this diagnostic. The standard no-engine build should report `static-runtime-missing` for the default Whisper selection. With an approved package, test prepare/cancel and a consented PT-PT utterance separately in an isolated offline session. The generated PCM regression compares endpoint **decision time** for fixed and adaptive VAD; it is not an acoustic recognition benchmark or evidence about Silero. The PT-PT marker test runs the real local provider and text router with a fake decoder and an in-memory preview sink; it cannot measure word error rate or microphone latency.
+
 ## What is connected
 
 - Windows startup reads the same configuration to select models and speech providers. In local mode it selects **only** the PT-PT recognition adapter and local WinRT/SAPI `pt-PT` synthesis (Automatic: WinRT first, classic SAPI as the local fallback). Because no production recognizer is included, dictation is unavailable in the normal build and typing remains the input method; local text-to-speech does not imply local speech recognition. It never tries a remote provider if a voice or recognizer is missing. In explicitly configured provider mode, the previous selection is retained; this does not promise offline operation.

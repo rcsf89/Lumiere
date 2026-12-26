@@ -11,7 +11,7 @@ public enum HighlightStyle: String, CaseIterable, Hashable, Codable, Sendable {
 /// A closed, in-memory presentation channel. Neither model prose, a request body nor
 /// an action/step count is accepted. An applied effect is not proof of an entire goal.
 public enum ObjectiveProgressEvent: Int32, Sendable {
-    case began = 1, appliedLocally, blocked, invalidated, finished, completedLocally, incomplete
+    case began = 1, appliedLocally, blocked, invalidated, finished, completedLocally, incomplete, continuousScroll
 }
 
 /// Optional: platforms without a progress surface need not observe these events.

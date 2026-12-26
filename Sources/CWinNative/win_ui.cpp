@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include "lumiere_microphone_check.h"
+#include "lumiere_ptt_capture.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
@@ -55,6 +56,7 @@ constexpr UINT WM_APP_INPUT_THROUGH = WM_APP + 18;
 constexpr UINT WM_APP_POINTER_DPI = WM_APP + 19;
 constexpr UINT_PTR IDT_PILL_ANIM = 1;
 constexpr UINT_PTR IDT_HIGHLIGHT_PULSE = 2;
+constexpr UINT_PTR IDT_LOCAL_GUIDE = 81;
 constexpr UINT_PTR IDT_POINTER_PULSE = 3;
 constexpr UINT_PTR IDT_ANSWER_READ = 4;
 constexpr UINT_PTR IDT_PILL_READ = 5;
@@ -258,6 +260,7 @@ struct UiEngine {
     // Streaming answer panel (same layered surface and placement as the pill).
     HWND answerHwnd = nullptr;
     std::string answerText;
+    std::uint64_t answerViewVersion = 0;
     bool answerComplete = false;
     ULONGLONG answerReadUntil = 0;
     bool answerVisible = false;
@@ -275,6 +278,11 @@ struct UiEngine {
     int hlStyle = 0;
     int hlPhase = 0;
     bool hlVisible = false;
+    lumiere_guide_scope guideOrigin{}; // UI thread, sampled before showing the invocation window
+    std::mutex guideLock;
+    lumiere_guide_scope admittedGuide{};
+    uint64_t guideTicket = 0, guideIssuedAt = 0; // protected by guideLock
+    uint64_t shownGuide = 0, guideExpiresAt = 0; // UI thread only
 
     HWND pointerHwnd = nullptr;
     double ptrX = 0, ptrY = 0;
@@ -302,6 +310,7 @@ struct UiEngine {
     ULONGLONG invocationGeneration = 0;
     ULONGLONG invocationDraftRevision = 0;
     HWND invocationVoiceBtn = nullptr;
+    bool objectiveVoicePressed = false;
     std::string invocationStatusText;
     bool invocationShown = false;
     HFONT invocationFont = nullptr;
@@ -318,6 +327,11 @@ struct UiEngine {
     HWND micWindow=nullptr, micCombo=nullptr, micStatus=nullptr, micTest=nullptr, micOpen=nullptr;
     std::shared_ptr<MicrophoneCheckGate> micGate=std::make_shared<MicrophoneCheckGate>();
     std::shared_ptr<MicrophoneMeter> micMeter;
+    HWND pttWindow=nullptr,pttStatus=nullptr,pttButton=nullptr,pttDraft=nullptr;
+    std::mutex pttConfigMutex; int pttModel=0; std::string pttEndpoint;
+    std::shared_ptr<lumiere::PttSession> pttJob;
+    unsigned long long pttDraftEpoch=0;
+    lumiere::PttKeyPair pttKey;
     MicrophoneGesture micGesture;
     std::vector<std::string> micIDs;
     std::string micDraftID;
@@ -358,6 +372,7 @@ struct UiEngine {
     HWND settingsLowersSound = nullptr;    // coss::Switch
     std::string settingsStatusText;
     int settingsStatusOk = -1;
+    HWND settingsUpdateStatus = nullptr; // Read-only native text; no check or installation action.
     std::string settingsHardwareText;
     std::string settingsPermissionsText;
     bool settingsOnboarding = false;
@@ -603,9 +618,58 @@ std::wstring wideFromUtf8(const std::string& text) {
     return wideFromUtf8(text.c_str());
 }
 
+struct GuideWindowCount { DWORD pid; HWND only; unsigned count = 0; };
+static BOOL CALLBACK countGuideWindow(HWND hwnd, LPARAM raw) {
+    auto& count = *reinterpret_cast<GuideWindowCount*>(raw);
+    DWORD pid = 0; RECT r{};
+    if (GetWindowThreadProcessId(hwnd, &pid) && pid == count.pid && IsWindowVisible(hwnd)
+        && !IsIconic(hwnd) && GetWindowRect(hwnd, &r) && r.right > r.left && r.bottom > r.top) {
+        ++count.count;
+        if (hwnd != count.only || count.count != 1) { count.count = 2; return FALSE; }
+    }
+    return TRUE;
+}
+static lumiere_guide_scope foregroundGuideScope(bool verifyUnique = false) {
+    lumiere_guide_scope scope{};
+    HWND hwnd = GetForegroundWindow();
+    DWORD pid = 0; RECT r{};
+    if (!hwnd || !GetWindowThreadProcessId(hwnd, &pid) || !pid || pid == GetCurrentProcessId()
+        || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, &r)
+        || r.left >= r.right || r.top >= r.bottom) return {};
+    if (verifyUnique) {
+        // Preserve the scoped reader's one-visible-window rule. This only
+        // checks identities/geometry: never inspect another window's title.
+        GuideWindowCount count{pid, hwnd};
+        if (!EnumWindows(countGuideWindow, reinterpret_cast<LPARAM>(&count)) || count.count != 1
+            || GetForegroundWindow() != hwnd) return {};
+    }
+    scope.window = reinterpret_cast<uintptr_t>(hwnd); scope.pid = pid;
+    scope.left = r.left; scope.top = r.top; scope.right = r.right; scope.bottom = r.bottom;
+    return scope;
+}
+static bool sameGuideScope(const lumiere_guide_scope& a, const lumiere_guide_scope& b) {
+    return a.window && a.window == b.window && a.pid == b.pid && a.left == b.left && a.top == b.top
+        && a.right == b.right && a.bottom == b.bottom;
+}
+static void hideLocalGuide(UiEngine* e) {
+    if (!e->shownGuide) return;
+    e->shownGuide = 0; e->guideExpiresAt = 0; e->hlVisible = false;
+    if (e->highlightHwnd) {
+        KillTimer(e->highlightHwnd, IDT_LOCAL_GUIDE);
+        ShowWindow(e->highlightHwnd, SW_HIDE);
+        SetWindowTextW(e->highlightHwnd, L"");
+    }
+}
+static void retireLocalGuide(UiEngine* e) {
+    hideLocalGuide(e);
+    std::lock_guard<std::mutex> lock(e->guideLock);
+    e->guideTicket = 0; e->admittedGuide = {}; e->guideIssuedAt = 0;
+}
 void fenceObjective(UiEngine* e);
+void hideAnswer(UiEngine* e);
 // The microphone dialog is defined below the native controls' helpers.
 void endMicrophoneCheck(UiEngine* e,const wchar_t* text);
+void cancelPtt(UiEngine* e,bool erase);
 bool approvalMessageSourceAllowed(bool pointer);
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
@@ -614,14 +678,34 @@ void fireAction(UiEngine* engine, int actionId, const char* payload) {
     if (fences) {
         // Synchronous cancellation on the UI thread, before the Swift action
         // is enqueued (Stop also works when there is no active coordinator).
+        cancelPtt(engine,true);
         endMicrophoneCheck(engine,L"Teste interrompido.");
     }
     if (!engine || engine->stopRequested.load() || !engine->callback) return;
+    if (actionId == 7 || actionId == 8 || actionId == 9 || actionId == 12 || actionId == 13) {
+        retireLocalGuide(engine);
+        engine->guideOrigin = {};
+    }
+    if (actionId == 1 || actionId == 5 || actionId == 6 || actionId == 7 || actionId == 8 ||
+        actionId == 9 || actionId == 10 || (actionId == 16 && payload && std::strcmp(payload,"0")==0))
+        hideAnswer(engine); // no old reply through Stop/new request/configuration/session boundaries
     if (actionId == 1 || actionId == 5 || actionId == 6) fenceObjective(engine);
+    if (actionId == 6) {
+        const auto ticket = engine->sessionAvailable && payload && std::strcmp(payload,"direct-gesture")==0
+            ? engine->objective.admitText() : 0;
+        const auto value=std::to_string(ticket);
+        engine->callback(actionId,value.c_str(),engine->callbackContext);
+        return;
+    }
     if (actionId == 5) {
         // Mint the one-shot ticket here on the UI thread, before the async
         // Swift admission. A callback arriving after Stop must carry its old ticket.
         const auto ticket = engine->sessionAvailable ? engine->objective.admitText() : 0;
+        {
+            std::lock_guard<std::mutex> lock(engine->guideLock);
+            engine->admittedGuide = engine->guideOrigin; engine->guideOrigin = {};
+            engine->guideTicket = ticket; engine->guideIssuedAt = GetTickCount64();
+        }
         const std::string admitted = std::to_string(ticket) + ":" + (payload ? payload : "");
         engine->callback(actionId, admitted.c_str(), engine->callbackContext);
         return;
@@ -2661,6 +2745,8 @@ void refreshObjective(UiEngine* e) {
 }
 
 void fenceObjective(UiEngine* e) {
+    retireLocalGuide(e);
+    e->objectiveVoicePressed = false;
     e->objective.invalidate(); // an old native admission cannot be revived
     if (e->pillState == 8 && e->pillVisible.load()) hidePill(e);
     else if (e->sessionAvailable) refreshObjective(e);
@@ -2668,6 +2754,7 @@ void fenceObjective(UiEngine* e) {
 
 // The marks of an action leave with it: the highlight and where the pointer was going.
 void clearMarks(UiEngine* e) {
+    hideLocalGuide(e);
     e->hlVisible = false;
     e->ptrMode = 0; // A queued pointer tick must not revive the dismissed mark.
     for (HWND hwnd : {e->highlightHwnd, e->pointerHwnd}) {
@@ -3269,6 +3356,8 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
     closeTrainingPreview(e);
     if (!e->invocationHwnd) return;
     if (!e->invocationShown) {
+        retireLocalGuide(e);
+        e->guideOrigin = foregroundGuideScope();
         ++e->invocationGeneration;
         SetWindowTextW(e->invocationEdit,L"");
     }
@@ -3362,6 +3451,43 @@ bool drawComposerAction(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* item) {
     return true;
 }
 
+// The old accessibility/programmatic button still toggles voice, but cannot mint
+// a progress ticket. Only direct hardware input on this foreground button can.
+LRESULT CALLBACK objectiveVoiceButtonProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
+    auto* e=reinterpret_cast<UiEngine*>(data);
+    if (!e) return DefSubclassProc(hwnd,msg,wp,lp);
+    if (msg==WM_NCDESTROY) {
+        e->objectiveVoicePressed=false; RemoveWindowSubclass(hwnd,objectiveVoiceButtonProc,id);
+        return DefSubclassProc(hwnd,msg,wp,lp);
+    }
+    auto allowed=[&] { return e->sessionAvailable && e->invocationShown && e->invocationVoiceBtn==hwnd &&
+        IsWindowVisible(hwnd) && IsWindowEnabled(hwnd) && GetForegroundWindow()==e->invocationHwnd; };
+    if (msg==WM_CAPTURECHANGED || msg==WM_CANCELMODE || msg==WM_KILLFOCUS || msg==WM_SHOWWINDOW)
+        e->objectiveVoicePressed=false;
+    if (msg==WM_KEYDOWN && (wp==VK_RETURN || wp==VK_SPACE) && allowed() &&
+        GetFocus()==hwnd && approvalMessageSourceAllowed(false)) {
+        if (!(static_cast<ULONG_PTR>(lp)&(1ULL<<30))) {
+            closeTrainingPreview(e); fireAction(e,6,"direct-gesture");
+        }
+        return 0;
+    }
+    if (msg==WM_KEYUP && (wp==VK_RETURN || wp==VK_SPACE) && approvalMessageSourceAllowed(false)) return 0;
+    if (msg==WM_LBUTTONDOWN) e->objectiveVoicePressed=allowed() && approvalMessageSourceAllowed(true);
+    if (msg==WM_LBUTTONUP && e->objectiveVoicePressed) {
+        const bool same=allowed() && GetCapture()==hwnd && approvalMessageSourceAllowed(true);
+        e->objectiveVoicePressed=false;
+        RECT rect{}; POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        // Do not call the default click as well as dispatching our own.
+        if (GetCapture()==hwnd) ReleaseCapture();
+        SendMessageW(hwnd,BM_SETSTATE,FALSE,0);
+        if (same && GetClientRect(hwnd,&rect) && PtInRect(&rect,p)) {
+            closeTrainingPreview(e); fireAction(e,6,"direct-gesture");
+        }
+        return 0;
+    }
+    return DefSubclassProc(hwnd,msg,wp,lp);
+}
+
 void createInvocationBar(UiEngine* e) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -3418,6 +3544,7 @@ void createInvocationBar(UiEngine* e) {
                                              L.btnVoice.right - L.btnVoice.left,
                                              L.btnVoice.bottom - L.btnVoice.top,
                                              kBtnIconMic, editFont, wc.hInstance);
+    SetWindowSubclass(e->invocationVoiceBtn,objectiveVoiceButtonProc,31,reinterpret_cast<DWORD_PTR>(e));
     HWND sendButton = createCossButton(e->invocationHwnd, L"Enviar", ID_INV_SEND,
                      L.btnSend.left, L.btnSend.top,
                      L.btnSend.right - L.btnSend.left,
@@ -3616,6 +3743,7 @@ constexpr int ID_SET_WHISPER_DIR = 3028;
 constexpr int ID_SET_LOCAL_ENGINE = 3029;
 constexpr int ID_SET_MIC_OPEN = 3042;
 #include "lumiere_microphone_dialog.h"
+#include "lumiere_ptt_dialog.h"
 
 struct AzureVoiceOption {
     const char* id;
@@ -3839,6 +3967,11 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
         int wIdx = whisperModelIndexForId(jsonGetString(json, "whisperModelProfile", "ggml-base.bin"));
         SendMessageW(e->settingsWhisperModel, CB_SETCURSEL, wIdx, 0);
     }
+    if (e->settingsUpdateStatus) {
+        const auto status = jsonGetString(json, "updateChannelStatus", "");
+        SetWindowTextW(e->settingsUpdateStatus, status.empty() ? L"Atualiza\u00e7\u00f5es: estado indispon\u00edvel."
+                                                             : wideFromUtf8(status).c_str());
+    }
     e->settingsHardwareText = jsonGetString(json, "hardwareSummary", "");
     e->settingsPermissionsText = jsonGetString(json, "permissionsSummary", "");
     // API key: the field is always cleared on open; a cue banner tells the
@@ -4043,7 +4176,7 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     y = L.frame2.bottom + frameGap;
 
     // ---- Frame 3: Sistema (compact FramePanel, painted) ----
-    int panel3H = px(70);
+    int panel3H = px(100); // Reserve a separate DPI-scaled row below the permissions badges.
     L.frame3.left = padX; L.frame3.top = y; L.frame3.right = contentRight; L.frame3.bottom = y + panel3H;
     L.panel3 = L.frame3;
 
@@ -4083,7 +4216,7 @@ void relayoutSettings(UiEngine* e) {
         e->settingsLocalEngineLabel, e->settingsLocalEngine,
         e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage,
         e->settingsSapiVoiceLabel,e->settingsSapiVoice,e->settingsSttEnabled, e->settingsSilent,
-        e->settingsBrowserHistory, e->settingsLowersSound,
+        e->settingsBrowserHistory, e->settingsLowersSound, e->settingsUpdateStatus,
         e->settingsGoModelsButton, GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
     for (HWND c : fontChildren) {
@@ -4111,6 +4244,8 @@ void relayoutSettings(UiEngine* e) {
     move(e->settingsPolicyCombo, RECT{L.clientW - S(hwnd, 214), S(hwnd, 17), L.clientW - S(hwnd, 23), S(hwnd, 123)});
     move(e->micOpen,RECT{L.panel3.right-S(hwnd,123),L.panel3.top+S(hwnd,7),
         L.panel3.right-S(hwnd,10),L.panel3.top+S(hwnd,31)});
+    move(e->settingsUpdateStatus, RECT{L.panel3.left+S(hwnd,16), L.panel3.bottom-S(hwnd,28),
+        L.panel3.right-S(hwnd,16), L.panel3.bottom-S(hwnd,6)});
     move(e->settingsSpeechLabel, L.speechLanguageLabel);
     move(e->settingsSpeechLanguage, L.speechLanguageList);
     move(e->settingsSapiVoiceLabel,L.sapiVoiceLabel);
@@ -4660,6 +4795,14 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_ERASEBKGND) {
         return 1;
     }
+    if (msg == WM_CTLCOLORSTATIC && e && e->settingsUpdateStatus &&
+        reinterpret_cast<HWND>(lParam)==e->settingsUpdateStatus) {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary);
+        SetBkColor(hdc, e->contrastPill ? GetSysColor(COLOR_WINDOW) : coss::kCardBg);
+        static HBRUSH cardBrush = CreateSolidBrush(coss::kCardBg);
+        return reinterpret_cast<LRESULT>(e->contrastPill ? GetSysColorBrush(COLOR_WINDOW) : cardBrush);
+    }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, coss::kFg);
@@ -4690,6 +4833,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     if (msg == WM_DESTROY) {
         if (e) {
+            e->settingsUpdateStatus = nullptr;
             e->micOpen=nullptr;
             e->settingsHwnd = nullptr;
             e->settingsPolicyLabel = e->settingsPolicyCombo = nullptr;
@@ -4773,6 +4917,8 @@ void createSettingsWindow(UiEngine* e) {
 
     e->micOpen=createCossButton(hwnd,L"Microfone...",ID_SET_MIC_OPEN,0,0,1,1,kBtnSelect,e->setFontEdit,inst);
 
+    e->settingsUpdateStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+        0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
     // Native controls expose their text to assistive technology; the local choice comes first.
     e->settingsPolicyLabel = CreateWindowExW(0, L"STATIC", L"&Modo:",
         WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
@@ -4968,6 +5114,7 @@ HICON createTrayIcon() {
 constexpr UINT WM_APP_TRAY = WM_APP + 2;
 constexpr UINT ID_TRAY_ABRIR = 1001;
 constexpr UINT ID_TRAY_FALAR = 1002;
+constexpr UINT ID_TRAY_PTT_DRAFT=1183;
 constexpr UINT ID_TRAY_CONFIG = 1003;
 constexpr UINT ID_TRAY_ONBOARDING = 1004;
 constexpr UINT ID_TRAY_PARAR = 1005;
@@ -4985,6 +5132,7 @@ constexpr UINT ID_TRAY_BAR_DARK = 1020;
 constexpr UINT ID_TRAY_BAR_SYSTEM = 1021;
 constexpr UINT ID_TRAY_BAR_LIGHT = 1022;
 constexpr UINT ID_TRAY_OBJECTIVE = 1060;
+constexpr UINT ID_TRAY_VETO_UP = 1090, ID_TRAY_VETO_DOWN = 1091, ID_TRAY_REREAD = 1092;
 struct ShortcutChoice { UINT mods,vk; const wchar_t* name; const char* wire; };
 constexpr ShortcutChoice kShortcutChoices[] = {
     { MOD_CONTROL|MOD_ALT,VK_SPACE,L"Ctrl+Alt+Espa\u00e7o (predefinido)","3,32" },
@@ -5087,6 +5235,11 @@ void showTrayMenu(UiEngine* e) {
     const HWND owner = e->hostHwnd;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
+    // The menu pumps messages. Remember identities only, never copy answer text or prompt.
+    const std::string scrollTurn = e->objective.scrolling && !e->objective.sealed ? e->objective.turn : std::string{};
+    const auto scrollAdmission = e->objective.admission;
+    const auto answerView = e->answerViewVersion;
+    const auto answerUntil = e->answerVisible && e->answerComplete ? e->answerReadUntil : 0;
     const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
     if (!pending.empty()) {
         AppendMenuW(menu, MF_STRING, ID_TRAY_REVIEW, L"&Ler e decidir com o teclado\u2026");
@@ -5096,7 +5249,14 @@ void showTrayMenu(UiEngine* e) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, e->hotkeyDisabled ?
             L"Atalho desactivado; o \u00edcone continua dispon\u00edvel" : L"Atalho global indispon\u00edvel");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir o Lumi\u00e8re");
+    if (!scrollTurn.empty() && e->sessionAvailable) {
+        AppendMenuW(menu,MF_STRING,ID_TRAY_VETO_UP,L"Neste pedido: impedir desloca\u00e7\u00e3o para cima");
+        AppendMenuW(menu,MF_STRING,ID_TRAY_VETO_DOWN,L"Neste pedido: impedir desloca\u00e7\u00e3o para baixo");
+    }
+    if (answerView != UINT64_MAX && answerUntil && e->sessionAvailable)
+        AppendMenuW(menu,MF_STRING,ID_TRAY_REREAD,L"Reler a resposta vis\u00edvel desde o in\u00edcio");
     AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, L"Abrir os controlos de voz");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_PTT_DRAFT, L"Ditado local: manter premido\u2026");
     AppendMenuW(menu, MF_STRING | (e->showObjective ? MF_CHECKED : 0), ID_TRAY_OBJECTIVE,
                 L"Mostrar o progresso do pedido");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -5220,6 +5380,23 @@ void showTrayMenu(UiEngine* e) {
         break;
     case ID_TRAY_ABRIR: showInvocationBar(e, 0); break;
     case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
+    case ID_TRAY_PTT_DRAFT: openPttWindow(e); break;
+    case ID_TRAY_VETO_UP: case ID_TRAY_VETO_DOWN:
+        if (e->sessionAvailable && !scrollTurn.empty() && e->objective.scrolling && !e->objective.sealed &&
+            scrollAdmission && scrollAdmission==e->objective.admission && scrollTurn==e->objective.turn) {
+            const auto payload=std::to_string(scrollAdmission)+":"+scrollTurn+":"+(cmd==ID_TRAY_VETO_UP?"up":"down");
+            fireAction(e,43,payload.c_str()); // deny only; cannot create or execute an action
+        }
+        break;
+    case ID_TRAY_REREAD:
+        if (e->sessionAvailable && e->answerVisible && e->answerComplete && answerUntil &&
+            answerView!=UINT64_MAX && answerView==e->answerViewVersion && answerUntil==e->answerReadUntil && GetTickCount64()<answerUntil && IsWindowVisible(e->answerHwnd)) {
+            e->answerAutoScroll=false; e->answerScroll=0;
+            const size_t ms=(std::min<size_t>)((std::max<size_t>)(wideFromUtf8(e->answerText).size()*60,6000),60000);
+            e->answerReadUntil=GetTickCount64()+ms; SetTimer(e->answerHwnd,IDT_ANSWER_READ,static_cast<UINT>(ms),nullptr);
+            renderAnswer(e); // visual only; no TTS, clipboard, persistence or hidden history
+        }
+        break;
     case ID_TRAY_OBJECTIVE: e->showObjective = !e->showObjective; refreshObjective(e); break;
     case ID_TRAY_CONFIG:
     case ID_TRAY_ONBOARDING: {
@@ -5852,6 +6029,13 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     case WM_TIMER:
         if (!e) break;
+        if (wParam == IDT_LOCAL_GUIDE && hwnd == e->highlightHwnd) {
+            lumiere_guide_scope still{};
+            if (e->shownGuide && (GetTickCount64() >= e->guideExpiresAt ||
+                !lumiere_win_ui_guide_scope(e, e->shownGuide, &still) || !e->sessionAvailable ||
+                e->pillState != 0 || e->queuedConfirmations.load() || e->invocationShown)) hideLocalGuide(e);
+            return 0;
+        }
         if (wParam == IDT_HIGHLIGHT_PULSE) {
             if (!e->animatePill || !e->hlVisible) return 0;
             e->hlPhase++;
@@ -5880,7 +6064,7 @@ void setSessionAvailable(UiEngine* e, bool available) {
     const bool changed = !e->sessionAvailabilityKnown || e->sessionAvailable != available;
     e->sessionAvailabilityKnown = true;
     e->sessionAvailable = available;
-    if (!available) cancelSettingsPresentation(e);
+    if (!available) { e->guideOrigin = {}; cancelSettingsPresentation(e); }
     // Fence the Swift session first. A pending question must be revoked as
     // cancelled, not interpreted as a person's decline while their session
     // is going away; any later native denial is an obsolete request ID.
@@ -5888,6 +6072,7 @@ void setSessionAvailable(UiEngine* e, bool available) {
     if (!available) {
         fenceObjective(e);
         if (e->pillState != 4 && e->pillVisible.load()) hidePill(e);
+        if (e->pttWindow) DestroyWindow(e->pttWindow);
         closeMicrophoneWindow(e);
         closeTrainingPreview(e);
         if (e->pillState == 4 && !e->confirmId.empty()) finishPillDecision(e, 3);
@@ -6279,7 +6464,9 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
             }
             if (msg.wParam == VK_RETURN && (msg.hwnd == e->invocationVoiceBtn ||
                 msg.hwnd == GetDlgItem(e->invocationHwnd,ID_INV_SEND))) {
-                SendMessageW(msg.hwnd,BM_CLICK,0,0); continue;
+                if (msg.hwnd==e->invocationVoiceBtn) DispatchMessageW(&msg);
+                else SendMessageW(msg.hwnd,BM_CLICK,0,0);
+                continue;
             }
         }
         if (e->trainingHwnd && (msg.hwnd == e->trainingHwnd || IsChild(e->trainingHwnd,msg.hwnd))) {
@@ -6296,6 +6483,12 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
                 continue;
             }
             if (IsDialogMessageW(e->reviewHwnd,&msg)) continue;
+        }
+        if (e->pttWindow && (msg.hwnd==e->pttWindow || IsChild(e->pttWindow,msg.hwnd))) {
+            if (msg.hwnd==e->pttButton && (msg.message==WM_KEYDOWN || msg.message==WM_KEYUP) &&
+                msg.wParam==VK_SPACE) { DispatchMessageW(&msg); continue; }
+            if (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE) { DestroyWindow(e->pttWindow); continue; }
+            if (IsDialogMessageW(e->pttWindow,&msg)) continue;
         }
         if (e->micWindow && (msg.hwnd==e->micWindow || IsChild(e->micWindow,msg.hwnd))) {
             // Keep physical approving keys as input messages. IsDialogMessage
@@ -6318,6 +6511,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     }
 
     // Cleanup (timers die with their windows).
+    if (e->pttWindow) DestroyWindow(e->pttWindow);
     if (e->registeredHotkeyVk) {
         UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
     }
@@ -6432,7 +6626,7 @@ static void showOverlayState(UiEngine* e, int state_code, const std::string& tit
 void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn_uuid,
                                        unsigned long long admission) {
     auto* e = static_cast<UiEngine*>(handle);
-    if (!e || !turn_uuid || !admission || phase < 1 || phase > 7) return;
+    if (!e || !turn_uuid || !admission || phase < 1 || phase > 8) return;
     postCommand(e, [e, phase, id = std::string(turn_uuid), admission] {
         if (!e->sessionAvailable) return;
         const auto* before = objectiveCaption(e);
@@ -6482,6 +6676,7 @@ void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_c
         // A question on the screen is never covered.
         if (!e->answerHwnd || text.empty() || (e->pillState == 4 && e->pillVisible.load())) return;
         closeTrainingPreview(e);
+        if (e->answerViewVersion != UINT64_MAX) ++e->answerViewVersion;
         e->answerText = text;
         e->answerComplete = is_complete != 0;
         e->answerVisible = true;
@@ -6505,10 +6700,64 @@ void lumiere_win_ui_overlay_set_audio_level(void* handle, float level) {
     e->audioLevel.store(level < 0 ? 0 : (level > 1 ? 1 : level));
 }
 
+int lumiere_win_ui_guide_scope(void* handle, uint64_t admission, lumiere_guide_scope* out) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !out || !admission || e->stopRequested.load() || e->queuedConfirmations.load()) return 0;
+    const auto current = foregroundGuideScope(true); // no native enumeration under the admission lock
+    std::lock_guard<std::mutex> lock(e->guideLock);
+    if (e->guideTicket != admission || GetTickCount64() - e->guideIssuedAt > 6000 ||
+        !sameGuideScope(e->admittedGuide, current) || e->queuedConfirmations.load()) return 0;
+    *out = e->admittedGuide;
+    return 1;
+}
+
+// No click, cursor positioning, focus change, tree text or model output.
+void lumiere_win_ui_present_guide(void* handle, uint64_t admission, int result,
+                                  double x, double y, double width, double height) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !admission) return;
+    postCommand(e, [=] {
+        if (!e->sessionAvailable || e->stopRequested.load() || e->objective.admission != admission ||
+            !e->objective.turn.empty() || e->invocationShown || e->settingsHwnd || e->reviewHwnd ||
+            e->pillState != 0 || e->queuedConfirmations.load() || e->trainingRequested) return;
+        {
+            std::lock_guard<std::mutex> lock(e->guideLock);
+            // Even a neutral refusal cannot appear over a later operation.
+            if (e->guideTicket != admission || GetTickCount64() - e->guideIssuedAt > 6000) return;
+        }
+        const wchar_t* message = result == 2 ? L"Há vários controlos com esse nome. Escreve /guia Grupo > Controlo."
+                                              : L"Não foi possível identificar um controlo único nesta janela.";
+        lumiere_guide_scope scope{};
+        bool ok = result == 1 && lumiere_win_ui_guide_scope(e, admission, &scope);
+        ok = ok && std::isfinite(x) && std::isfinite(y) && std::isfinite(width) && std::isfinite(height)
+             && std::abs(x) < 1000000 && std::abs(y) < 1000000 && width >= 1 && width <= 2048
+             && height >= 1 && height <= 2048 && x >= scope.left && y >= scope.top
+             && x + width <= scope.right && y + height <= scope.bottom && e->highlightHwnd;
+        if (ok) {
+            hideLocalGuide(e);
+            if (e->hlVisible || !SetTimer(e->highlightHwnd, IDT_LOCAL_GUIDE, 50, nullptr)) return;
+            e->shownGuide = admission; e->guideExpiresAt = GetTickCount64() + 1500;
+            e->hlX = x; e->hlY = y; e->hlW = width; e->hlH = height; e->hlStyle = 0; e->hlVisible = true;
+            renderHighlight(e);
+            if (!IsWindowVisible(e->highlightHwnd)) { hideLocalGuide(e); return; }
+            message = L"Controlo assinalado durante um instante. Não foi feita qualquer ação.";
+            SetWindowTextW(e->highlightHwnd, L"Controlo assinalado pelo guia do Lumière");
+            NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, e->highlightHwnd, OBJID_WINDOW, CHILDID_SELF);
+        }
+        if (e->trayAdded && e->hostHwnd) {
+            NOTIFYICONDATAW nid{}; nid.cbSize = sizeof(nid); nid.hWnd = e->hostHwnd; nid.uID = 1;
+            nid.uFlags = NIF_INFO; nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+            wcscpy_s(nid.szInfoTitle, L"Guia do Lumière"); wcscpy_s(nid.szInfo, message);
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    });
+}
+
 void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, x, y, width, height, style] {
+        hideLocalGuide(e); // this mark belongs to another operation
         e->hlX = x; e->hlY = y; e->hlW = width; e->hlH = height; e->hlStyle = style;
         e->hlVisible = (width > 0 && height > 0);
         if (e->hlVisible) {
@@ -6550,6 +6799,7 @@ void lumiere_win_ui_pointer_update(void* handle, double x, double y, int mode) {
 void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
+    e->micGate->invalidate(); // also retire any PTT audio or unpublished draft immediately
     e->queuedConfirmations.fetch_add(1);
     postCommand(e, [e, id = std::string(request_id_utf8 ? request_id_utf8 : ""),
                     summary = std::string(summary_utf8 ? summary_utf8 : ""),
@@ -6558,6 +6808,8 @@ void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, c
             std::atomic<unsigned>& count;
             ~PendingConfirmationDispatch() { count.fetch_sub(1); }
         } pending{e->queuedConfirmations};
+        retireLocalGuide(e);
+        e->guideOrigin = {};
         // The API is keyed: a new non-empty ID is required for every real prompt.
         if (id.empty()) return;
         // Nobody can decide while the session is unavailable (including a
@@ -6705,6 +6957,17 @@ void lumiere_win_ui_microphone_check_action(void* handle,int begin) {
     if (!e) return;
     if (begin) e->micGate->beginAction();
     else e->micGate->endAction();
+}
+
+void lumiere_win_ui_set_ptt_source(void* handle,int model,const char* endpoint) {
+    auto* e=static_cast<UiEngine*>(handle); if (!e) return;
+    try {
+        std::string id = endpoint && strnlen_s(endpoint,2049)<=2048 ? endpoint : "";
+        std::lock_guard<std::mutex> l(e->pttConfigMutex);
+        if (id!=e->pttEndpoint || model!=e->pttModel) {
+            e->micGate->invalidate(); e->pttEndpoint.swap(id); e->pttModel=model;
+        }
+    } catch (...) { e->micGate->allow(false); }
 }
 
 void lumiere_win_ui_set_microphone_check_eligible(void* handle,int eligible) {

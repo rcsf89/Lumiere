@@ -17,6 +17,7 @@
 #include "lumiere_render_lane.h"
 #include <memory>
 #include "lumiere_microphone_check.h"
+#include "lumiere_ptt_capture.h"
 #include <propsys.h>
 
 #include <windows.h>
@@ -346,6 +347,70 @@ std::shared_ptr<MicrophoneMeter> lumiereStartMicrophoneMeter(
         }).detach();
         return meter;
     } catch (...) { return {}; }
+}
+
+// Distinct local-only lane. Never call regular voice/event callbacks; never
+// build a session, write an audio file, or route this PCM to a cloud decoder.
+bool lumiereStartPttCapture(const std::shared_ptr<lumiere::PttSession>& job,
+                            const std::string& id,int modelID) {
+    using Job=lumiere::PttSession;
+    if (!job || id.empty() || !Job::modelQualified(modelID) || !lumiere_stt_static_available() ||
+        !job->live(GetTickCount64())) return false;
+    static std::atomic<bool> inUse{false};
+    bool expected=false; if (!inUse.compare_exchange_strong(expected,true)) return false;
+    try {
+        std::thread([job,id,modelID]{
+            struct Done { std::atomic<bool>& flag; ~Done(){flag=false;} } done{inUse};
+            try {
+                auto live=[&]{ return job->live(GetTickCount64()); };
+                auto physicallyHeld=[] { return (GetAsyncKeyState(VK_SPACE)&0x8000)!=0; };
+                if (!live() || !physicallyHeld()) { job->cancel(); return; }
+                // Validate and prepare exactly the selected local model *before* opening the device.
+                std::unique_ptr<void,decltype(&lumiere_stt_static_close)> model(
+                    lumiere_stt_static_open(modelID),lumiere_stt_static_close);
+                if (!model || !live() || !physicallyHeld()) { job->cancel(); return; }
+                {
+                    CaptureLease lease; AudioApartment apartment; ComPtr<IMMDevice> device;
+                    ComPtr<IAudioClient> client; ComPtr<IAudioCaptureClient> capture;
+                    if (!lease.acquired || !apartment.usable() || !live() || !selectedMicrophone(device,id) ||
+                        !live() || FAILED(openPcmClient(device.get(),16000,1,client)) ||
+                        FAILED(client->GetService(__uuidof(IAudioCaptureClient),ppv(capture))) || !capture ||
+                        !live() || !physicallyHeld() || FAILED(client->Start())) { job->cancel(); return; }
+                    bool previous=false;
+                    while (live() && physicallyHeld()) {
+                        BYTE* data=nullptr; UINT32 frames=0; DWORD flags=0;
+                        const HRESULT hr=capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
+                        if (FAILED(hr)) { job->cancel(); break; }
+                        if (hr==AUDCLNT_S_BUFFER_EMPTY) { Sleep(4); continue; }
+                        bool invalid=frames>16000 || (frames && capturePacketInvalid(previous,data!=nullptr,flags));
+                        if (!invalid && frames && live() && physicallyHeld()) {
+                            static const std::int16_t zeros[16000]{};
+                            job->packet(GetTickCount64(),(flags&AUDCLNT_BUFFERFLAGS_SILENT) ?
+                                zeros : reinterpret_cast<const std::int16_t*>(data),frames);
+                        }
+                        if (FAILED(capture->ReleaseBuffer(frames)) || invalid) { job->cancel(); break; }
+                        if (frames) previous=true; else Sleep(4);
+                    }
+                    client->Stop();
+                } // Release capture/device lease before inference, even if the driver returns late.
+                // OS key state may advance before the owner's real key-up message. Do
+                // not capture more data, and never synthesize an authorising release.
+                for (int i=0;i<30 && live();++i) Sleep(4);
+                if (job->state()!=Job::State::released) { job->cancel(); return; }
+                job->decode([&](const std::int16_t* p,std::size_t n)->std::string {
+                    if (std::none_of(p,p+n,[](auto x){ return x>16 || x < -16; })) return {};
+                    std::unique_ptr<char,decltype(&lumiere_win_free)> raw(
+                        lumiere_stt_static_decode(model.get(),reinterpret_cast<const std::uint8_t*>(p),n*2),
+                        lumiere_win_free);
+                    if (!raw) return {};
+                    const auto len=strnlen_s(raw.get(),16385);
+                    std::string out; if (len<=16384) out.assign(raw.get(),len);
+                    SecureZeroMemory(raw.get(),len); return out;
+                });
+            } catch (...) { job->cancel(); }
+        }).detach();
+        return true;
+    } catch (...) { inUse=false; return false; }
 }
 
 extern "C" {

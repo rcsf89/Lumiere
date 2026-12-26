@@ -56,20 +56,122 @@ struct WindowsAutoUpdateTests {
         let engine = WindowsUpdateEngine(currentVersion: try #require(LumiereSemVer("1.0.0")),
             currentArchitecture: .x64, currentWindowsVersion: .windows11_21H2,
             policy: makePolicy(), downloader: nil)
-        var ui = WindowsUpdateNoticePolicy<WindowsUpdateManifest>()
-        ui.activity = .init(dictating: false, acting: false, confirming: false)
-        #expect(ui.visibleNotice == nil)
+        let idle = WindowsUpdateEngine.Notice.Activity(dictating: false, acting: false, confirming: false)
         let manifest = try makeManifest()
         let candidate = try await engine.evaluateManifest(JSONEncoder().encode(manifest))
-        ui.evaluated(candidate)
-        #expect(ui.visibleNotice == .available)
-        let details = try #require(ui.reviewDetails(for: candidate))
-        ui.finish(details, outcome: .transferFailed)
-        #expect(ui.visibleNotice == .recovery)
+        let visible = await engine.visibleNotice(while: idle)
+        #expect(visible == nil)
+        #expect(await engine.reviewNotice(for: candidate, while: idle) == nil)
         #expect(await engine.state == .manifestValidated(candidate.version))
         await #expect(throws: WindowsUpdateEngineError.authenticodeVerificationUnavailable) {
             _ = try await engine.confirmDownload(of: candidate)
         }
+    }
+
+    @Test func authenticatedNoticeFollowsEngineLifecycleWithoutTransfer() async throws {
+        let one = try makeManifest()
+        let bytes = try JSONEncoder().encode(one)
+        let trust = FixedReleaseTrust(manifest: bytes)
+        let engine = WindowsUpdateEngine(currentVersion: try #require(LumiereSemVer("1.0.0")),
+            currentArchitecture: .x64, currentWindowsVersion: .windows11_21H2, policy: makePolicy(),
+            authenticodeVerifier: StubAuthenticodeVerifier(evidence: .init(isSigned: false, isChainTrusted: false,
+                hasValidTimestamp: false, publisherName: nil, certificateThumbprintSHA256: nil)),
+            releaseVerifier: trust, downloader: RejectNoticeTransfer())
+        let idle = WindowsUpdateEngine.Notice.Activity(dictating: false, acting: false, confirming: false)
+        _ = try await engine.evaluateManifest(bytes)
+        let initially = await engine.visibleNotice(while: idle)
+        #expect(initially == nil)
+        await #expect(throws: WindowsUpdateEngineError.releaseManifestNotAuthenticated) {
+            _ = try await engine.confirmDownload(of: one)
+        }
+        _ = try await engine.evaluateManifest(bytes, detachedSignature: trust.signature)
+        for mask in 0..<8 {
+            let busy = WindowsUpdateEngine.Notice.Activity(dictating: mask & 1 != 0,
+                                                          acting: mask & 2 != 0, confirming: mask & 4 != 0)
+            let projection = await engine.visibleNotice(while: busy)
+            #expect(projection?.1 == (mask == 0 ? .available : nil))
+        }
+        let unknown = await engine.visibleNotice(while: nil)
+        #expect(unknown == nil)
+        await engine.deferNotice(for: one, while: idle)
+        _ = try await engine.evaluateManifest(bytes, detachedSignature: trust.signature)
+        let deferred = await engine.visibleNotice(while: idle)
+        #expect(deferred == nil)
+        await engine.revisitNoticeFromSettings(for: one, while: idle)
+        let opened = await engine.reviewNotice(for: one, while: idle)
+        let ticket = try #require(opened)
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.confirmDownload(of: one)
+        }
+        let oldToken = try await engine.confirmDownload(of: one, reviewing: ticket, while: idle)
+        // Whitespace preserves the parsed manifest but not the exact signed bytes.
+        var changed = bytes
+        changed.append(0x20)
+        await #expect(throws: WindowsUpdateEngineError.releaseManifestNotAuthenticated) {
+            _ = try await engine.evaluateManifest(changed, detachedSignature: trust.signature)
+        }
+        let withdrawn = await engine.visibleNotice(while: idle)
+        #expect(withdrawn == nil)
+        #expect(await engine.state == .idle)
+        let isolated = URL(fileURLWithPath: "not-used")
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.stageAndVerify(manifest: one, stagingParent: isolated, stagingFolderName: "unused",
+                installDirectory: isolated, preservedUserDataPaths: [], payloadSource: .remote(approval: oldToken))
+        }
+        _ = try await engine.evaluateManifest(bytes, detachedSignature: trust.signature)
+        await engine.finishNoticeReview(ticket, outcome: .transferFailed)
+        let refreshed = await engine.visibleNotice(while: idle)
+        #expect(refreshed?.1 == .available)
+        let reopened = await engine.reviewNotice(for: one, while: idle)
+        let current = try #require(reopened)
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.confirmDownload(of: one, reviewing: ticket, while: idle)
+        }
+        let cancelled = try await engine.confirmDownload(of: one, reviewing: current, while: idle)
+        await engine.finishNoticeReview(current, outcome: .closed)
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.stageAndVerify(manifest: one, stagingParent: isolated, stagingFolderName: "unused",
+                installDirectory: isolated, preservedUserDataPaths: [], payloadSource: .remote(approval: cancelled))
+        }
+        await engine.revisitNoticeFromSettings(for: one, while: idle)
+        let beforeInterruption = await engine.reviewNotice(for: one, while: idle)
+        let interrupted = try #require(beforeInterruption)
+        let interruptedToken = try await engine.confirmDownload(of: one, reviewing: interrupted, while: idle)
+        let hidden = await engine.visibleNotice(while: .init(dictating: true, acting: false, confirming: false))
+        #expect(hidden == nil)
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.confirmDownload(of: one, reviewing: interrupted, while: idle)
+        }
+        await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) {
+            _ = try await engine.stageAndVerify(manifest: one, stagingParent: isolated, stagingFolderName: "unused",
+                installDirectory: isolated, preservedUserDataPaths: [], payloadSource: .remote(approval: interruptedToken))
+        }
+    }
+
+    @Test func reviewReceiptCannotCrossEngineSessionsAtTheSameSerial() throws {
+        var old = WindowsUpdateNoticePolicy<Int>(), fresh = WindowsUpdateNoticePolicy<Int>()
+        let idle = WindowsUpdateNoticePolicy<Int>.Activity(dictating: false, acting: false, confirming: false)
+        old.activity = idle; fresh.activity = idle
+        old.evaluated(1); fresh.evaluated(1)
+        let oldReview = old.reviewDetails(for: 1), newReview = fresh.reviewDetails(for: 1)
+        let stale = try #require(oldReview)
+        let current = try #require(newReview)
+        #expect(!fresh.isCurrent(stale))
+        let accepted = fresh.finish(stale, outcome: .closed)
+        #expect(!accepted)
+        #expect(fresh.isCurrent(current))
+    }
+
+    @Test func downloadApprovalExpiresAtTheDeadlineAndCannotCrossCandidates() throws {
+        let start = ContinuousClock.now
+        let one = try makeManifest()
+        let other = try makeManifest(sha256: String(repeating: "d", count: 64))
+        let grant = WindowsUpdateEngine.DownloadApproval(manifest: one, issuedAt: start)
+        #expect(grant.matches(grant.id, candidate: one, at: start.advanced(by: .seconds(299))))
+        #expect(!grant.matches(grant.id, candidate: one, at: start.advanced(by: .seconds(300))))
+        #expect(!grant.matches(grant.id, candidate: one, at: start.advanced(by: .seconds(301))))
+        #expect(!grant.matches(grant.id, candidate: other, at: start))
+        #expect(!grant.matches(UUID(), candidate: one, at: start))
     }
 
     // MARK: - SemVer & Downgrade Rejection
@@ -249,28 +351,35 @@ struct WindowsAutoUpdateTests {
             isSigned: false, isChainTrusted: false, hasValidTimestamp: false,
             publisherName: nil, certificateThumbprintSHA256: nil
         ))
-        let engine = WindowsUpdateEngine(
-            currentVersion: try #require(LumiereSemVer("1.0.0")), currentArchitecture: .x64,
-            currentWindowsVersion: .windows11_21H2, policy: makePolicy(),
-            authenticodeVerifier: verifier, downloader: nil
-        )
         let one = try makeManifest()
         let other = try makeManifest(version: "1.3.0")
         let data = try JSONEncoder().encode(one)
+        let trust = FixedReleaseTrust(manifest: data)
+        let engine = WindowsUpdateEngine(
+            currentVersion: try #require(LumiereSemVer("1.0.0")), currentArchitecture: .x64,
+            currentWindowsVersion: .windows11_21H2, policy: makePolicy(),
+            authenticodeVerifier: verifier, releaseVerifier: trust, downloader: RejectNoticeTransfer()
+        )
+        let idle = WindowsUpdateEngine.Notice.Activity(dictating: false, acting: false, confirming: false)
         let temporary = FileManager.default.temporaryDirectory
         @Sendable func stage(_ candidate: WindowsUpdateManifest, _ id: UUID) async throws {
             _ = try await engine.stageAndVerify(
-                manifest: candidate, stagingParent: temporary, stagingFolderName: "never-created",
+                manifest: candidate, stagingParent: temporary, stagingFolderName: "..",
                 installDirectory: temporary, preservedUserDataPaths: [], payloadSource: .remote(approval: id)
             )
         }
-        _ = try await engine.evaluateManifest(data)
-        let first = try await engine.confirmDownload(of: one)
+        _ = try await engine.evaluateManifest(data, detachedSignature: trust.signature)
+        let openedFirst = await engine.reviewNotice(for: one, while: idle)
+        let firstReview = try #require(openedFirst)
+        let first = try await engine.confirmDownload(of: one, reviewing: firstReview, while: idle)
         await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) { try await stage(other, first) }
-        await #expect(throws: WindowsUpdateEngineError.payloadSourceUnavailable) { try await stage(one, first) }
+        // A permitted attempt is consumed before even validating the staging name (no disk or network).
+        await #expect(throws: WindowsUpdateEngineError.invalidStagingFolderName("..")) { try await stage(one, first) }
         await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) { try await stage(one, first) }
-        _ = try await engine.evaluateManifest(data)
-        let second = try await engine.confirmDownload(of: one)
+        _ = try await engine.evaluateManifest(data, detachedSignature: trust.signature)
+        let openedSecond = await engine.reviewNotice(for: one, while: idle)
+        let secondReview = try #require(openedSecond)
+        let second = try await engine.confirmDownload(of: one, reviewing: secondReview, while: idle)
         await engine.revokeDownloadApproval()
         await #expect(throws: WindowsUpdateEngineError.remoteConsentRequired) { try await stage(one, second) }
     }
@@ -511,6 +620,21 @@ struct WindowsAutoUpdateTests {
                 payloadSource: .localFile(sourcePayload)
             )
         }
+    }
+}
+
+// Test-only equality fixture, not a signature algorithm or production trust source.
+private struct FixedReleaseTrust: WindowsReleaseManifestVerifying {
+    let manifest: Data
+    let signature = Data([0x51, 0x41])
+    func authenticates(_ bytes: Data, detachedSignature: Data) -> Bool {
+        bytes == manifest && detachedSignature == signature
+    }
+}
+private struct RejectNoticeTransfer: WindowsUpdateDownloading {
+    func download(from url: URL, to destination: URL, maxBytes: Int64, policy: WindowsUpdatePolicy) async throws {
+        Issue.record("Review must never start a transfer")
+        throw WindowsUpdateEngineError.payloadSourceUnavailable
     }
 }
 

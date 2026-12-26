@@ -16,6 +16,9 @@ public struct MentionedApplication: Hashable, Codable, Sendable {
 
 /// One transcript update for a user utterance.
 public struct Transcript: Hashable, Codable, Sendable {
+    // Volatile capture provenance, set only at the microphone pipeline boundary;
+    // deliberately not in CodingKeys, so neither fixtures nor a provider can replay it.
+    public var localVoiceCaptureID: UUID? = nil
     public var id: UUID
     public var text: String
     public var isFinal: Bool

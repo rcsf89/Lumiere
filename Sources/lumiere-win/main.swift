@@ -10,7 +10,7 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 
 // Training does not initialise the desktop at all. Even malformed dry-run
 // invocations fail in the strict simulator parser, never fall through to real input.
-if arguments.first != "train" && !(arguments.first == "run" && requestsTraining(arguments)) {
+if arguments.first != "vision-qa" && arguments.first != "train" && arguments.first != "local-speech-status" && !(arguments.first == "run" && requestsTraining(arguments)) {
     enablePerMonitorV2DPIAwareness()
 }
 
@@ -33,6 +33,8 @@ func run(_ arguments: [String]) async throws -> Int {
     }
     let rest = Array(arguments.dropFirst())
     switch command {
+    case "vision-qa":
+        return try syntheticVisionQA(rest)
     case "probe":
         return try await probe(rest)
     case "screenshot":
@@ -49,6 +51,13 @@ func run(_ arguments: [String]) async throws -> Int {
         return try await secretsCommand(rest)
     case "speak":
         return try await speak(rest)
+    case "local-speech-status":
+        guard rest.isEmpty else { throw CLIError(description: "local-speech-status accepts no arguments") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(WindowsLocalSpeechPreflight.status())
+        print(String(decoding: data, as: UTF8.self))
+        return 0
     case "help", "--help", "-h":
         printUsage()
         return 0
@@ -67,12 +76,14 @@ func printUsage() {
       lumiere-win probe
       lumiere-win screenshot --output frame.png [--display N] [--max-dimension N]
                                 [--format png|jpeg] [--quality FLOAT]
+      lumiere-win vision-qa fixtures|demo|score (synthetic images; stdin only for score)
       lumiere-win run "<task>" [options]
       lumiere-win train [--scenario text|navigation|sensitive | --actions-file ABSOLUTE_LOCAL_PATH]
       lumiere-win hardware
       lumiere-win permissions
       lumiere-win secrets <set|status|delete> <name> [value]
       lumiere-win speak "<text>" [--locale pt-PT|pt-BR|en-US]
+      lumiere-win local-speech-status      report local STT eligibility in this executable; no microphone or inference
 
     Run options:
       --model MODEL                 explicit vision model (no environment fallback)

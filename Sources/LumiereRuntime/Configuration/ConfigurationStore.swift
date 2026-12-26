@@ -673,10 +673,15 @@ enum PortableStorageDirectory {
 // MARK: - Secure Atomic Storage (0700 dir + owner check + 0600 file)
 
 enum SecureFileStorage {
-    static func writeAtomically(_ data: Data, to fileURL: URL, errorLabel: String) throws {
+    /// Stage names are diagnostic metadata only; never expose paths, configuration bytes or key names.
+    enum WriteStage: String { case prepareDirectory, validateDestination, prepareTemporary, publish, applyFilePermissions }
+
+    static func writeAtomically(_ data: Data, to fileURL: URL, errorLabel: String,
+                                observeStage: (WriteStage) -> Void = { _ in }) throws {
         let fileManager = FileManager.default
         let directory = fileURL.deletingLastPathComponent()
 
+        observeStage(.prepareDirectory)
         if fileManager.fileExists(atPath: directory.path) {
             let attrs = try fileManager.attributesOfItem(atPath: directory.path)
             if let fileType = attrs[.type] as? FileAttributeType {
@@ -702,6 +707,7 @@ enum SecureFileStorage {
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         }
 
+        observeStage(.validateDestination)
         if fileManager.fileExists(atPath: fileURL.path) {
             let existingAttrs = try fileManager.attributesOfItem(atPath: fileURL.path)
             if let fileType = existingAttrs[.type] as? FileAttributeType, fileType == .typeSymbolicLink {
@@ -710,6 +716,7 @@ enum SecureFileStorage {
             try verifyOwnedByCurrentUser(existingAttrs, errorLabel: "\(errorLabel) file")
         }
 
+        observeStage(.prepareTemporary)
         let tempURL = directory.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
         defer {
             if fileManager.fileExists(atPath: tempURL.path) {
@@ -730,8 +737,20 @@ enum SecureFileStorage {
         // FileManager.replaceItemAt is absent/unreliable in
         // swift-corelibs-foundation, and remove+move would open a window
         // where the destination does not exist.
-        try Self.renameAtomically(tempURL, to: fileURL, errorLabel: errorLabel)
-        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        try finishWrite(observeStage: observeStage, publish: {
+            try Self.renameAtomically(tempURL, to: fileURL, errorLabel: errorLabel)
+        }, secure: {
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        })
+    }
+
+    /// A failed publish or permission update propagates unchanged; neither operation is retried.
+    static func finishWrite(observeStage: (WriteStage) -> Void,
+                            publish: () throws -> Void, secure: () throws -> Void) throws {
+        observeStage(.publish)
+        try publish()
+        observeStage(.applyFilePermissions)
+        try secure()
     }
 
     /// Atomically replaces `destination` with `source` via rename(2) in the
@@ -1372,6 +1391,11 @@ public struct ConfigurationStore: Sendable {
     /// `ProvidersConfiguration` with POSIX mode `0600` inside a `0700` user-owned directory.
     /// Writes nothing if validation fails.
     public func save(_ configuration: ProvidersConfiguration) throws {
+        try save(configuration, observeWrite: { _ in })
+    }
+
+    // Only the isolated QA round-trip subscribes; production requests no instrumentation.
+    func save(_ configuration: ProvidersConfiguration, observeWrite: (SecureFileStorage.WriteStage) -> Void) throws {
         try ConfigurationValidator.validate(configuration)
         let normalized = Self.normalizeBaseURLs(in: configuration)
 
@@ -1382,7 +1406,8 @@ public struct ConfigurationStore: Sendable {
         // Defense in depth: verify the exact bytes to be written pass strict decoding and secret scans.
         _ = try Self.decode(data)
 
-        try SecureFileStorage.writeAtomically(data, to: fileURL, errorLabel: "providers configuration")
+        try SecureFileStorage.writeAtomically(data, to: fileURL, errorLabel: "providers configuration",
+                                              observeStage: observeWrite)
     }
 
     private static func normalizeBaseURLs(in configuration: ProvidersConfiguration) -> ProvidersConfiguration {

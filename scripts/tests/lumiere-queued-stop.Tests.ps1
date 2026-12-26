@@ -44,5 +44,5 @@ $text = Section $assembly 'public func submitText(' 'public func startListening(
 $voice = Section $assembly 'private func startListening(epoch:' 'public func stopListening('
 Expect ($text -match '(?s)await ensureSession\(expectedActivationEpoch: epoch\)\s*guard admission\?\.isCurrent \?\? true else \{ return \}' -and $voice -match '(?s)await ensureSession\(expectedActivationEpoch: epoch\)\s*guard admission\?\.isCurrent \?\? true else \{ return \}') 'Recheck admission after ensure outside sessionLock.'
 $toggle = Section $assembly 'public func toggleListening(' 'public func interrupt('
-Expect ($toggle.Contains('await startListening(epoch: epoch, admission: admission)') -and $toggle.Contains('guard (admission?.isCurrent ?? true),') -and $toggle.Contains('await current.interrupt(source: .ui)')) 'Voice toggle carries original admission and target.'
+Expect ($toggle.Contains('await startListening(epoch: epoch, admission: admission, objectiveAdmission: objectiveAdmission)') -and $toggle.Contains('guard (admission?.isCurrent ?? true),') -and $toggle.Contains('await current.interrupt(source: .ui)')) 'Voice toggle carries original admission and target.'
 Write-Output "PASS $count queued Stop source assertions; no Swift suite or application executed."

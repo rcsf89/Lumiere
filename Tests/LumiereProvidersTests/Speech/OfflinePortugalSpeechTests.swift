@@ -16,6 +16,35 @@ struct OfflinePortugalSpeechTests {
         }
     }
 
+    /// A marker in PCM selects fixture text, not real speech recognition.
+    /// No microphone, model, UI automation, session credentials or network.
+    private struct MarkerDecoder: OfflinePortugalDecoder {
+        func prepare() async throws {}
+        func transcribe(pcm16: Data) async throws -> String {
+            guard pcm16 == Data([0, 64, 0, 32]) else { throw LumiereError.invalidInput("Marcador inválido.") }
+            return "Continua o vídeo"
+        }
+    }
+
+    @Test func portugalMarkerToDryRunPreviewNeverUsesARealActuator() async throws {
+        let provider = OfflinePortugalSpeechProvider(decoder: MarkerDecoder())
+        let session = try await provider.makeSession(locale: "pt-PT", format: OfflinePortugalSpeechProvider.format)
+        try await session.append(chunk(Data([0, 64, 0, 32])))
+        try await session.finishInput()
+        await session.cancel()
+        var results = session.transcripts.makeAsyncIterator()
+        let received = try await results.next()
+        let words = try #require(received)
+        #expect(words.locale == "pt-PT" && words.isFinal)
+        let decision = FastPathEngine().evaluate(transcript: words, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        // The only sink is this in-memory list. The executable input layer is not linked here.
+        var preview: [String] = []
+        if decision.addressed && decision.route != .ignore { preview.append(words.text) }
+        #expect(preview == ["Continua o vídeo"])
+        let end = try await results.next()
+        #expect(end == nil)
+    }
+
     private actor HeldDecoder: OfflinePortugalDecoder {
         let began: AsyncStream<Void>.Continuation
         let release: AsyncStream<Void>
