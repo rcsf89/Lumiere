@@ -246,7 +246,7 @@ void lumiere_win_ui_replay_availability(void* handle);
 void lumiere_win_ui_show_invocation(void* handle, int focus_voice);
 void lumiere_win_ui_hide_invocation(void* handle);
 void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8);
-void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);
+void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode, unsigned long long request_id);
 // Returns only public model IDs, never credentials. The caller must echo the
 // request ID; stale replies cannot display or select a model.
 void lumiere_win_ui_settings_set_go_models(void* handle, const char* request_id_utf8,

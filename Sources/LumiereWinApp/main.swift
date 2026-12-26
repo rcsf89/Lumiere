@@ -232,14 +232,13 @@ private final class DesktopShell: Sendable {
                 if let assembly { return !(await assembly.hasOpenVoiceRequest()) }
                 return true
             }
-        case .openSettings, .openOnboarding:
-            let onboarding = action == .openOnboarding
+        case .openSettings(let requestID, let onboarding):
             runReal(.settings, create: true) { [host = self.host] assembly, activation in
                 guard activation.isCurrent else { return false }
                 if let assembly {
                     let stateJSON = await assembly.settingsStateJSON()
                     guard activation.isCurrent else { return false }
-                    host.showSettings(initialStateJSON: stateJSON, onboarding: onboarding)
+                    host.showSettings(initialStateJSON: stateJSON, onboarding: onboarding, requestID: requestID)
                 }
                 return false
             }

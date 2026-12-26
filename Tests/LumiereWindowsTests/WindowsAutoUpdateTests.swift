@@ -52,6 +52,26 @@ struct WindowsAutoUpdateTests {
         )
     }
 
+    @Test func noticeUsesOnlyEvaluatedCandidateAndGrantsNoDownloadApproval() async throws {
+        let engine = WindowsUpdateEngine(currentVersion: try #require(LumiereSemVer("1.0.0")),
+            currentArchitecture: .x64, currentWindowsVersion: .windows11_21H2,
+            policy: makePolicy(), downloader: nil)
+        var ui = WindowsUpdateNoticePolicy<WindowsUpdateManifest>()
+        ui.activity = .init(dictating: false, acting: false, confirming: false)
+        #expect(ui.visibleNotice == nil)
+        let manifest = try makeManifest()
+        let candidate = try await engine.evaluateManifest(JSONEncoder().encode(manifest))
+        ui.evaluated(candidate)
+        #expect(ui.visibleNotice == .available)
+        let details = try #require(ui.reviewDetails(for: candidate))
+        ui.finish(details, outcome: .transferFailed)
+        #expect(ui.visibleNotice == .recovery)
+        #expect(await engine.state == .manifestValidated(candidate.version))
+        await #expect(throws: WindowsUpdateEngineError.authenticodeVerificationUnavailable) {
+            _ = try await engine.confirmDownload(of: candidate)
+        }
+    }
+
     // MARK: - SemVer & Downgrade Rejection
 
     @Test func semVerComparisonAndPrereleaseOrdering() throws {

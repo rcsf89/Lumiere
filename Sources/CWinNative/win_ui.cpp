@@ -304,6 +304,10 @@ struct UiEngine {
     UINT invocationFontDpi = 0;
     bool invocationRelayout = false;
 
+    // UI-thread only: initiating foreground, never a target for restoring focus.
+    unsigned long long settingsRequestID = 0;
+    HWND settingsRequestOrigin = nullptr;
+    DWORD settingsRequestThread = 0, settingsRequestProcess = 0;
     // Settings window
     HWND settingsHwnd = nullptr;
     HWND settingsSpeechLabel = nullptr;
@@ -1865,6 +1869,15 @@ void invalidateGoModels(UiEngine* e) {
     }
 }
 
+// Return keyboard navigation to its trigger, never to a background window.
+void dismissProviderPopup(UiEngine* e) {
+    HWND anchor = e->selectAnchor;
+    closeSelectPopup(e);
+    if (anchor && e->settingsHwnd && GetForegroundWindow() == e->settingsHwnd &&
+        IsChild(e->settingsHwnd, anchor) && IsWindowVisible(anchor) && IsWindowEnabled(anchor))
+        SetFocus(anchor);
+}
+
 void applyProviderSelection(UiEngine* e, int index) {
     if (index < 0 || index >= visibleProviderCount(e)) return;
     // Only keep custom values within the same selection. Do not silently pair a
@@ -2037,8 +2050,7 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         int idx = selectPopupItemAt(e, hwnd, GET_Y_LPARAM(lParam));
         if (idx >= 0 && e) {
             applyProviderSelection(e, idx);
-            closeSelectPopup(e);
-            SetFocus(e->settingsHwnd);
+            dismissProviderPopup(e);
         }
         return 0;
     }
@@ -2056,13 +2068,11 @@ LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (wParam == VK_RETURN) {
             int idx = e->selectHover >= 0 ? e->selectHover : e->selectedProvider;
             applyProviderSelection(e, idx);
-            closeSelectPopup(e);
-            SetFocus(e->settingsHwnd);
+            dismissProviderPopup(e);
             return 0;
         }
         if (wParam == VK_ESCAPE) {
-            closeSelectPopup(e);
-            SetFocus(e->settingsHwnd);
+            dismissProviderPopup(e);
             return 0;
         }
         break;
@@ -4528,7 +4538,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             fireAction(e, 10, json.c_str());
             return 0;
         }
-        if (id == ID_SET_CLOSE) {
+        if (id == ID_SET_CLOSE || id == IDCANCEL) {
+            e->settingsRequestOrigin = nullptr; // Closing wins over a pending form.
             invalidateGoModels(e);
             closeSelectPopup(e);
             ShowWindow(hwnd, SW_HIDE);
@@ -4582,7 +4593,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return reinterpret_cast<LRESULT>(inputBrush);
     }
     if (msg==WM_SHOWWINDOW && !wParam && e) invalidateGoModels(e);
-    if (msg == WM_CLOSE) {
+    if (msg == WM_CLOSE && e) {
+        e->settingsRequestOrigin = nullptr;
         invalidateGoModels(e);
         closeSelectPopup(e);
         ShowWindow(hwnd, SW_HIDE);
@@ -5082,6 +5094,7 @@ void showTrayMenu(UiEngine* e) {
         DestroyMenu(menu);
         return;
     }
+    const HWND menuOrigin = GetForegroundWindow();
     SetForegroundWindow(owner);
     int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
         pt.x, pt.y, owner, haveIcon ? &popup : nullptr);
@@ -5123,8 +5136,19 @@ void showTrayMenu(UiEngine* e) {
         break;
     case ID_TRAY_ABRIR: showInvocationBar(e, 0); break;
     case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
-    case ID_TRAY_CONFIG: fireAction(e, 7, ""); break;
-    case ID_TRAY_ONBOARDING: fireAction(e, 8, ""); break;
+    case ID_TRAY_CONFIG:
+    case ID_TRAY_ONBOARDING: {
+        const HWND fg = GetForegroundWindow();
+        if (!fg || (fg != owner && fg != menuOrigin)) break;
+        // Explorer need not give a hidden tray owner foreground ownership.
+        e->settingsRequestOrigin = menuOrigin ? menuOrigin : owner;
+        e->settingsRequestThread = GetWindowThreadProcessId(e->settingsRequestOrigin, &e->settingsRequestProcess);
+        if (e->settingsRequestThread && e->settingsRequestID != ~0ULL) {
+            const std::string ticket = std::to_string(++e->settingsRequestID);
+            fireAction(e, cmd == ID_TRAY_CONFIG ? 7 : 8, ticket.c_str());
+        }
+        break;
+    }
     case ID_TRAY_TRAINING_TEXT: requestTrainingPreview(e,"text"); break;
     case ID_TRAY_TRAINING_NAVIGATION: requestTrainingPreview(e,"navigation"); break;
     case ID_TRAY_TRAINING_SENSITIVE: requestTrainingPreview(e,"sensitive"); break;
@@ -6546,10 +6570,26 @@ void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8)
     });
 }
 
-void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode) {
+void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode, unsigned long long request_id) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, json = std::string(initial_state_json_utf8 ? initial_state_json_utf8 : ""), onboarding_mode] {
+    postCommand(e, [e, json = std::string(initial_state_json_utf8 ? initial_state_json_utf8 : ""), onboarding_mode, request_id] {
+        if (!request_id || request_id != e->settingsRequestID) return;
+        // Both public entry paths originate in the foreground tray menu. Swift may
+        // assemble the form asynchronously. Do not steal a different app or review.
+        const HWND origin = e->settingsRequestOrigin;
+        const DWORD originThread = e->settingsRequestThread, originProcess = e->settingsRequestProcess;
+        e->settingsRequestOrigin = nullptr;
+        if (!origin || !originThread) return;
+        const auto ownsSettingsPresentation = [e, origin, originThread, originProcess]() {
+            HWND fg = GetForegroundWindow();
+            DWORD pid = 0;
+            const bool sameOrigin = fg && fg == origin &&
+                GetWindowThreadProcessId(fg, &pid) == originThread && pid == originProcess;
+            return fg && (sameOrigin || fg == e->hostHwnd || fg == e->settingsHwnd) &&
+                   !e->reviewHwnd && !e->queuedConfirmations.load() && e->pillState != 4;
+        };
+        if (!ownsSettingsPresentation()) return;
         if (!e->settingsHwnd) {
             createSettingsWindow(e);
         }
@@ -6569,12 +6609,14 @@ void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_u
             if (x + w > work.right - margin) x = work.right - margin - w;
             if (y < work.top + margin) y = work.top + margin;
             if (y + h > work.bottom - margin) y = work.bottom - margin - h;
-            SetWindowPos(e->settingsHwnd, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-            ShowWindow(e->settingsHwnd, SW_SHOW);
+            if (!ownsSettingsPresentation()) return;
+            SetWindowPos(e->settingsHwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ShowWindow(e->settingsHwnd, SW_SHOWNOACTIVATE);
+            if (!ownsSettingsPresentation()) return;
             // The first ShowWindow can inherit SW_HIDE/SW_SHOWMINIMIZED from the launcher.
             if (IsIconic(e->settingsHwnd)) ShowWindow(e->settingsHwnd,SW_RESTORE);
             else if (!IsWindowVisible(e->settingsHwnd)) ShowWindow(e->settingsHwnd,SW_SHOW);
-            SetForegroundWindow(e->settingsHwnd);
+            if (ownsSettingsPresentation()) SetForegroundWindow(e->settingsHwnd);
         }
     });
 }

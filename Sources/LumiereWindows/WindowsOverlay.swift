@@ -18,9 +18,7 @@ public enum WindowsUIAction: Sendable, Equatable {
     /// Invocation bar "Falar" button.
     case invocationVoiceToggle
     /// Tray "Configuracoes...".
-    case openSettings
-    /// Tray "Assistente inicial...".
-    case openOnboarding
+    case openSettings(requestID: UInt64, onboarding: Bool)
     /// Tray "Sair".
     case quitRequested
     /// Settings window "Salvar"; payload is the serialized form JSON.
@@ -162,8 +160,9 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 4: action = .hotkeyPressed
         case 5: action = .invocationTextSubmitted(text)
         case 6: action = .invocationVoiceToggle
-        case 7: action = .openSettings
-        case 8: action = .openOnboarding
+        case 7, 8:
+            guard let requestID = UInt64(text), requestID != 0 else { return }
+            action = .openSettings(requestID: requestID, onboarding: actionID == 8)
         case 9: action = .quitRequested
         case 10: action = .settingsSaved(json: text)
         case 11: action = .settingsTestConnection(json: text)
@@ -286,8 +285,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_show_training($0, String(requestID), text, isPreview ? 1 : 0) }
     }
 
-    public func showSettings(initialStateJSON: String, onboarding: Bool) {
-        withHandle { lumiere_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
+    public func showSettings(initialStateJSON: String, onboarding: Bool, requestID: UInt64) {
+        withHandle { lumiere_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0, requestID) }
     }
 
     public func settingsSetTestResult(message: String, ok: Bool) {
