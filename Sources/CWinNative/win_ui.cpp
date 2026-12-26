@@ -19,6 +19,7 @@
 
 #include <windows.h>
 #include <windowsx.h>
+#include "lumiere_microphone_check.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
@@ -314,6 +315,12 @@ struct UiEngine {
     DWORD settingsRequestThread = 0, settingsRequestProcess = 0;
     // Settings window
     HWND settingsHwnd = nullptr;
+    HWND micWindow=nullptr, micCombo=nullptr, micStatus=nullptr, micTest=nullptr, micOpen=nullptr;
+    std::shared_ptr<MicrophoneCheckGate> micGate=std::make_shared<MicrophoneCheckGate>();
+    std::shared_ptr<MicrophoneMeter> micMeter;
+    std::vector<std::string> micIDs;
+    std::string micDraftID;
+    bool micEdited=false;
     HWND settingsSpeechLabel = nullptr;
     HWND settingsSpeechLanguage = nullptr;
     HWND settingsSapiVoiceLabel = nullptr, settingsSapiVoice = nullptr;
@@ -437,6 +444,7 @@ void releaseEngine(UiEngine* e) {
 }
 void requestStop(UiEngine* e) {
     if (e->stopRequested.exchange(true)) return;
+    e->micGate->allow(false);
     const DWORD id = e->threadId.load();
     if (id) PostThreadMessageW(id, WM_QUIT, 0, 0);
 }
@@ -3595,6 +3603,8 @@ constexpr int ID_SET_AZURE_STT_ENABLED = 3026;
 constexpr int ID_SET_WHISPER_MODEL = 3027;
 constexpr int ID_SET_WHISPER_DIR = 3028;
 constexpr int ID_SET_LOCAL_ENGINE = 3029;
+constexpr int ID_SET_MIC_OPEN = 3042;
+#include "lumiere_microphone_dialog.h"
 
 struct AzureVoiceOption {
     const char* id;
@@ -3732,7 +3742,7 @@ void populateLocalEngine(UiEngine* e,const std::string& json) {
     EnableWindow(combo,SendMessageW(combo,CB_GETCOUNT,0,0)>1);
 }
 
-std::string settingsFormJSON(UiEngine* e) {
+std::string settingsFormJSON(UiEngine* e, bool includeMicrophone=false) {
     auto checkedOf = [&](HWND hwnd) -> bool {
         if (!hwnd || !e) return false;
         auto it = e->controls.find(hwnd);
@@ -3751,6 +3761,8 @@ std::string settingsFormJSON(UiEngine* e) {
         if (code>=0 && code<(e->localTransducerRuntime ? 3 : 1))
             json += "\"localSpeechEngine\":\"" + std::string(kLocalEngineIDs[code]) + "\",";
     }
+    if (includeMicrophone && e->micEdited)
+        json += "\"microphoneEndpointID\":\"" + jsonEscape(e->micDraftID) + "\",";
     if (e->settingsSapiChanged && e->settingsSapiVoice) {
         const auto choice=SendMessageW(e->settingsSapiVoice,CB_GETCURSEL,0,0);
         if(choice>=0 && static_cast<size_t>(choice)<e->settingsSapiChoices.size() && e->settingsSapiChoices[choice].local)
@@ -3785,6 +3797,11 @@ std::string settingsFormJSON(UiEngine* e) {
 }
 
 void populateSettingsForm(UiEngine* e, const std::string& json) {
+    closeMicrophoneWindow(e);
+    e->micDraftID.clear(); e->micEdited=false;
+    auto micMember=topJsonMember(json,"microphoneEndpointID");
+    if (micMember!=std::string::npos && !readVoiceJsonString(json,micMember,e->micDraftID,2048))
+        e->micDraftID.clear();
     e->openCodeDrafts = {};
     invalidateGoModels(e);
     setEditTextUtf8(e->settingsBaseURL, jsonGetString(json, "baseURL", ""));
@@ -4081,6 +4098,8 @@ void relayoutSettings(UiEngine* e) {
     move(e->settingsProvider, L.selProvider);
     move(e->settingsPolicyLabel, RECT{L.clientW - S(hwnd, 273), S(hwnd, 21), L.clientW - S(hwnd, 219), S(hwnd, 43)});
     move(e->settingsPolicyCombo, RECT{L.clientW - S(hwnd, 214), S(hwnd, 17), L.clientW - S(hwnd, 23), S(hwnd, 123)});
+    move(e->micOpen,RECT{L.panel3.right-S(hwnd,123),L.panel3.top+S(hwnd,7),
+        L.panel3.right-S(hwnd,10),L.panel3.top+S(hwnd,31)});
     move(e->settingsSpeechLabel, L.speechLanguageLabel);
     move(e->settingsSpeechLanguage, L.speechLanguageList);
     move(e->settingsSapiVoiceLabel,L.sapiVoiceLabel);
@@ -4220,7 +4239,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
         std::wstring hw = wideFromUtf8(e->settingsHardwareText);
         // Ellipsized hardware value next to the label.
         REAL hwX = static_cast<REAL>(ix) + px(70);
-        REAL availW = static_cast<REAL>(L.panel3.right - px(16)) - hwX;
+        REAL availW = static_cast<REAL>(L.panel3.right - px(130)) - hwX;
         StringFormat hwFmt;
         hwFmt.SetTrimming(StringTrimmingEllipsisCharacter);
         hwFmt.SetLineAlignment(StringAlignmentCenter);
@@ -4525,6 +4544,9 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             resetVisionConsent(e);
             if (id == ID_SET_BASEURL) updateKeyHint(e);
         }
+        if (id==ID_SET_MIC_OPEN && HIWORD(wParam)==BN_CLICKED && reinterpret_cast<HWND>(lParam)==e->micOpen) {
+            openMicrophoneWindow(e); return 0;
+        }
         if (id==ID_SET_MODEL && HIWORD(wParam)==EN_CHANGE) resetVisionConsent(e);
         if (id==ID_SET_VISION && HIWORD(wParam)==BN_CLICKED &&
             reinterpret_cast<HWND>(lParam)==e->settingsVision && IsWindowEnabled(e->settingsVision) && visionEligible(e)) {
@@ -4575,7 +4597,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         if (id == ID_SET_SAVE) {
-            std::string json = settingsFormJSON(e);
+            std::string json = settingsFormJSON(e,true);
             invalidateGoModels(e);
             fireAction(e, 10, json.c_str());
             return 0;
@@ -4634,6 +4656,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         static HBRUSH inputBrush = CreateSolidBrush(coss::kInputBg);
         return reinterpret_cast<LRESULT>(inputBrush);
     }
+    if (e && ((msg==WM_SHOWWINDOW && !wParam) || (msg==WM_SIZE && wParam==SIZE_MINIMIZED) ||
+              msg==WM_DESTROY)) closeMicrophoneWindow(e);
     if (msg==WM_SHOWWINDOW && !wParam && e) invalidateGoModels(e);
     if (msg == WM_CLOSE && e) {
         cancelSettingsPresentation(e);
@@ -4655,6 +4679,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     if (msg == WM_DESTROY) {
         if (e) {
+            e->micOpen=nullptr;
             e->settingsHwnd = nullptr;
             e->settingsPolicyLabel = e->settingsPolicyCombo = nullptr;
             e->settingsSpeechLabel = nullptr;
@@ -4734,6 +4759,8 @@ void createSettingsWindow(UiEngine* e) {
     UiEngine::SettingsLayout& L = e->settingsLayout;
     HWND hwnd = e->settingsHwnd;
     HINSTANCE inst = wc.hInstance;
+
+    e->micOpen=createCossButton(hwnd,L"Microfone...",ID_SET_MIC_OPEN,0,0,1,1,kBtnSelect,e->setFontEdit,inst);
 
     // Native controls expose their text to assistive technology; the local choice comes first.
     e->settingsPolicyLabel = CreateWindowExW(0, L"STATIC", L"&Modo:",
@@ -5850,6 +5877,7 @@ void setSessionAvailable(UiEngine* e, bool available) {
     if (!available) {
         fenceObjective(e);
         if (e->pillState != 4 && e->pillVisible.load()) hidePill(e);
+        closeMicrophoneWindow(e);
         closeTrainingPreview(e);
         if (e->pillState == 4 && !e->confirmId.empty()) finishPillDecision(e, 3);
     }
@@ -6258,6 +6286,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
             }
             if (IsDialogMessageW(e->reviewHwnd,&msg)) continue;
         }
+        if (e->micWindow && (msg.hwnd==e->micWindow || IsChild(e->micWindow,msg.hwnd))) {
+            if (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE) { closeMicrophoneWindow(e); continue; }
+            if (IsDialogMessageW(e->micWindow,&msg)) continue;
+        }
         if (e->settingsHwnd && (msg.hwnd == e->settingsHwnd || IsChild(e->settingsHwnd, msg.hwnd))
             && IsDialogMessageW(e->settingsHwnd, &msg)) continue;
         TranslateMessage(&msg);
@@ -6651,6 +6683,11 @@ void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8)
         e->invocationStatusText = status;
         if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
     });
+}
+
+void lumiere_win_ui_set_microphone_check_eligible(void* handle,int eligible) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (e) e->micGate->allow(eligible!=0 && !e->stopRequested.load());
 }
 
 void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode, unsigned long long request_id) {

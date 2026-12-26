@@ -16,6 +16,8 @@
 #include "com_ptr.h"
 #include "lumiere_render_lane.h"
 #include <memory>
+#include "lumiere_microphone_check.h"
+#include <propsys.h>
 
 #include <windows.h>
 #include <objbase.h>
@@ -67,6 +69,44 @@ bool microphoneEndpoint(ComPtr<IMMDevice>& device) {
         ((SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out())) && device) ||
          (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.out())) && device));
 }
+
+std::wstring checkedEndpointWide(const char* id) {
+    if (!id || !*id || std::strlen(id)>2048) return {};
+    const int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,id,-1,nullptr,0);
+    if (size<2) return {};
+    std::wstring wide(size,wchar_t{});
+    if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,id,-1,wide.data(),size)) return {};
+    wide.pop_back(); return wide;
+}
+
+bool selectedMicrophone(ComPtr<IMMDevice>& device, const std::string& id) {
+    if (id.empty()) return false;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (!createDeviceEnumerator(enumerator)) return false;
+    return resolveMicrophoneChoice(id,[&] {
+        return SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture,eCommunications,device.out())) && device;
+    },[&](const std::string& requested) {
+        auto exact=checkedEndpointWide(requested.c_str());
+        if (exact.empty() || FAILED(enumerator->GetDevice(exact.c_str(),device.out())) || !device) return false;
+        DWORD state=0; ComPtr<IMMEndpoint> endpoint; EDataFlow flow=eAll;
+        LPWSTR actual=nullptr;
+        if (FAILED(device->GetState(&state)) || state!=DEVICE_STATE_ACTIVE ||
+            FAILED(device->QueryInterface(__uuidof(IMMEndpoint),ppv(endpoint))) || !endpoint ||
+            FAILED(endpoint->GetDataFlow(&flow)) || flow!=eCapture ||
+            FAILED(device->GetId(&actual)) || !actual) return false;
+        const bool match=exact==actual;
+        CoTaskMemFree(actual);
+        return match;
+    });
+}
+
+// Held until *actual* worker/COM teardown, including a tardy driver. The
+// normal input and diagnostic cannot open concurrently even during revocation.
+std::atomic_flag captureOwner=ATOMIC_FLAG_INIT;
+struct CaptureLease {
+    const bool acquired=!captureOwner.test_and_set();
+    ~CaptureLease() { if (acquired) captureOwner.clear(); }
+};
 
 // The Windows shared-mode engine keeps resampler state across packets.
 // Rounding and independently interpolating each chunk duplicated seams.
@@ -126,6 +166,7 @@ struct AudioInputState {
     HANDLE thread = nullptr;  // closed by the caller
     HANDLE startup = nullptr; // worker may signal this after stop has returned
     std::atomic<bool> ready{false};
+    std::string endpointID;
     int targetRate = 0;
     int targetChannels = 0;
     lumiere_win_audio_chunk_callback onChunk = nullptr;
@@ -144,11 +185,13 @@ struct AudioInputState {
 };
 
 void captureOnOwner(AudioInputState& state) {
+    CaptureLease lease;
+    if (!lease.acquired) return state.fail(12, "audio input: capture busy");
     AudioApartment apartment;
     ComPtr<IMMDevice> device;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
-    if (!apartment.usable() || !microphoneEndpoint(device)) return state.fail(1, "audio input: no capture endpoint");
+    if (!apartment.usable() || !selectedMicrophone(device,state.endpointID)) return state.fail(1, "audio input: no capture endpoint");
     if (FAILED(openPcmClient(device.get(), state.targetRate, state.targetChannels, client)))
         return state.fail(5, "audio input: IAudioClient::Initialize failed");
     if (FAILED(client->GetService(__uuidof(IAudioCaptureClient), ppv(capture))) || !capture)
@@ -224,9 +267,91 @@ struct AudioOutputState {
 
 } // namespace
 
+// Enumerate labels and opaque stable identifiers only. No stream is activated.
+std::vector<MicrophoneEndpointChoice> lumiereCaptureEndpoints() {
+    try {
+        AudioApartment apartment; ComPtr<IMMDeviceEnumerator> en; ComPtr<IMMDeviceCollection> devices;
+        UINT count=0; std::vector<MicrophoneEndpointChoice> result;
+        if (!apartment.usable() || !createDeviceEnumerator(en) ||
+            FAILED(en->EnumAudioEndpoints(eCapture,DEVICE_STATE_ACTIVE,devices.out())) || !devices ||
+            FAILED(devices->GetCount(&count)) || count>256) return {};
+        for(UINT i=0;i<count;++i) {
+            ComPtr<IMMDevice> d; ComPtr<IPropertyStore> props; LPWSTR raw=nullptr;
+            if (FAILED(devices->Item(i,d.out())) || !d || FAILED(d->GetId(&raw)) || !raw) continue;
+            const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,raw,-1,nullptr,0,nullptr,nullptr);
+            std::string id;
+            if (size>1 && size<=2049) {
+                id.resize(size);
+                if (WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,raw,-1,id.data(),size,nullptr,nullptr)) id.pop_back();
+                else id.clear();
+            }
+            CoTaskMemFree(raw);
+            if (id.empty() || id=="@default" || FAILED(d->OpenPropertyStore(STGM_READ,props.out())) || !props) continue;
+            // SDK's PKEY_Device_FriendlyName, private constant: no property-key DLL dependency.
+            constexpr PROPERTYKEY friendlyName={{0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}},14};
+            PROPVARIANT value{}; std::wstring name;
+            if (SUCCEEDED(props->GetValue(friendlyName,&value)) &&
+                value.vt==VT_LPWSTR && value.pwszVal && wcsnlen(value.pwszVal,256)<256) name=value.pwszVal;
+            PropVariantClear(&value);
+            if (!name.empty()) result.push_back({std::move(id),std::move(name)});
+        }
+        return result;
+    } catch (...) { return {}; }
+}
+
+// Privacy-specific capture path: never invokes the speech callback, allocates a
+// PCM vector, stores a sample, constructs an AudioChunk or names a provider.
+static void runMicrophoneMeter(const std::shared_ptr<MicrophoneMeter>& meter, const std::string& id) {
+    auto live=[&]{ return meter->allowed(MicrophoneMeter::Clock::now()); };
+    CaptureLease lease; AudioApartment apartment; ComPtr<IMMDevice> device;
+    ComPtr<IAudioClient> client; ComPtr<IAudioCaptureClient> capture;
+    if (!live()) return;
+    if (!lease.acquired || !apartment.usable() || !selectedMicrophone(device,id) ||
+        FAILED(openPcmClient(device.get(),16000,1,client)) ||
+        FAILED(client->GetService(__uuidof(IAudioCaptureClient),ppv(capture))) || !capture) {
+        meter->failed=true; return;
+    }
+    if (!live()) return;
+    if (FAILED(client->Start())) { meter->failed=true; return; }
+    bool previous=false;
+    while(live()) {
+        BYTE* data=nullptr; UINT32 frames=0; DWORD flags=0;
+        HRESULT hr=capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
+        if (FAILED(hr)) { meter->failed=true; break; }
+        if (hr==AUDCLNT_S_BUFFER_EMPTY) { Sleep(5); continue; }
+        if (!frames) {
+            if (FAILED(capture->ReleaseBuffer(0))) { meter->failed=true; break; }
+            Sleep(5); continue;
+        }
+        if (!live() || frames>16000 || capturePacketInvalid(previous,data!=nullptr,flags)) {
+            capture->ReleaseBuffer(0); meter->failed=true; break;
+        }
+        const int level=microphonePacketLevel(data,frames,(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0);
+        if (FAILED(capture->ReleaseBuffer(frames))) { meter->failed=true; break; }
+        previous=true;
+        if (live() && level>=0) meter->level(level);
+    }
+    client->Stop();
+}
+
+std::shared_ptr<MicrophoneMeter> lumiereStartMicrophoneMeter(
+    std::shared_ptr<MicrophoneCheckGate> gate, const std::string& id) {
+    if (!gate || id.empty()) return {};
+    auto meter=std::make_shared<MicrophoneMeter>(gate,MicrophoneMeter::Clock::now());
+    if (!meter->allowed(MicrophoneMeter::Clock::now())) return {};
+    try {
+        std::thread([meter,id] {
+            try { runMicrophoneMeter(meter,id); } catch (...) { meter->failed=true; }
+            meter->finished=true;
+        }).detach();
+        return meter;
+    } catch (...) { return {}; }
+}
+
 extern "C" {
 
 void* lumiere_win_audio_input_start(
+    const char* endpoint_id,
     int target_sample_rate,
     int target_channels,
     lumiere_win_audio_chunk_callback on_chunk,
@@ -235,7 +360,10 @@ void* lumiere_win_audio_input_start(
     try {
         if (target_sample_rate < 8000 || target_sample_rate > 192000 ||
             target_channels < 1 || target_channels > 8 || !on_chunk) return nullptr;
+        if (!endpoint_id || !*endpoint_id || std::strlen(endpoint_id)>2048) return nullptr;
+        std::string id(endpoint_id);
         auto* state = new AudioInputState();
+        state->endpointID.swap(id);
         state->targetRate = target_sample_rate;
         state->targetChannels = target_channels > 0 ? target_channels : 1;
         state->onChunk = on_chunk;
@@ -279,6 +407,14 @@ void lumiere_win_audio_input_stop(void* handle) {
         state->release(); // a stuck driver retains only its worker state, never the Swift context
     } catch (...) {
     }
+}
+
+int lumiere_win_selected_microphone_available(const char* endpoint_id) {
+    try {
+        AudioApartment apartment;
+        ComPtr<IMMDevice> device;
+        return apartment.usable() && endpoint_id && selectedMicrophone(device,endpoint_id) ? 1 : 0;
+    } catch (...) { return 0; }
 }
 
 int lumiere_win_has_microphone(void) {

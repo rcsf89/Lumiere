@@ -480,7 +480,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
         )
         self.tail = tail
-        listening = SharedMicrophone(microphone, tail: tail, mayOpen: { lumiere_win_has_microphone() != 0 })
+        listening = SharedMicrophone(microphone, tail: tail, mayOpen: { WindowsMicrophonePreference.available(WindowsMicrophonePreference.storedID()) })
         speakers = WindowsAudioOutput()
         let echoCanceller = WindowsEchoCanceller()
         speakers.setEchoCanceller(echoCanceller)
@@ -501,6 +501,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     // MARK: - Session lifecycle
+
+    /// Call only under sessionLock. Revocation is synchronous; re-admission
+    /// merely permits a later explicit press and never opens a microphone.
+    private func refreshMicrophoneCheckLocked() {
+        uiHost?.setMicrophoneCheckEligible(sessionAvailable && session == nil && building.isEmpty
+            && retiringSessions == 0 && !settingsChanging && !settingsTests.hasTest)
+    }
 
     public var isSessionAvailable: Bool { sessionLock.withLock { sessionAvailable } }
 
@@ -601,6 +608,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         sessionLock.withLock {
             sessionAvailable = true
             sessionGate.setAvailable(true)
+            refreshMicrophoneCheckLocked()
         }
         // Re-admit only: no coordinator start/reload/ensure, no microphone
         // or wake resume, nothing re-presented. The next explicit
@@ -630,6 +638,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 // or alone, never the other way round.
                 sessionGate.setAvailable(false)
             }
+            uiHost?.setMicrophoneCheckEligible(false)
             sessionGate.clearCurrentBoundary()
             sessionGeneration &+= 1
             settingsTests.revokeTest()
@@ -662,7 +671,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             await current.stop()
             retired.resources?.recentRequest.forget()
             await retired.resources?.journal.clear()
-            sessionLock.withLock { retiringSessions -= 1 }
+            sessionLock.withLock { retiringSessions -= 1; refreshMicrophoneCheckLocked() }
+        } else {
+            sessionLock.withLock { refreshMicrophoneCheckLocked() }
         }
     }
 
@@ -684,12 +695,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             guard sessionAvailable, session == nil, retiringSessions == 0, !settingsChanging,
                   expectedGeneration == nil || expectedGeneration == sessionGeneration else { return nil }
             let id = Foundation.UUID(), boundary = WindowsSessionBoundary(generation: sessionGeneration)
+            uiHost?.setMicrophoneCheckEligible(false)
             building[id] = boundary
             return (id, boundary)
         }
         guard let (id, boundary) = candidate else { return }
         let built = await makeSession(boundary: boundary)
         let claimed = sessionLock.withLock { () -> Bool in
+            defer { refreshMicrophoneCheckLocked() }
             let stillBuilding = building.removeValue(forKey: id) != nil
             guard stillBuilding, sessionAvailable, session == nil, retiringSessions == 0, !settingsChanging,
                   (expectedActivationEpoch.map { sessionGate.acceptsActivation(epoch: $0) } ?? true),
@@ -1223,6 +1236,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Flat JSON describing the current configuration for
     /// `WindowsUIHost.showSettings`.
     public func settingsStateJSON() async -> String {
+        sessionLock.withLock { refreshMicrophoneCheckLocked() }
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
         let active = configuration.desktopTextSelection().providers.filter(\.enabled).compactMap { configuration.sessionProviderPolicy.select($0) }
         let primary = active.first { $0.effectiveKind == .generator }
@@ -1296,6 +1310,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
             "silentMode": isSilentMode,
             "speechLanguage": SpeechLanguage.current().rawValue,
+            "microphoneEndpointID": WindowsMicrophonePreference.storedID(),
             "sapiPortugalVoiceID": localVoiceID ?? "",
             "sapiPortugalRemoteSelected": remoteVoiceSelected,
             "sapiPortugalVoices": portugalVoiceInventory.entries.map { ["id": $0.id, "name": $0.name] },
@@ -1381,12 +1396,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard sessionLock.withLock({
             let cancelledTest = settingsTests.hasTest
             guard settingsTests.beginSave() else { return false }
+            uiHost?.setMicrophoneCheckEligible(false)
             if cancelledTest {
                 uiHost?.settingsSetTestResult(message: "Teste cancelado devido à alteração das definições.", ok: false)
             }
             return true
         }) else { return }
-        defer { sessionLock.withLock { settingsTests.endSave() } }
+        defer { sessionLock.withLock { settingsTests.endSave(); refreshMicrophoneCheckLocked() } }
         // Old snapshots/providers/locale are no longer eligible while this save is in progress,
         // even if validation fails. A new invocation later reads one committed configuration.
         // A failed or interrupted settings save can never leave old image
@@ -1437,6 +1453,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // The native UI omits this field when it was not explicitly changed.
         // Validate it before any settings change and save only after a
         // successful configuration write. A prior missing token is retained.
+        var requestedMicrophone: String?
+        if object["microphoneEndpointID"] != nil {
+            guard let raw = object["microphoneEndpointID"] as? String,
+                  raw.isEmpty || WindowsMicrophonePreference.available(raw) else {
+                uiHost?.settingsSetTestResult(message: "O microfone escolhido está indisponível. Escolhe outro ou escreve o pedido.", ok: false)
+                return
+            }
+            requestedMicrophone = raw
+        }
         var requestedLocalVoiceID: String?
         if object["sapiPortugalVoiceID"] != nil {
             guard let raw = object["sapiPortugalVoiceID"] as? String else {
@@ -1541,6 +1566,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             do { try await commitProviderAndSpeech(configuration, newKey: newAzureKey, prior: priorAzure) } catch {
                 uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
                 return
+            }
+            if let requestedMicrophone {
+                UserDefaults.standard.set(requestedMicrophone, forKey: WindowsMicrophonePreference.key)
             }
             if let requestedLocalVoiceID {
                 UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
@@ -1697,6 +1725,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             uiHost?.settingsSetTestResult(message: "Não foi possível guardar a configuração do fornecedor.", ok: false)
             return
         }
+        if let requestedMicrophone {
+            UserDefaults.standard.set(requestedMicrophone, forKey: WindowsMicrophonePreference.key)
+        }
         if let requestedLocalVoiceID {
             UserDefaults.standard.set(requestedLocalVoiceID, forKey: WindowsSapiPortugalPreference.key)
         }
@@ -1727,12 +1758,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
               requestID.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
         guard let boundary = sessionLock.withLock({ () -> WindowsSessionBoundary? in
             goCatalog = nil
+            defer { refreshMicrophoneCheckLocked() }
             return settingsTests.beginTest(generation: sessionGeneration)
         }) else {
             uiHost?.settingsSetGoModels(requestID: requestID, idsJSON: "[]", message: "A guardar definições. Volta a abrir a lista quando terminar.")
             return
         }
-        defer { sessionLock.withLock { settingsTests.finishTest(boundary) } }
+        defer { sessionLock.withLock { settingsTests.finishTest(boundary); refreshMicrophoneCheckLocked() } }
         func report(_ message: String, models: [ProviderModelInfo] = []) {
             let ids = models.map(\.id)
             guard let data = try? JSONSerialization.data(withJSONObject: ids),
@@ -1790,13 +1822,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         guard let boundary = sessionLock.withLock({ () -> WindowsSessionBoundary? in
+            defer { refreshMicrophoneCheckLocked() }
             guard let test = settingsTests.beginTest(generation: sessionGeneration) else {
                 uiHost?.settingsSetTestResult(message: "A guardar definições. Volte a testar quando terminar.", ok: false)
                 return nil
             }
             return test
         }) else { return }
-        defer { sessionLock.withLock { settingsTests.finishTest(boundary) } }
+        defer { sessionLock.withLock { settingsTests.finishTest(boundary); refreshMicrophoneCheckLocked() } }
         // Post only a result still belonging to this precise test; a new test/save may
         // have superseded it while a key lookup, HTTP request or auth status was pending.
         func report(_ message: String, ok: Bool = false) {

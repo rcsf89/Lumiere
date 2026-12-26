@@ -5,6 +5,24 @@ import LumiereCore
 import LumierePlatform
 import LumiereProviders
 
+// Never derive a selection from the first/default device. A missing, corrupt,
+// deleted or unavailable preference leaves text input available.
+enum WindowsMicrophonePreference {
+    static let key = "Lumiere.captureEndpointID"
+    static func storedID() -> String {
+        guard let id = UserDefaults.standard.object(forKey: key) as? String,
+              id.utf8.count <= 2048,
+              !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return "" }
+        return id
+    }
+    static func available(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 2048 &&
+            !id.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) &&
+            lumiere_win_selected_microphone_available(id) != 0
+    }
+}
+
 /// Persistent broadcast of capture RMS levels. Lives on
 /// `WindowsAudioInput` (not per-capture) so subscribers attached before
 /// `start()` or across restarts keep receiving levels.
@@ -133,12 +151,12 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
                 let box = CaptureContext(pair.continuation, self.levels, aec)
                 pair.continuation.onTermination = { [weak self] _ in self?.retire(id) }
                 guard let handle = lumiere_win_audio_input_start(
-                    Int32(rate), Int32(channels), Self.chunkCallback, Self.errorCallback,
+                    WindowsMicrophonePreference.storedID(), Int32(rate), Int32(channels), Self.chunkCallback, Self.errorCallback,
                     Unmanaged.passUnretained(box).toOpaque()
                 ) else {
                     pair.continuation.finish()
                     pending.resume(throwing: LumiereError.providerUnavailable(
-                        "Não foi possível abrir o microfone. Verifica o dispositivo e a permissão de microfone do Windows, ou escreve o pedido."
+                        "Não foi possível abrir o microfone selecionado. Confirma a escolha nas Definições e a permissão do Windows, ou escreve o pedido."
                     ))
                     return
                 }

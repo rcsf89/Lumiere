@@ -69,7 +69,12 @@ typedef void (*lumiere_win_audio_chunk_callback)(
 );
 typedef void (*lumiere_win_audio_error_callback)(int32_t error_code, const char* message, void* context);
 
+// Empty selection is disabled. "@default" explicitly selects the system
+// communications capture endpoint. Any other string must match exactly.
+int lumiere_win_selected_microphone_available(const char* endpoint_id);
+void lumiere_win_ui_set_microphone_check_eligible(void* handle, int eligible);
 void* lumiere_win_audio_input_start(
+    const char* endpoint_id,
     int target_sample_rate,
     int target_channels,
     lumiere_win_audio_chunk_callback on_chunk,
