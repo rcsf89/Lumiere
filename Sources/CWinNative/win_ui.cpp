@@ -14,6 +14,7 @@
 #include "lumiere_win_native.h"
 #include "lumiere_provider_selection.h"
 #include "lumiere_pointer_layout.h"
+#include "lumiere_settings_presentation.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -305,7 +306,7 @@ struct UiEngine {
     bool invocationRelayout = false;
 
     // UI-thread only: initiating foreground, never a target for restoring focus.
-    unsigned long long settingsRequestID = 0;
+    SettingsPresentationTicket settingsPresentation;
     HWND settingsRequestOrigin = nullptr;
     DWORD settingsRequestThread = 0, settingsRequestProcess = 0;
     // Settings window
@@ -4474,6 +4475,13 @@ void destroySelectPopupIfOpen(UiEngine* e) {
     closeSelectPopup(e);
 }
 
+// Shared by button/keyboard/title close and native session revocation.
+void cancelSettingsPresentation(UiEngine* e) {
+    e->settingsPresentation.cancel();
+    e->settingsRequestOrigin = nullptr;
+    e->settingsRequestThread = e->settingsRequestProcess = 0;
+}
+
 LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_COMMAND && e) {
@@ -4539,7 +4547,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         if (id == ID_SET_CLOSE || id == IDCANCEL) {
-            e->settingsRequestOrigin = nullptr; // Closing wins over a pending form.
+            cancelSettingsPresentation(e); // Closing wins over a pending form.
             invalidateGoModels(e);
             closeSelectPopup(e);
             ShowWindow(hwnd, SW_HIDE);
@@ -4594,7 +4602,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     if (msg==WM_SHOWWINDOW && !wParam && e) invalidateGoModels(e);
     if (msg == WM_CLOSE && e) {
-        e->settingsRequestOrigin = nullptr;
+        cancelSettingsPresentation(e);
         invalidateGoModels(e);
         closeSelectPopup(e);
         ShowWindow(hwnd, SW_HIDE);
@@ -5094,6 +5102,7 @@ void showTrayMenu(UiEngine* e) {
         DestroyMenu(menu);
         return;
     }
+    const auto menuGeneration = e->settingsPresentation.generation();
     const HWND menuOrigin = GetForegroundWindow();
     SetForegroundWindow(owner);
     int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
@@ -5139,13 +5148,23 @@ void showTrayMenu(UiEngine* e) {
     case ID_TRAY_CONFIG:
     case ID_TRAY_ONBOARDING: {
         const HWND fg = GetForegroundWindow();
-        if (!fg || (fg != owner && fg != menuOrigin)) break;
+        // The menu has its own nested loop. A lock, close or newer request
+        // while it was open must not become a fresh Settings activation.
+        if (!e->sessionAvailable || menuGeneration != e->settingsPresentation.generation() ||
+            !fg || (fg != owner && fg != menuOrigin)) break;
         // Explorer need not give a hidden tray owner foreground ownership.
-        e->settingsRequestOrigin = menuOrigin ? menuOrigin : owner;
-        e->settingsRequestThread = GetWindowThreadProcessId(e->settingsRequestOrigin, &e->settingsRequestProcess);
-        if (e->settingsRequestThread && e->settingsRequestID != ~0ULL) {
-            const std::string ticket = std::to_string(++e->settingsRequestID);
+        const HWND origin = menuOrigin ? menuOrigin : owner;
+        DWORD pid = 0;
+        const DWORD tid = GetWindowThreadProcessId(origin, &pid);
+        const auto request = e->settingsPresentation.issue(e->sessionAvailable && tid && pid);
+        if (request) {
+            e->settingsRequestOrigin = origin;
+            e->settingsRequestThread = tid;
+            e->settingsRequestProcess = pid;
+            const std::string ticket = std::to_string(request);
             fireAction(e, cmd == ID_TRAY_CONFIG ? 7 : 8, ticket.c_str());
+        } else {
+            cancelSettingsPresentation(e);
         }
         break;
     }
@@ -5785,6 +5804,7 @@ void setSessionAvailable(UiEngine* e, bool available) {
     const bool changed = !e->sessionAvailabilityKnown || e->sessionAvailable != available;
     e->sessionAvailabilityKnown = true;
     e->sessionAvailable = available;
+    if (!available) cancelSettingsPresentation(e);
     // Fence the Swift session first. A pending question must be revoked as
     // cancelled, not interpreted as a person's decline while their session
     // is going away; any later native denial is an obsolete request ID.
@@ -6574,25 +6594,27 @@ void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_u
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, json = std::string(initial_state_json_utf8 ? initial_state_json_utf8 : ""), onboarding_mode, request_id] {
-        if (!request_id || request_id != e->settingsRequestID) return;
+        if (!e->settingsPresentation.take(request_id, e->sessionAvailable)) return;
         // Both public entry paths originate in the foreground tray menu. Swift may
         // assemble the form asynchronously. Do not steal a different app or review.
         const HWND origin = e->settingsRequestOrigin;
         const DWORD originThread = e->settingsRequestThread, originProcess = e->settingsRequestProcess;
         e->settingsRequestOrigin = nullptr;
         if (!origin || !originThread) return;
-        const auto ownsSettingsPresentation = [e, origin, originThread, originProcess]() {
+        const auto ownsSettingsPresentation = [e, origin, originThread, originProcess, request_id]() {
             HWND fg = GetForegroundWindow();
             DWORD pid = 0;
             const bool sameOrigin = fg && fg == origin &&
                 GetWindowThreadProcessId(fg, &pid) == originThread && pid == originProcess;
-            return fg && (sameOrigin || fg == e->hostHwnd || fg == e->settingsHwnd) &&
+            return e->settingsPresentation.owns(request_id, e->sessionAvailable) &&
+                   !e->stopRequested.load() && fg && (sameOrigin || fg == e->hostHwnd || fg == e->settingsHwnd) &&
                    !e->reviewHwnd && !e->queuedConfirmations.load() && e->pillState != 4;
         };
         if (!ownsSettingsPresentation()) return;
         if (!e->settingsHwnd) {
             createSettingsWindow(e);
         }
+        if (!ownsSettingsPresentation()) return;
         e->settingsOnboarding = onboarding_mode != 0;
         populateSettingsForm(e, json);
         // Centre on the monitor of the foreground application.
@@ -6611,12 +6633,16 @@ void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_u
             if (y + h > work.bottom - margin) y = work.bottom - margin - h;
             if (!ownsSettingsPresentation()) return;
             SetWindowPos(e->settingsHwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if (!ownsSettingsPresentation()) return;
             ShowWindow(e->settingsHwnd, SW_SHOWNOACTIVATE);
             if (!ownsSettingsPresentation()) return;
             // The first ShowWindow can inherit SW_HIDE/SW_SHOWMINIMIZED from the launcher.
-            if (IsIconic(e->settingsHwnd)) ShowWindow(e->settingsHwnd,SW_RESTORE);
-            else if (!IsWindowVisible(e->settingsHwnd)) ShowWindow(e->settingsHwnd,SW_SHOW);
-            if (ownsSettingsPresentation()) SetForegroundWindow(e->settingsHwnd);
+            if (IsIconic(e->settingsHwnd) || !IsWindowVisible(e->settingsHwnd))
+                ShowWindow(e->settingsHwnd, SW_SHOWNOACTIVATE);
+            // Do not use SW_RESTORE or SW_SHOW here: they can activate a
+            // window. Activation is an explicit final, fenced step.
+            if (ownsSettingsPresentation() && IsWindowVisible(e->settingsHwnd) && !IsIconic(e->settingsHwnd))
+                SetForegroundWindow(e->settingsHwnd);
         }
     });
 }

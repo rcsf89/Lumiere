@@ -28,6 +28,15 @@ assertions inspect native source and Swift ticket routing; they are not Win32 UI
 automation. The Settings request now carries its originating foreground identity
 and ticket across asynchronous form construction. If another application or a
 confirmation takes over, discard the presentation instead of taking focus back.
+Native lock/disconnect/suspend invalidates both a queued request and one already
+being presented. Unlock never renews it. A newer tray request or Settings close
+also retires that generation; recheck it after reentrant window operations and
+use non-activating show calls before final foreground activation.
+The standalone C++ fixture `scripts/tests/fixtures/lumiere-settings-presentation.cpp`
+includes the production ticket helper `Sources/CWinNative/lumiere_settings_presentation.h`;
+it executes lock/unlock, queued replies, duplicate, replacement and close cases
+without using Win32.
+
 The provider selector returns keyboard focus to its trigger only when Settings is
 still foreground. Escape follows the same close path as the Close button.
 
@@ -36,6 +45,10 @@ On a clean Windows desktop, still verify:
 1. Cold start from a normal, hidden and minimised launcher. No Settings flash at
    start. Open explicitly from the tray by keyboard, including repeated requests.
    Alt+Tab while the form is preparing; the new foreground must keep its focus.
+   Lock/unlock during preparation, while opening, and while the tray menu is
+   displayed; a stale outstanding request must not open Settings. Close an
+   existing Settings window during preparation, then wait for the late reply.
+   Request again explicitly and confirm that the fresh request still opens.
 2. Open and dismiss the provider menu with Enter, Escape and the pointer. Tab /
    Shift+Tab must continue from its trigger. Alt+Tab while the menu is open;
    no delayed refocus. Confirm Escape closes the menu before the Settings window.
