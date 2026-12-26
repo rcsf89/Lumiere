@@ -2,9 +2,11 @@
 
 ## Correct a running request (connected)
 
-Send the replacement through the existing invocation surface. The shared coordinator cancels the previous root at admission and drains it before starting replacement work. During a pending confirmation, unrelated corrective text is a new request, **not an approval**. A delayed answer is tied to both its original question and the generation that received it. A completed step is not undone; an OS action or provider request already handed off cannot be recalled here.
+Send the replacement through the existing invocation surface. The shared coordinator cancels the previous root at admission and awaits that root's exit before starting replacement work. The root watchdog may abandon a non-cooperative child; awaiting the root does not guarantee that an executor or provider call already dispatched has ended. The old generation cannot dispatch a queued step after a correction; the coordinator rechecks cancellation and generation after a delayed observer and at executor handoff. A completed step is not undone, nor can this fence recall a native operation or provider request already handed off. A late executor result is audit evidence, not progress for the replacement.
 
-The two deterministic Swift regressions in `QueuedCorrectionTests.swift` use a fake gate, executor, overlay and router: A completes; B waits at a non-cooperative gate or confirmation; only C can follow A. For the confirmation scenario, approving B's stale card must not approve C's new card. The ordinary Stop, typed/voice paths and confirmation policies remain in force. The shared coordinator affects all platforms; run these tests and the existing coordinator suites on a build-capable host before deployment.
+During a pending confirmation, unrelated corrective text is a new request, **not an approval**. A delayed answer is tied to both its live original question and the generation that received it. The original declined step is recorded in its session journal without an old step-finished event in the replacement or a blocking audit on its root.
+
+The four Swift regressions in `QueuedCorrectionTests.swift` use a fake gate, observer, executor, overlay and router. They cover A/B/C with B waiting at a non-cooperative gate or confirmation, a stale observer returning at the dispatch boundary, and a late executor result from an already handed-off action. For the confirmation scenario, approving B's stale card must not approve C's new card. The ordinary Stop, typed/voice paths and confirmation policies remain in force. The shared coordinator affects all platforms; run these tests and the existing coordinator suites on a build-capable host before deployment.
 
 ## Hold-to-talk (testable component, not a feature switch)
 

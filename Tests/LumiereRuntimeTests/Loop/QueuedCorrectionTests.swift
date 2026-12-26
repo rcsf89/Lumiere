@@ -32,6 +32,56 @@ struct QueuedCorrectionTests {
         await h.coordinator.stop()
     }
 
+    @Test("An observer that returns after correction cannot hand its old action to the executor")
+    func staleObserverCannotDispatch() async {
+        let b = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
+        let c = LoopTestFixtures.step(.wait(milliseconds: 3))
+        let latch = LoopLatch()
+        let observer = FakeObserver()
+        await observer.holdNextListen(on: latch)
+        let router = FakeTurnRouter { transcript, _ in
+            .local(steps: transcript.text == "pedido inicial" ? [b] : [c])
+        }
+        let h = LoopTestHarness(observer: observer, router: router)
+        await h.coordinator.handleTranscript(LoopTestFixtures.transcript("pedido inicial", locale: "pt-PT"))
+        #expect(await latch.waitUntilEntered())
+        #expect(await h.executor.executedSteps.isEmpty)
+        await h.coordinator.handleTranscript(LoopTestFixtures.transcript("faz a alternativa", locale: "pt-PT"))
+        await latch.open()
+        #expect(await waitUntil {
+            let executing = await h.coordinator.isCurrentlyExecutingStep
+            let ids = await h.executor.executedSteps.map(\.id)
+            return !executing && ids == [c.id]
+        })
+        await h.coordinator.stop()
+    }
+
+    @Test("A late completion of an already-dispatched action is not progress for the replacement")
+    func lateExecutorResultCannotContinueOldPlan() async {
+        let a = LoopTestFixtures.step(.wait(milliseconds: 1))
+        let queued = LoopTestFixtures.step(.wait(milliseconds: 2))
+        let c = LoopTestFixtures.step(.wait(milliseconds: 3))
+        let latch = LoopLatch()
+        let executor = FakeStepExecutor(customHandler: { step in
+            if step.id == a.id { await latch.enterAndWait() } // ignored cancellation
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+        })
+        let router = FakeTurnRouter { transcript, _ in
+            .local(steps: transcript.text == "pedido inicial" ? [a, queued] : [c])
+        }
+        let h = LoopTestHarness(router: router, executor: executor)
+        await h.coordinator.handleTranscript(LoopTestFixtures.transcript("pedido inicial", locale: "pt-PT"))
+        #expect(await latch.waitUntilEntered())
+        await h.coordinator.handleTranscript(LoopTestFixtures.transcript("faz a alternativa", locale: "pt-PT"))
+        await latch.open()
+        #expect(await waitUntil {
+            let executing = await h.coordinator.isCurrentlyExecutingStep
+            let ids = await executor.executedSteps.map(\.id)
+            return !executing && ids == [a.id, c.id]
+        })
+        await h.coordinator.stop()
+    }
+
     @Test("Correction is not consent; the discarded card cannot approve its replacement")
     func staleQuestionCannotApproveReplacement() async {
         let a = LoopTestFixtures.step(.wait(milliseconds: 1))

@@ -146,6 +146,17 @@ actor FakeObserver: Observer {
     private var currentUpdate: ObservationUpdate
     private var reobserveHandler: (@Sendable (Action, Int) -> ObservationUpdate)?
     private var currentWaitGate: (@Sendable () async -> Void)?
+    private var heldListen: LoopLatch?
+
+    // One deterministic, deliberately non-cooperative suspension immediately
+    // before native dispatch (not an earlier observation or gate).
+    func holdNextListen(on latch: LoopLatch) { heldListen = latch }
+    func listenBeforeAction() async {
+        if let latch = heldListen {
+            heldListen = nil
+            await latch.enterAndWait()
+        }
+    }
 
     init(
         snapshot: AccessibilitySnapshot = LoopTestFixtures.snapshot(),

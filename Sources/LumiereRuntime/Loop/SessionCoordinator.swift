@@ -436,7 +436,11 @@ public actor SessionCoordinator {
     private var isPanelListening = false
     /// The microphone of an answer that already came, on its way to being closed. The step does not wait for it.
     private var answerMicrophoneClosing: Task<Void, Never>?
-    private var isExecutingStep = false
+    // A tardy executor or observer may return after its root watchdog exited.
+    // Track dispatch scopes separately: an old return must not clear a newer
+    // scope or falsely tell training it is safe while a dispatch is unsettled.
+    private var executionClaims: Set<UUID> = []
+    private var isExecutingStep: Bool { !executionClaims.isEmpty }
     /// The last of what is drawn for a step while it already runs (`drawBehind`).
     private var drawing: Task<Void, Never>?
     private var finishedTurnIDs: Set<UUID> = []
@@ -1341,7 +1345,12 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: missing.rawValue)
                 return
             }
-            guard activeTurnGeneration == questionGeneration, pendingConfirmation?.id == pending.id else { return }
+            // The value copied above is not a claim; another answer or a
+            // timeout may have won while speaker/provenance checks suspended.
+            guard activeTurnGeneration == questionGeneration,
+                  pendingConfirmation?.id == pending.id,
+                  pendingConfirmation?.continuation != nil,
+                  endedQuestion?.id != pending.id else { return }
             // The session may have locked during the awaits above: no answer, and in
             // particular no barge-in decline, is recorded from a locked session.
             guard dependencies.isSessionActive() else {
@@ -1352,12 +1361,14 @@ public actor SessionCoordinator {
             case .approve:
                 await dependencies.eventBus.publish(.transcript(transcript))
                 // Publishing suspends. Never apply this answer to a later question.
-                guard activeTurnGeneration == questionGeneration else { return }
+                guard activeTurnGeneration == questionGeneration,
+                      pendingConfirmation?.continuation != nil, endedQuestion?.id != pending.id else { return }
                 resolveConfirmation(id: pending.id, approved: true)
                 return
             case .reject:
                 await dependencies.eventBus.publish(.transcript(transcript))
-                guard activeTurnGeneration == questionGeneration else { return }
+                guard activeTurnGeneration == questionGeneration,
+                      pendingConfirmation?.continuation != nil, endedQuestion?.id != pending.id else { return }
                 resolveConfirmation(id: pending.id, approved: false)
                 return
             case .nonAuthorizingAffirmative:
@@ -1370,10 +1381,8 @@ public actor SessionCoordinator {
                 // without awaiting the journal; a newer correction must not be
                 // overtaken because an older audit write finished later.
                 activeTurnTask?.cancel()
-                if pending.continuation != nil {
-                    declinedByCorrection = pending.request.step
-                    resolvePendingConfirmation(.declined)
-                }
+                declinedByCorrection = pending.request.step
+                resolvePendingConfirmation(.declined)
             }
         }
 
@@ -1389,7 +1398,7 @@ public actor SessionCoordinator {
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
-            if let declinedByCorrection { await recordDeclinedCorrection(declinedByCorrection) }
+            if let declinedByCorrection { recordDeclinedCorrection(declinedByCorrection) }
             return
         }
 
@@ -1459,10 +1468,9 @@ public actor SessionCoordinator {
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
-        let correctionAudit = declinedByCorrection
+        if let declinedByCorrection { recordDeclinedCorrection(declinedByCorrection) }
         let turnTask = Task { [weak self] in
             guard let self else { return }
-            if let correctionAudit { await self.recordDeclinedCorrection(correctionAudit) }
             await OpenCodeSession.$conversationID.withValue(continuedQuestion?.openCodeConversationID ?? clock.openCodeConversationID) {
                 await self.executeTurn(
                     transcript: transcript,
@@ -2118,10 +2126,17 @@ public actor SessionCoordinator {
         return update
     }
 
-    private func recordDeclinedCorrection(_ step: ActionStep) async {
-        let skipped = ActionOutcome.skipped(reason: "confirmation declined")
-        await dependencies.journal.record(step: step, outcome: skipped, duration: .zero, effectApplied: false)
-        await dependencies.eventBus.publish(.stepFinished(step, skipped))
+    private func recordDeclinedCorrection(_ step: ActionStep) {
+        // Keep the original step ID in the session's journal; never emit a
+        // late stepFinished event into a replacement's UI, nor make its root
+        // (or a cancellation) depend on an audit actor making progress.
+        let journal = dependencies.journal
+        let sessionActive = dependencies.isSessionActive
+        Task {
+            guard sessionActive() else { return }
+            await journal.record(step: step, outcome: .skipped(reason: "confirmation declined"),
+                                 duration: .zero, effectApplied: false)
+        }
     }
 
     // MARK: - Root Turn Execution
@@ -4623,20 +4638,25 @@ public actor SessionCoordinator {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
         }
-        isExecutingStep = true
+        let executionClaim = UUID()
+        executionClaims.insert(executionClaim)
+        defer { executionClaims.remove(executionClaim) }
         await emitTiming(stage: .actionStarted, detail: detail)
-        guard !Task.isCancelled, activeTurnGeneration == generation else {
-            isExecutingStep = false
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
             return .stopTurnInterrupted
         }
         if reobserveAfter, !SettleListening.mayOpenSomething(step.action, target: resolvedElement) {
             await dependencies.observer.listenBeforeAction()
         }
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
+            return .stopTurnInterrupted
+        }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
         let marked = ExistingTextProtection.marked(step, request: currentRequestText)
         let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
         let urlTarget = urlApplication(for: step)
-        var executionResult = await ActionWindowContext.$current.withValue(windowEvidence) {
+        guard var executionResult = await ActionWindowContext.$current.withValue(windowEvidence, operation: { () async -> ActionExecutionResult? in
+            guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return nil }
             if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
                 return await dependencies.executor.executeLastStep(
                     marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
@@ -4649,6 +4669,13 @@ public actor SessionCoordinator {
                 approvedApplication: gateContext.focusedApp, openURLWith: urlTarget,
                 scrollPoint: scroll?.point
             )
+        }) else { return .stopTurnInterrupted }
+        executionClaims.remove(executionClaim)
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
+            // An action handed to the executor cannot be recalled here. Its
+            // actual result is audit evidence, not progress for the replacement.
+            if dependencies.isSessionActive() { await dependencies.journal.record(executionResult) }
+            return .stopTurnInterrupted
         }
         if configuration.requireVerifiedActionWindow, activeTurnGeneration == generation,
            !Task.isCancelled, executionResult.outcome == .success, executionResult.effectApplied,
@@ -4656,7 +4683,6 @@ public actor SessionCoordinator {
             verifiedTurnScope?.policy.navigationApplied(step.action, opened: executionResult.openedApplication,
                                                         urlApplication: urlTarget)
         }
-        isExecutingStep = false
         if !configuration.requireVerifiedActionWindow, executionResult.interruptSource == nil, !executionResult.hiddenBehind.isEmpty,
            case .click(.element, _, _) = step.action, let hidden = approvedTarget {
             // The Windows bound-window mode must not scroll/recover under a different window.
@@ -4673,6 +4699,9 @@ public actor SessionCoordinator {
 
         // 4. Record in journal regardless of outcome.
         await dependencies.journal.record(executionResult)
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
+            return .stopTurnInterrupted
+        }
         if continuousRunGeneration == generation, executionResult.outcome == .success {
             continuousGlide?.wheel = executionResult.wheelPoint.flatMap { point in
                 gateContext.focusedApp.map { ContinuousGlide.Wheel(point: point, app: $0) }
@@ -4855,12 +4884,14 @@ public actor SessionCoordinator {
         else { return nil }
         diagnose("target under another window; page scrolled")
         guard (try? await timeSource.sleep(timeSource.now().advanced(by: Self.pageScrollPause))) != nil,
-              activeTurnGeneration == generation else { return nil }
+              !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return nil }
         // Where it has to be now: the executor reads the element again and refuses it anywhere else.
         var moved = target
         moved.frame = Rect(x: frame.minX, y: frame.minY + way.rounded(), width: frame.size.width, height: frame.size.height)
-        isExecutingStep = true
-        defer { isExecutingStep = false }
+        let executionClaim = UUID()
+        executionClaims.insert(executionClaim)
+        defer { executionClaims.remove(executionClaim) }
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return nil }
         return await dependencies.executor.executeStep(
             ExistingTextProtection.marked(step, request: currentRequestText), approvedTarget: moved,
             approvedDropTarget: nil, approvedApplication: application, openURLWith: nil, scrollPoint: nil)
