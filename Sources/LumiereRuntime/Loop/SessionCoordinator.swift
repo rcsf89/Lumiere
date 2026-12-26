@@ -1303,8 +1303,11 @@ public actor SessionCoordinator {
             return
         }
 
+        // Admit the replacement before suspending for the declined-question audit.
+        var declinedByCorrection: ActionStep?
         // 2. Check pending confirmation rule ("sim"/"não") BEFORE treating a final utterance as barge-in.
         if let pending = pendingConfirmation {
+            let questionGeneration = activeTurnGeneration
             var transcript = transcript
             // Said with the name, in a microphone that heard the name too: the rest is the answer.
             if transcript.origin == .openMicrophone,
@@ -1338,7 +1341,7 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: missing.rawValue)
                 return
             }
-            guard pendingConfirmation?.id == pending.id else { return }
+            guard activeTurnGeneration == questionGeneration, pendingConfirmation?.id == pending.id else { return }
             // The session may have locked during the awaits above: no answer, and in
             // particular no barge-in decline, is recorded from a locked session.
             guard dependencies.isSessionActive() else {
@@ -1348,11 +1351,14 @@ public actor SessionCoordinator {
             switch classification {
             case .approve:
                 await dependencies.eventBus.publish(.transcript(transcript))
-                resolvePendingConfirmation(.approved)
+                // Publishing suspends. Never apply this answer to a later question.
+                guard activeTurnGeneration == questionGeneration else { return }
+                resolveConfirmation(id: pending.id, approved: true)
                 return
             case .reject:
                 await dependencies.eventBus.publish(.transcript(transcript))
-                resolvePendingConfirmation(.declined)
+                guard activeTurnGeneration == questionGeneration else { return }
+                resolveConfirmation(id: pending.id, approved: false)
                 return
             case .nonAuthorizingAffirmative:
                 // Never barge in on an affirmative that policy refuses to accept via voice.
@@ -1360,22 +1366,14 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: "notByVoice")
                 return
             case .bargeIn:
-                // Compound or unrelated text counts as "não" for the pending action and then
-                // starts a fresh turn with that same sentence. Record the decline before the
-                // generation bump below: once the new turn owns the generation, the old turn's
-                // post-confirmation guard returns `.stopTurnInterrupted` ahead of the journal
-                // record and the decline would be lost.
-                let declinedStep = pending.request.step
-                resolvePendingConfirmation(.declined)
-                await dependencies.journal.record(
-                    step: declinedStep,
-                    outcome: .skipped(reason: "confirmation declined"),
-                    duration: .zero,
-                    effectApplied: false
-                )
-                await dependencies.eventBus.publish(
-                    .stepFinished(declinedStep, .skipped(reason: "confirmation declined"))
-                )
+                // This is a new request, never consent. Claim the old question
+                // without awaiting the journal; a newer correction must not be
+                // overtaken because an older audit write finished later.
+                activeTurnTask?.cancel()
+                if pending.continuation != nil {
+                    declinedByCorrection = pending.request.step
+                    resolvePendingConfirmation(.declined)
+                }
             }
         }
 
@@ -1391,6 +1389,7 @@ public actor SessionCoordinator {
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
+            if let declinedByCorrection { await recordDeclinedCorrection(declinedByCorrection) }
             return
         }
 
@@ -1430,6 +1429,9 @@ public actor SessionCoordinator {
         activeTurnGeneration &+= 1
         let generation = activeTurnGeneration
         let previousTurnTask = activeTurnTask
+        // Stop queued steps now, not after the successor's first async event.
+        // Never claim to undo a native operation already dispatched.
+        previousTurnTask?.cancel()
         // Reuse the speculative clock only when there is no prior root turn. During barge-in
         // the existing clock belongs to the turn being cancelled and must never be recycled.
         let reusesSpeculativeClock = previousTurnTask == nil
@@ -1457,8 +1459,10 @@ public actor SessionCoordinator {
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
+        let correctionAudit = declinedByCorrection
         let turnTask = Task { [weak self] in
             guard let self else { return }
+            if let correctionAudit { await self.recordDeclinedCorrection(correctionAudit) }
             await OpenCodeSession.$conversationID.withValue(continuedQuestion?.openCodeConversationID ?? clock.openCodeConversationID) {
                 await self.executeTurn(
                     transcript: transcript,
@@ -2114,6 +2118,12 @@ public actor SessionCoordinator {
         return update
     }
 
+    private func recordDeclinedCorrection(_ step: ActionStep) async {
+        let skipped = ActionOutcome.skipped(reason: "confirmation declined")
+        await dependencies.journal.record(step: step, outcome: skipped, duration: .zero, effectApplied: false)
+        await dependencies.eventBus.publish(.stepFinished(step, skipped))
+    }
+
     // MARK: - Root Turn Execution
 
     private func executeTurn(
@@ -2154,16 +2164,20 @@ public actor SessionCoordinator {
         await dependencies.eventBus.publish(.transcript(heard))
 
         if let previousTurnTask {
-            previousTurnTask.cancel()
+            // Already cancelled at admission. Still drain it even if this
+            // replacement has itself been superseded (A -> B -> C).
             if publishesBargeInInterruption {
                 diagnose("interrupted source=voice reason=newRequest")
                 await dependencies.eventBus.publish(.interrupted(.voice))
             }
             await previousTurnTask.value
+            guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return }
             await dependencies.voice.stopSpeaking()
         }
 
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return }
         await emitSpeechEndedOnce(detail: "final")
+        guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return }
         turnRequest = (transcript, generation)
         listenForStop(during: transcript, generation: generation)
 
