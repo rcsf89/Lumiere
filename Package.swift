@@ -80,6 +80,7 @@ targets += [
             .linkedLibrary("mmdevapi"),
             .linkedLibrary("uuid"),
             .linkedLibrary("gdiplus"),
+            .linkedLibrary("shcore"),
             .linkedLibrary("shell32"),
             .linkedLibrary("dwmapi"),
             .linkedLibrary("comctl32"),

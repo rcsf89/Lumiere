@@ -1,0 +1,24 @@
+# Pointer guide and mixed-DPI drag QA
+
+Only the existing visual guide changes. Its centre is the same signed physical point used by Windows input (fractional coordinates truncate towards zero); its artwork is scaled for the monitor containing that point. A point in a virtual desktop gap or a failed scale lookup hides the guide instead of drawing on a different monitor. Neither screen positions nor the drag path are scaled. The guide remains a click-through, non-activating layered window: it never looks up an application window to calculate its size, takes focus, or dispatches input.
+
+See Microsoft's [MonitorFromPoint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfrompoint) and [GetScaleFactorForMonitor](https://learn.microsoft.com/en-us/windows/win32/api/shellscalingapi/nf-shellscalingapi-getscalefactorformonitor). The latter supplies the system's monitor scale percentage; this is not physical panel density.
+
+## Offline evidence
+
+Compile the geometry fixture with `clang++ -std=c++20 -fsyntax-only scripts/tests/fixtures/lumiere-pointer-layout.cpp`. Its static assertions run at compile time. They exercise the production layout routine, including a monitor boundary, negative X and Y, monitor gaps, fractional coordinates and scale, malformed values, hidden mode and Stop. No pointer moves and no window is created. Windows GUI Stop fence tests separately exercise dispatch/cleanup with closures, not real input. Neither is evidence that a physical drag passed.
+
+## Manual acceptance (pending; separate authorisation required)
+
+Use a disposable Windows session and a dedicated local test app with a numbered sortable list, a slider with a visible numerical value, and a second sacrificial window logging input. Do not select real apps or collect real screen/audio data. Keep the existing foreground/window-generation gate and Stop enabled. Record monitor rectangles and scaling, pointer coordinates, test-window identity, foreground changes, numbered button events, final slider/list state, and final button state. Use local synthetic events only for the test data; the real-drag test itself must exercise the native driver.
+
+| Case | Setup and action | Pass condition |
+| --- | --- | --- |
+| A. Successful slider | On each of 100%, 150%, 200%, drag between two calibrated values inside the same target. Repeat near the edge; ensure at least one endpoint has actual negative X or Y. Include a stationary target after moving the guide from another scale. | Exact requested value; physical guide centre and requested point agree; guide widths 44/66/88 px respectively; one matched down/up; foreground unchanged. |
+| B. Successful reorder | Drag item 2 to the item-4 slot on each scale; repeat in the same window spanning different-scale monitors. Record actual endpoint coordinates on both monitors, including a negative coordinate. | Exact expected item order, no duplicated/lost item, correct final value/order read back. No click intercepted by the guide or delivered to another window. |
+| C. Already covered | A sacrificial window covers the source/target before admission. Try the drag once. | If the scoped target cannot be proven, decline before button-down; no input or attempted focus recovery in either window. |
+| D. Focus lost after down | At a recorded intermediate step on the negative-coordinate display transfer focus to the sacrificial window. | No further planned moves, key, click, replan, or drop at destination. A release-only cleanup is permitted for the button already held, without moving or refocusing. Check that the OS reports button-up and that the second window received **zero injected events and no state change**. If a button-up reaches that window, record it and fail this case; it is not permission to skip cleanup. |
+| E. Stop before/after down | Test Stop before button-down, then Stop part-way through a separate drag; repeat with animation disabled and enabled. | Before down: no button action. After down: release held button without moving to target; no further action or revived guide. Confirm OS button-up and compare final state with recorded intermediate state; do not claim rollback on controls that commit while dragging. |
+| F. Negative control | Stop immediately after a run, change foreground, wait at least two animation periods, then try a new normal click in the sacrificial test app yourself. | Guide remains hidden, no stuck drag, stale timer, replay or unsolicited action. Record blocked/failed results rather than retrying outside the scope. |
+
+If Windows refuses the cleanup release, **fail the run** and stop; never report release as successful or send fallback input to the newly focused window. Report untested layouts separately rather than marking them passed. Do not infer success from the window moving, the pointer moving, or a guide animation. No changes to the gesture driver are warranted without a repeatable observed defect.

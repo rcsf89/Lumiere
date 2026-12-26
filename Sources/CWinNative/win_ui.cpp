@@ -13,6 +13,7 @@
 
 #include "lumiere_win_native.h"
 #include "lumiere_provider_selection.h"
+#include "lumiere_pointer_layout.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -20,6 +21,7 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 #include <wtsapi32.h>
 
 #include <atomic>
@@ -40,12 +42,14 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "shcore.lib")
 #pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 
 constexpr UINT WM_APP_DRAIN = WM_APP + 1;
 constexpr UINT WM_APP_INPUT_THROUGH = WM_APP + 18;
+constexpr UINT WM_APP_POINTER_DPI = WM_APP + 19;
 constexpr UINT_PTR IDT_PILL_ANIM = 1;
 constexpr UINT_PTR IDT_HIGHLIGHT_PULSE = 2;
 constexpr UINT_PTR IDT_POINTER_PULSE = 3;
@@ -2822,15 +2826,21 @@ void renderHighlight(UiEngine* e) {
 }
 
 // ---------------------------------------------------------------------------
-// Pointer guide window (unchanged visuals)
+// Pointer guide window (existing artwork in DIPs; anchor in physical pixels)
 // ---------------------------------------------------------------------------
 
 void renderPointer(UiEngine* e) {
-    if (!e->pointerHwnd || e->ptrMode == 0) {
-        if (e->pointerHwnd) ShowWindow(e->pointerHwnd, SW_HIDE);
-        return;
-    }
-    const int size = 44;
+    if (!e->pointerHwnd) return;
+    const auto layout = lumiere_pointer::forTarget(e->ptrX, e->ptrY, e->ptrMode,
+        e->stopRequested.load(), [](int x, int y) -> int {
+            // Foreground, cursor and last guide HWND can all be on a different monitor.
+            HMONITOR display = MonitorFromPoint(POINT{x, y}, MONITOR_DEFAULTTONULL);
+            DEVICE_SCALE_FACTOR factor{};
+            if (!display || FAILED(GetScaleFactorForMonitor(display, &factor))) return 0;
+            return static_cast<int>(factor);
+        });
+    if (!layout.size) { ShowWindow(e->pointerHwnd, SW_HIDE); return; }
+    const int size = layout.size;
     LayeredSurface surface;
     if (!surface.create(size, size)) { ShowWindow(e->pointerHwnd, SW_HIDE); return; }
     Bitmap pixels(size, size, size * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
@@ -2839,7 +2849,11 @@ void renderPointer(UiEngine* e) {
     if (g.GetLastStatus() != Ok) { ShowWindow(e->pointerHwnd, SW_HIDE); return; }
     g.SetSmoothingMode(SmoothingModeAntiAlias);
 
-    float cx = size / 2.0f, cy = size / 2.0f;
+    // Scale artwork (including pen widths), not screen coordinates.
+    if (g.SetPageUnit(UnitPixel) != Ok || g.ScaleTransform(layout.scale, layout.scale) != Ok) {
+        ShowWindow(e->pointerHwnd, SW_HIDE); return;
+    }
+    const float cx = size / (2.0f * layout.scale), cy = cx;
     if (e->ptrMode == 1) {
         Pen ring(Color(220, 255, 255, 255), 2.0f);
         g.DrawEllipse(&ring, cx - 14.0f, cy - 14.0f, 28.0f, 28.0f);
@@ -2857,16 +2871,15 @@ void renderPointer(UiEngine* e) {
         SolidBrush dot(Color(255, 255, 255, 255));
         for (int i = 0; i < 3; ++i) {
             float off = e->animatePill ? std::sin(e->ptrPhase * 0.4f - i * 0.8f) * 4.0f : 0.0f;
-            g.FillEllipse(&dot, static_cast<REAL>(8 + i * 12), cy - 3.0f + off, 6.0f, 6.0f);
+            g.FillEllipse(&dot, cx - 14.0f + i * 12.0f, cy - 3.0f + off, 6.0f, 6.0f);
         }
     }
-    int x = static_cast<int>(e->ptrX) - size / 2;
-    int y = static_cast<int>(e->ptrY) - size / 2;
     g.Flush(FlushIntentionSync);
-    if (g.GetLastStatus() != Ok || !presentLayered(e->pointerHwnd, surface, x, y)) {
+    if (e->stopRequested.load() || g.GetLastStatus() != Ok ||
+        !presentLayered(e->pointerHwnd, surface, layout.left, layout.top)) {
         ShowWindow(e->pointerHwnd, SW_HIDE); return;
     }
-    ShowWindow(e->pointerHwnd, SW_SHOWNOACTIVATE);
+    ShowWindow(e->pointerHwnd, e->stopRequested.load() ? SW_HIDE : SW_SHOWNOACTIVATE);
 }
 
 // ---------------------------------------------------------------------------
@@ -5709,6 +5722,15 @@ LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     switch (msg) {
+    case WM_DPICHANGED:
+        if (!e || hwnd != e->pointerHwnd) break;
+        // UpdateLayeredWindow may be in progress. Never apply the suggested rectangle:
+        // the intended physical point, not the previous window bounds, owns the centre.
+        if (e->ptrMode && IsWindowVisible(hwnd)) PostMessageW(hwnd, WM_APP_POINTER_DPI, 0, 0);
+        return 0;
+    case WM_APP_POINTER_DPI:
+        if (e && hwnd == e->pointerHwnd && e->ptrMode && IsWindowVisible(hwnd)) renderPointer(e);
+        return 0;
     case WM_TIMER:
         if (!e) break;
         if (wParam == IDT_HIGHLIGHT_PULSE) {
@@ -6091,7 +6113,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         HWND hwnd = CreateWindowExW(
             kOverlayExStyle | WS_EX_TRANSPARENT,
             L"LumiereOverlayFx", L"",
-            WS_POPUP, 0, 0, 44, 44,
+            WS_POPUP, 0, 0, 1, 1, // hidden placeholder; first render supplies the actual size
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
         );
         e->pointerHwnd = hwnd;
