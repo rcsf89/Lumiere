@@ -15,6 +15,7 @@
 #include "lumiere_provider_selection.h"
 #include "lumiere_pointer_layout.h"
 #include "lumiere_settings_presentation.h"
+#include "objective_progress.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -209,6 +210,9 @@ struct UiEngine {
     std::atomic<unsigned> queuedConfirmations{0};
     std::string pillTitle;
     std::string pillDetail;
+    LumiereObjectiveProgress objective;
+    bool showObjective = true; // optional, local to this process
+    std::atomic<unsigned long long> objectiveEpoch{0};
     std::string confirmId;
     std::string confirmSummary;
     std::string confirmRisk;
@@ -591,7 +595,11 @@ std::wstring wideFromUtf8(const std::string& text) {
     return wideFromUtf8(text.c_str());
 }
 
+void fenceObjective(UiEngine* e);
+
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
+    // All native Stop controls route through here on the UI thread, before Swift.
+    if (engine && actionId == 1) fenceObjective(engine);
     if (engine && !engine->stopRequested.load() && engine->callback) {
         engine->callback(actionId, payload ? payload : "", engine->callbackContext);
     }
@@ -2118,7 +2126,12 @@ const wchar_t* stateLabel(int state) {
     }
 }
 
+const wchar_t* objectiveCaption(UiEngine* e) {
+    return e->sessionAvailable && e->showObjective ? e->objective.caption(e->pillState) : nullptr;
+}
+
 std::wstring pillStateTitle(UiEngine* e) {
+    if (const auto* caption = objectiveCaption(e)) return caption;
     return e->pillTitle.empty() ? std::wstring(stateLabel(e->pillState)) : wideFromUtf8(e->pillTitle);
 }
 
@@ -2614,6 +2627,21 @@ bool renderPill(UiEngine* e) {
     return true;
 }
 
+void refreshObjective(UiEngine* e) {
+    if (!e->pillHwnd || !e->pillVisible.load() || e->pillState == 4) return;
+    const auto* caption = objectiveCaption(e);
+    SetWindowTextW(e->pillHwnd, caption ? caption : stateLabel(e->pillState));
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,e->pillHwnd,OBJID_WINDOW,CHILDID_SELF);
+    renderPill(e);
+}
+
+void fenceObjective(UiEngine* e) {
+    ++e->objectiveEpoch; // reject messages already queued before Stop/lock
+    e->objective.invalidate();
+    if (e->pillState == 8 && e->pillVisible.load()) hidePill(e);
+    else if (e->sessionAvailable) refreshObjective(e);
+}
+
 // The marks of an action leave with it: the highlight and where the pointer was going.
 void clearMarks(UiEngine* e) {
     e->hlVisible = false;
@@ -2632,6 +2660,7 @@ void hidePill(UiEngine* e) {
         KillTimer(e->pillHwnd, IDT_PILL_ANIM);
         KillTimer(e->pillHwnd, IDT_PILL_READ);
         ShowWindow(e->pillHwnd, SW_HIDE);
+        SetWindowTextW(e->pillHwnd,stateLabel(0));
     }
     e->pillVisible.store(false);
     e->pillHolding = false;
@@ -4912,6 +4941,7 @@ constexpr UINT ID_TRAY_HOTKEY_FIRST = 1015;
 constexpr UINT ID_TRAY_BAR_DARK = 1020;
 constexpr UINT ID_TRAY_BAR_SYSTEM = 1021;
 constexpr UINT ID_TRAY_BAR_LIGHT = 1022;
+constexpr UINT ID_TRAY_OBJECTIVE = 1060;
 struct ShortcutChoice { UINT mods,vk; const wchar_t* name; const char* wire; };
 constexpr ShortcutChoice kShortcutChoices[] = {
     { MOD_CONTROL|MOD_ALT,VK_SPACE,L"Ctrl+Alt+Espa\u00e7o (predefinido)","3,32" },
@@ -5024,6 +5054,8 @@ void showTrayMenu(UiEngine* e) {
             L"Atalho desactivado; o \u00edcone continua dispon\u00edvel" : L"Atalho global indispon\u00edvel");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir o Lumi\u00e8re");
     AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, L"Abrir os controlos de voz");
+    AppendMenuW(menu, MF_STRING | (e->showObjective ? MF_CHECKED : 0), ID_TRAY_OBJECTIVE,
+                L"Mostrar o progresso do pedido");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Defini\u00e7\u00f5es\u2026");
     AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Configura\u00e7\u00e3o inicial\u2026");
@@ -5145,6 +5177,7 @@ void showTrayMenu(UiEngine* e) {
         break;
     case ID_TRAY_ABRIR: showInvocationBar(e, 0); break;
     case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
+    case ID_TRAY_OBJECTIVE: e->showObjective = !e->showObjective; refreshObjective(e); break;
     case ID_TRAY_CONFIG:
     case ID_TRAY_ONBOARDING: {
         const HWND fg = GetForegroundWindow();
@@ -5810,6 +5843,8 @@ void setSessionAvailable(UiEngine* e, bool available) {
     // is going away; any later native denial is an obsolete request ID.
     if (changed) fireAction(e, 16, available ? "1" : "0");
     if (!available) {
+        fenceObjective(e);
+        if (e->pillState != 4 && e->pillVisible.load()) hidePill(e);
         closeTrainingPreview(e);
         if (e->pillState == 4 && !e->confirmId.empty()) finishPillDecision(e, 3);
     }
@@ -6307,6 +6342,20 @@ void lumiere_win_ui_stop(void* handle) {
     releaseEngine(e); // destruction is possible only when the UI thread has also returned from callbacks
 }
 
+void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn_uuid) {
+    auto* e = static_cast<UiEngine*>(handle);
+    if (!e || !turn_uuid || phase < 1 || phase > 5) return;
+    postCommand(e, [e, phase, id = std::string(turn_uuid), epoch = e->objectiveEpoch.load()] {
+        if (!e->sessionAvailable || epoch != e->objectiveEpoch.load()) return;
+        const auto* before = objectiveCaption(e);
+        if (!e->objective.accept(phase, id)) return;
+        // A newly admitted request must not inherit the previous turn's terminal notice.
+        if ((phase == 1 && e->pillHolding && e->pillState != 4) ||
+            (e->pillState == 8 && !e->objective.permitsCompletion())) hidePill(e);
+        else if (before != objectiveCaption(e)) refreshObjective(e);
+    });
+}
+
 void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
@@ -6315,6 +6364,7 @@ void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title
         // A generic status (even success) cannot dismiss a person's pending decision.
         if (state_code < 0 || state_code > 8 || state_code == 4 ||
             (e->pillState == 4 && e->pillVisible.load()) || (state_code == 0 && e->pillHolding)) return;
+        if (state_code == 8 && (!e->sessionAvailable || !e->objective.permitsCompletion())) return;
         if (state_code != 0) closeTrainingPreview(e);
         // A completion or idle notice must not cover an answer the person is reading.
         if ((state_code == 0 || state_code == 8) && e->answerComplete && e->answerVisible) return;
@@ -6330,7 +6380,8 @@ void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title
         e->pillDetail = detail;
         if (e->pillHwnd) {
             // Expose the state name but not private request/response text in the window title.
-            SetWindowTextW(e->pillHwnd,stateLabel(state_code));
+            const auto* safeCaption = objectiveCaption(e);
+            SetWindowTextW(e->pillHwnd,safeCaption ? safeCaption : stateLabel(state_code));
             NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,e->pillHwnd,OBJID_WINDOW,CHILDID_SELF);
             if (!renderPill(e)) return;
             UINT holdMs = state_code == 8 ? 1250 : e->pillHolding ? (state_code == 7 ? 6000 : 3000) : (state_code == 0 ? 1500 : 0);

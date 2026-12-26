@@ -211,6 +211,10 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_overlay_show($0, Int32(stateCode), title, detail) }
     }
 
+    fileprivate func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID) {
+        withHandle { lumiere_win_ui_objective_progress($0, event.rawValue, turnID.uuidString) }
+    }
+
     public func setAudioLevel(_ level: Float) {
         withHandle { lumiere_win_ui_overlay_set_audio_level($0, level) }
     }
@@ -310,7 +314,14 @@ public final class WindowsUIHost: @unchecked Sendable {
 /// In `headless` mode (or with no host) every visual call is a no-op, but
 /// `requestConfirmation` still suspends until resolved or expired so the
 /// coordinator's own timeout semantics are preserved.
-public final class WindowsOverlay: Overlay, @unchecked Sendable {
+public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchecked Sendable {
+    public func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID) {
+        lock.withLock {
+            guard !headless, sessionAvailable || event == .invalidated else { return }
+            host?.objectiveProgress(event, turnID: turnID)
+        }
+    }
+
     private let lock = NSLock()
     private let host: WindowsUIHost?
     private let headless: Bool

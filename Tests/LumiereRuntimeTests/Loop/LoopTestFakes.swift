@@ -558,7 +558,20 @@ actor FakeVoiceIO: VoiceIO {
 
 // MARK: - Fake Overlay for Loop
 
-actor LoopFakeOverlay: Overlay {
+final class LoopObjectiveProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(ObjectiveProgressEvent, UUID)] = []
+    func append(_ event: ObjectiveProgressEvent, _ turnID: UUID) {
+        lock.withLock { entries.append((event, turnID)) }
+    }
+    var events: [(ObjectiveProgressEvent, UUID)] { lock.withLock { entries } }
+}
+
+actor LoopFakeOverlay: Overlay, ObjectiveProgressDisplaying {
+    nonisolated let objective = LoopObjectiveProbe()
+    nonisolated func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: UUID) {
+        objective.append(event, turnID)
+    }
     enum ConfirmationBehavior: Sendable {
         case approve(delay: Duration = .zero)
         case deny(delay: Duration = .zero)

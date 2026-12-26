@@ -342,7 +342,22 @@ public actor SessionCoordinator {
     private var stateSequence: UInt64 = 0
 
     private var activeTurnID: UUID?
-    private var activeTurnGeneration: UInt64 = 0
+    private var activeTurnGeneration: UInt64 = 0 {
+        didSet {
+            // A Stop, physical interruption or replacement must also fence the summary.
+            if let id = activeTurnID { objectiveProgress(.invalidated, turnID: id) }
+        }
+    }
+
+    private func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: UUID) {
+        (dependencies.overlay as? any ObjectiveProgressDisplaying)?.objectiveProgress(event, turnID: turnID)
+    }
+
+    private func noteObjectiveBlocked(generation: UInt64) {
+        guard activeTurnGeneration == generation, let id = activeTurnID else { return }
+        activeTurnClock?.hadUnconfirmedAction = true
+        objectiveProgress(.blocked, turnID: id)
+    }
     private var activeTurnTask: Task<Void, Never>?
     /// Finals received so far. A held partial still being speculated when one arrives is dropped.
     private var finalTranscriptsReceived = 0
@@ -1417,6 +1432,7 @@ public actor SessionCoordinator {
             updatedClock.speechEndedAt = ContinuousClock().now
         }
         activeTurnClock = updatedClock
+        objectiveProgress(.began, turnID: turnID)
         latestPartialText = nil
 
         // Reuse only on exact final identity (RT3b-aligned): a partial that is merely a
@@ -2099,6 +2115,7 @@ public actor SessionCoordinator {
     ) async {
         defer {
             if activeTurnGeneration == generation {
+                objectiveProgress(.finished, turnID: turnID)
                 activeTurnTask = nil
                 activeTurnID = nil
                 activeTurnClock = nil
@@ -4355,6 +4372,7 @@ public actor SessionCoordinator {
                 let outcome: ActionOutcome = .failed(reason: DeletingKeyGuard.reason)
                 await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
                 await dependencies.eventBus.publish(.stepFinished(step, outcome))
+                noteObjectiveBlocked(generation: generation)
                 return .failure(reason: DeletingKeyGuard.reason, userMessage: DeletingKeyGuard.userMessage, refused: true)
             }
             deletingKeyLanding = landing
@@ -4440,6 +4458,7 @@ public actor SessionCoordinator {
             let outcome: ActionOutcome = .failed(reason: refusal.reason)
             await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
             await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            noteObjectiveBlocked(generation: generation)
             return .failure(reason: refusal.reason, userMessage: refusal.userMessage, refused: true)
         }
 
@@ -4463,6 +4482,7 @@ public actor SessionCoordinator {
             case .approved:
                 confirmedTransition = true
             case .declined:
+                noteObjectiveBlocked(generation: generation)
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
                 await dependencies.journal.record(
                     step: step,
@@ -4474,6 +4494,7 @@ public actor SessionCoordinator {
                 await presentNotice(Self.declinedMessage, generation: generation)
                 return .stopTurnCleanly
             case .expired:
+                noteObjectiveBlocked(generation: generation)
                 let skipped: ActionOutcome = .skipped(reason: "confirmation expired")
                 await dependencies.journal.record(
                     step: step,
@@ -4649,6 +4670,9 @@ public actor SessionCoordinator {
         case .wait, .moveMouse: break // positioning or waiting is not evidence that the requested job finished
         default:
             if executionResult.outcome == .success && executionResult.effectApplied {
+                if activeTurnClock?.appliedAction == false, let id = activeTurnID {
+                    objectiveProgress(.appliedLocally, turnID: id)
+                }
                 activeTurnClock?.appliedAction = true
             } else {
                 // Even if a planner later says "done", an incomplete batch is not evidence of full success.
@@ -5220,6 +5244,7 @@ public actor SessionCoordinator {
 
     /// Refuses `step` for safety: journal, events, the sentence on the pill and aloud, held as long as an error.
     private func refuseForSafety(_ step: ActionStep, reason: String, generation: UInt64) async -> StepFlowResult {
+        noteObjectiveBlocked(generation: generation)
         let code = LoopDiagnostics.blockCode(forMessage: reason)
         diagnose("step blocked action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.loggedOrigin) reason=\(code)")
         diagnose("interrupted source=safety reason=\(code)")
@@ -6067,6 +6092,7 @@ public actor SessionCoordinator {
         let outcome: ActionOutcome = .failed(reason: reason)
         await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
         await dependencies.eventBus.publish(.stepFinished(step, outcome))
+        noteObjectiveBlocked(generation: generation)
         diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=fastPath reason=openedAppNotInFront")
         return .failure(
             reason: reason,

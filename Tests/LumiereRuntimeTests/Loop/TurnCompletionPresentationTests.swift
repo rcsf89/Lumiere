@@ -18,8 +18,14 @@ struct TurnCompletionPresentationTests {
         let harness = LoopTestHarness(router: router)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
         #expect(await harness.coordinator.state == .idle)
+        let first = harness.overlay.objective.events
+        #expect(first.map { $0.0 } == [.began, .appliedLocally, .finished])
+        #expect(Set(first.map { $0.1 }).count == 1)
         #expect(await harness.overlay.completionCount == 1)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("outra tarefa"))
+        let second = Array(harness.overlay.objective.events.dropFirst(first.count))
+        #expect(second.map { $0.0 } == [.began, .finished])
+        #expect(second.first?.1 != first.first?.1)
         #expect(await harness.overlay.completionCount == 1)
         await harness.coordinator.stop()
         #expect(await harness.overlay.completionCount == 1)
@@ -35,6 +41,7 @@ struct TurnCompletionPresentationTests {
         let harness = LoopTestHarness(router: router, executor: executor)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Notas"))
         #expect(await executor.executedSteps.map(\.id) == [open.id])
+        #expect(!harness.overlay.objective.events.contains { $0.0 == .appliedLocally })
         #expect(await harness.overlay.completionCount == 0)
         await harness.coordinator.stop()
     }

@@ -214,6 +214,8 @@ void* lumiere_win_ui_start(int enable_shell, lumiere_win_ui_action_callback call
 void lumiere_win_ui_stop(void* handle);
 
 // state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error, 8=confirmed completion (never inferred from idle)
+// Only a closed phase and opaque local turn UUID; never request, step or reply text.
+void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn_uuid);
 void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8);
 void lumiere_win_ui_overlay_set_audio_level(void* handle, float level);
 // style: 0=outline, 1=fill, 2=pulse
