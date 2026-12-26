@@ -318,6 +318,7 @@ struct UiEngine {
     HWND micWindow=nullptr, micCombo=nullptr, micStatus=nullptr, micTest=nullptr, micOpen=nullptr;
     std::shared_ptr<MicrophoneCheckGate> micGate=std::make_shared<MicrophoneCheckGate>();
     std::shared_ptr<MicrophoneMeter> micMeter;
+    MicrophoneGesture micGesture;
     std::vector<std::string> micIDs;
     std::string micDraftID;
     bool micEdited=false;
@@ -603,8 +604,17 @@ std::wstring wideFromUtf8(const std::string& text) {
 }
 
 void fenceObjective(UiEngine* e);
+// The microphone dialog is defined below the native controls' helpers.
+void endMicrophoneCheck(UiEngine* e,const wchar_t* text);
+bool approvalMessageSourceAllowed(bool pointer);
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
+    if (engine && microphoneActionInvalidates(actionId,actionId==16 && payload && std::strcmp(payload,"0")==0)) {
+        // Synchronous cancellation on the UI thread, before the Swift action
+        // is enqueued (Stop also works when there is no active coordinator).
+        engine->micGate->invalidate();
+        endMicrophoneCheck(engine,L"Teste interrompido.");
+    }
     if (!engine || engine->stopRequested.load() || !engine->callback) return;
     if (actionId == 1 || actionId == 5 || actionId == 6) fenceObjective(engine);
     if (actionId == 5) {
@@ -6287,6 +6297,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
             if (IsDialogMessageW(e->reviewHwnd,&msg)) continue;
         }
         if (e->micWindow && (msg.hwnd==e->micWindow || IsChild(e->micWindow,msg.hwnd))) {
+            // Keep physical approving keys as input messages. IsDialogMessage
+            // can transform them into the denied synthetic BM_CLICK route.
+            if (msg.hwnd==e->micTest && (msg.message==WM_KEYDOWN || msg.message==WM_KEYUP) &&
+                (msg.wParam==VK_RETURN || msg.wParam==VK_SPACE)) { DispatchMessageW(&msg); continue; }
             if (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE) { closeMicrophoneWindow(e); continue; }
             if (IsDialogMessageW(e->micWindow,&msg)) continue;
         }

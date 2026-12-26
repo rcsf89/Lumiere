@@ -8,13 +8,22 @@ this also applies to upgrades without a stored endpoint. If an exact device is
 missing, other devices are never substituted. The local preference stores its
 stable WASAPI ID, not its display name. The ID is not in provider test forms.
 
-**Testar microfone** measures up to five seconds of local mono PCM16 RMS. The
+**Testar microfone** requires a hardware-classified click on the native button
+or Enter/Space while the button has focus. Programmatic button invocation
+cannot start capture. The native source check uses the same Windows origin
+and application input-marker policy as the confirmation review; trusted
+UIAccess software may also be classified as hardware (not a proof of identity).
+Stop, Esc and closing remain available without that start-only restriction.
+
+The test measures up to five seconds of local mono PCM16 RMS. The
 percentage is relative digital amplitude (not a calibrated sound-pressure
 measurement). Zero/silence differs from no frames, loss of a device and a busy
 capture lane. No sample data is retained, no speech is transcribed, no files
 are written and no provider is contacted by the meter. **Parar teste**, leaving
 or closing the window, changing devices, locking, a controller session/build
-or a settings save/test invalidate the measurement. No automatic resume. For
+or a settings save/test invalidate the measurement. The native shell's Stop
+also revokes the live test and any outstanding press before dispatching its
+callback, even when no controller session exists. No automatic resume. For
 initial testing, open settings before invoking any coordinator. **Voltar às
 Definições** returns to the unsaved draft.
 
@@ -33,6 +42,10 @@ Windows fixture, still check:
   devices, change the Windows default, unplug the selected device and re-open.
 - Denied privacy permissions, an occupied device, no frames, silence and
   different relative levels; ensure typed messages remain usable.
-- Stop/close, focus loss, lock, suspend, provider test/save and simultaneous
+- Fabricated WM_COMMAND/BM_CLICK, marked SendInput, repeated/modifier keys,
+  a denied/unfinished press and a revocation between down/up; the test must
+  remain stopped. Verify the intended physical mouse and keyboard gestures.
+- Native tray/pill Stop without foreground change, Stop/close, focus loss,
+  lock, suspend, provider test/save and simultaneous
   invocation before or during a diagnostic; no sound should reach transcription.
 - Real 100–200% DPI, keyboard/Narrator navigation and the five-second cutoff.

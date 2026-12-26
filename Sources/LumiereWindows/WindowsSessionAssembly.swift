@@ -1146,6 +1146,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Stops voice listening (and any active turn) back to idle.
     public func stopListening() async {
+        sessionLock.withLock {
+            uiHost?.setMicrophoneCheckEligible(false)
+            refreshMicrophoneCheckLocked()
+        }
         await currentSession()?.interrupt(source: .ui)
     }
 
@@ -1169,6 +1173,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Immediately interrupts the active turn or listening state.
     public func interrupt() async {
+        // Also fence a local diagnostic when Stop is requested through the
+        // assembly rather than the native Stop button.
+        sessionLock.withLock {
+            uiHost?.setMicrophoneCheckEligible(false)
+            refreshMicrophoneCheckLocked()
+        }
         await currentSession()?.interrupt(source: .ui)
     }
 

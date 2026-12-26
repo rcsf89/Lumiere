@@ -4,6 +4,7 @@
 constexpr UINT_PTR micTickID=4342;
 constexpr int micComboID=1'042, micTestID=1'043, micCloseID=1'044;
 void endMicrophoneCheck(UiEngine* e,const wchar_t* text) {
+    e->micGesture.clear();
     if (auto meter=std::move(e->micMeter)) meter->stop=true;
     if (e->micWindow) KillTimer(e->micWindow,micTickID);
     if (e->micTest) SetWindowTextW(e->micTest,L"Testar microfone");
@@ -46,13 +47,101 @@ void pollMicrophoneCheck(UiEngine* e) {
         L"Nível relativo: "+std::to_wstring(latest/100)+L","+std::to_wstring((latest/10)%10)+std::to_wstring(latest%10)+L" %.";
     SetWindowTextW(e->micStatus,text.c_str());
 }
+bool microphoneButtonReady(UiEngine* e,HWND hwnd) {
+    return e && e->micWindow && hwnd==e->micTest && e->sessionAvailable &&
+        !e->stopRequested.load() && IsWindowVisible(e->micWindow) && IsWindowVisible(hwnd) &&
+        IsWindowEnabled(hwnd) && GetForegroundWindow()==e->micWindow;
+}
+
+void beginMicrophoneCheck(UiEngine* e,unsigned long long grant) {
+    // All callers have already proved physical input. Never mint a fresh
+    // ticket here: lock/revocation crossing the gesture invalidates it.
+    if (!microphoneButtonReady(e,e->micTest) || e->micGate->epoch.load()!=grant || !(grant&1)) {
+        SetWindowTextW(e->micStatus,L"Termina a sessão ativa antes de testar."); return;
+    }
+    auto idx=SendMessageW(e->micCombo,CB_GETCURSEL,0,0);
+    if (idx<0 || static_cast<size_t>(idx)>=e->micIDs.size() ||
+        e->micDraftID.empty() || e->micIDs[idx]!=e->micDraftID) {
+        SetWindowTextW(e->micStatus,L"Escolhe um microfone antes de testar."); return;
+    }
+    e->micMeter=lumiereStartMicrophoneMeter(e->micGate,e->micDraftID,grant);
+    if (!e->micMeter || !SetTimer(e->micWindow,micTickID,125,nullptr)) {
+        endMicrophoneCheck(e,L"Teste indisponível."); return;
+    }
+    SetWindowTextW(e->micTest,L"Parar teste");
+    SetWindowTextW(e->micStatus,L"A aguardar amostras. Fala para o microfone.");
+}
+
+// Match the confirmation review's hardware-origin and own-input-marker
+// check. UIA/MSAA can find/focus the ordinary native control, but cannot
+// invoke it to start capture. Stop remains accessible without this check.
+LRESULT CALLBACK microphoneTestProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR subclass,DWORD_PTR ref) {
+    auto* e=reinterpret_cast<UiEngine*>(ref);
+    if (msg==WM_NCDESTROY) {
+        e->micGesture.clear();
+        RemoveWindowSubclass(hwnd,microphoneTestProc,subclass);
+        return DefSubclassProc(hwnd,msg,wp,lp);
+    }
+    if (!e->micWindow || hwnd!=e->micTest) return DefSubclassProc(hwnd,msg,wp,lp);
+    if (msg==BM_CLICK) {
+        if (e->micMeter) endMicrophoneCheck(e,L"Teste parado.");
+        return 0;
+    }
+    if (msg==WM_CANCELMODE || msg==WM_CAPTURECHANGED || msg==WM_KILLFOCUS) e->micGesture.clear();
+    if (msg==WM_KEYDOWN && (wp==VK_RETURN || wp==VK_SPACE)) {
+        if ((static_cast<ULONG_PTR>(lp)&(1ULL<<30))!=0) return 0;
+        if (e->micMeter) endMicrophoneCheck(e,L"Teste parado.");
+        else {
+            auto grant=e->micGate->epoch.load();
+            const bool ready=microphoneButtonReady(e,hwnd) && GetFocus()==hwnd;
+            const bool repeat=(static_cast<ULONG_PTR>(lp)&(1ULL<<30))!=0;
+            const bool modified=(GetKeyState(VK_CONTROL)&0x8000) || (GetKeyState(VK_MENU)&0x8000);
+            e->micGesture.clear();
+            if (MicrophoneGesture::key(grant,approvalMessageSourceAllowed(false),ready,repeat,modified))
+                beginMicrophoneCheck(e,grant);
+            else if (ready && !(grant&1)) SetWindowTextW(e->micStatus,L"Termina a sessão ativa antes de testar.");
+        }
+        return 0;
+    }
+    if ((msg==WM_KEYUP || msg==WM_CHAR) && (wp==VK_SPACE || wp==VK_RETURN)) return 0;
+    if (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK) {
+        e->micGesture.clear();
+        const auto grant=e->micGate->epoch.load();
+        const bool hardware=approvalMessageSourceAllowed(true);
+        // An ordinary native click/accessible invoke is still allowed to Stop.
+        if (e->micMeter) return DefSubclassProc(hwnd,msg,wp,lp);
+        // Standard button processing may first bring focus to itself, but
+        // may not start capture; require genuine hardware for the down.
+        RECT client{}; GetClientRect(hwnd,&client);
+        POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        const bool ready=microphoneButtonReady(e,hwnd) && PtInRect(&client,point);
+        e->micGesture.down(grant,hardware,ready);
+        if (!hardware || !ready || !(grant&1)) {
+            if (hardware && ready && !(grant&1)) SetWindowTextW(e->micStatus,L"Termina a sessão ativa antes de testar.");
+            return 0;
+        }
+    }
+    if (msg==WM_LBUTTONUP && !e->micMeter) {
+        const auto grant=e->micGate->epoch.load();
+        RECT client{}; GetClientRect(hwnd,&client);
+        POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        const bool ready=microphoneButtonReady(e,hwnd) && PtInRect(&client,point) && GetCapture()==hwnd;
+        const bool approved=e->micGesture.up(grant,approvalMessageSourceAllowed(true),ready);
+        // Finish the button's internal mouse/capture handling before starting.
+        // Any BN_CLICKED emitted by default processing has no approving route.
+        auto result=DefSubclassProc(hwnd,msg,wp,lp);
+        if (approved) beginMicrophoneCheck(e,grant);
+        return result;
+    }
+    return DefSubclassProc(hwnd,msg,wp,lp);
+}
 LRESULT CALLBACK microphoneWindowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     auto* e=reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if (!e) return DefWindowProcW(hwnd,msg,wp,lp);
     if (msg==WM_TIMER && wp==micTickID) { pollMicrophoneCheck(e); return 0; }
-    if (msg==WM_ACTIVATE && LOWORD(wp)==WA_INACTIVE && e->micMeter)
+    if (msg==WM_ACTIVATE && LOWORD(wp)==WA_INACTIVE)
         endMicrophoneCheck(e,L"Teste parado ao sair desta janela.");
-    if (msg==WM_SHOWWINDOW && !wp && e->micMeter) endMicrophoneCheck(e,L"Teste parado.");
+    if (msg==WM_SHOWWINDOW && !wp) endMicrophoneCheck(e,L"Teste parado.");
     if (msg==WM_COMMAND) {
         const auto id=LOWORD(wp), code=HIWORD(wp);
         auto control=reinterpret_cast<HWND>(lp);
@@ -64,19 +153,12 @@ LRESULT CALLBACK microphoneWindowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             }
             return 0;
         }
-        if (id==micTestID && code==BN_CLICKED && control==e->micTest) {
-            if (e->micMeter) { endMicrophoneCheck(e,L"Teste parado."); return 0; }
-            if (!e->sessionAvailable || e->stopRequested.load() || !(e->micGate->epoch.load()&1) ||
-                GetForegroundWindow()!=hwnd || !IsWindowVisible(hwnd)) {
-                SetWindowTextW(e->micStatus,L"Termina a sessão ativa antes de testar."); return 0;
-            }
-            if (e->micDraftID.empty()) { SetWindowTextW(e->micStatus,L"Escolhe um microfone antes de testar."); return 0; }
-            e->micMeter=lumiereStartMicrophoneMeter(e->micGate,e->micDraftID);
-            if (!e->micMeter || !SetTimer(hwnd,micTickID,125,nullptr)) {
-                endMicrophoneCheck(e,L"Teste indisponível."); return 0;
-            }
-            SetWindowTextW(e->micTest,L"Parar teste");
-            SetWindowTextW(e->micStatus,L"A aguardar amostras. Fala para o microfone."); return 0;
+        if (id==micTestID) {
+            // Native control invocation and a fabricated parent WM_COMMAND
+            // may stop a running check, but can never start it.
+            if (code==BN_CLICKED && control==e->micTest && e->micMeter)
+                endMicrophoneCheck(e,L"Teste parado.");
+            return 0;
         }
         if ((id==micCloseID && code==BN_CLICKED) || id==IDCANCEL) { DestroyWindow(hwnd); return 0; }
     }
@@ -128,7 +210,8 @@ void openMicrophoneWindow(UiEngine* e) {
         if(index<0 || static_cast<size_t>(index)!=e->micIDs.size()) return false;
         e->micIDs.push_back(id); return true;
     };
-    bool ok=e->micCombo && add("",L"Sem microfone (só texto)") && add("@default",L"Predefinido do Windows (comunicações)");
+    bool ok=e->micCombo && e->micStatus && e->micTest &&
+        SetWindowSubclass(e->micTest,microphoneTestProc,7,reinterpret_cast<DWORD_PTR>(e)) && add("",L"Sem microfone (só texto)") && add("@default",L"Predefinido do Windows (comunicações)");
     auto endpoints=lumiereCaptureEndpoints();
     std::sort(endpoints.begin(),endpoints.end(),[](const auto& a,const auto& b){
         return a.name==b.name ? a.id<b.id : a.name<b.name;
