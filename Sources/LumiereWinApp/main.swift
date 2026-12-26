@@ -14,6 +14,10 @@ import LumiereProviders
 import LumiereRuntime
 import LumiereWindows
 
+if let result = PackageStartupProbe.runIfRequested(CommandLine.arguments) {
+    exit(result)
+}
+
 enablePerMonitorV2DPIAwareness()
 
 // Single instance: the mutex stays alive for the process lifetime, so a

@@ -42,6 +42,8 @@ Previously one local runtime was enough for this Swift preflight: an image with 
 
 For each attempt record the image ID, revision ID, versioned tool manifest, independent hashes, authorised actions, observed network state and results, separating build, test and any packaging steps. Mark fields without evidence NOT TESTED or BLOCKED.
 
+Once both independent hashes and the exact source revision are verified, see the [packaged startup probe](../WINDOWS-PACKAGE-STARTUP-QA.md) for two separately authorised offline VM checks: first the staged executable, then the clean installation. The read-only verifier and packager never run this probe.
+
 ## 3. Future signing: independent review, no keys or automatic network access
 
 Installing certificates, signing and distribution are not yet authorised. Only after separate approval for a signed release, receive the signed artefact through an authorised channel. Obtain a **new** post-signing SHA-256 and the expected publisher/certificate identity independently. Do not reuse the unsigned candidate's hash after modification. Before distribution, verify Authenticode on both the shipped executable and installer, the publisher chain and timestamp under a trusted policy. If offline inspection lacks chain or revocation data, mark it **BLOCKED**. Do not restore network access, disable validation, SmartScreen or Defender, or install a root certificate to force a pass.
