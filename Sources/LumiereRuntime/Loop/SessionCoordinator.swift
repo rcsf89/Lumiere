@@ -549,6 +549,7 @@ public actor SessionCoordinator {
     /// The last journal entry when the current turn began; nil when the journal was empty. What the planner is
     /// shown as done is only what came after it (`currentTurnHistory`).
     private var turnJournalBaseline: UUID?
+    private var journalAdmission: ActionJournalAdmission?
     /// What the clause this request goes on with already did (`Transcript.continuesLastAction`).
     private var turnStepsDoneWhileSpeaking: [Action] = []
     /// The local steps this turn did.
@@ -729,7 +730,7 @@ public actor SessionCoordinator {
         openingVoice = (attempt, nil)
         defer { if openingVoice?.id == attempt { openingVoice = nil } }
         invalidateTerminalCleanups()
-        activeTurnGeneration &+= 1
+        advanceTurnGeneration()
         endVerification()
         lastInterruptedGeneration = nil
         interruptedResetTask?.cancel()
@@ -983,7 +984,7 @@ public actor SessionCoordinator {
         warmUpTask?.cancel()
         warmUpTask = nil
 
-        activeTurnGeneration &+= 1
+        advanceTurnGeneration()
         endVerification()
         lastInterruptedGeneration = activeTurnGeneration
         // A plan drafted for a request that stops here is never used; without waiting for its end.
@@ -1307,8 +1308,6 @@ public actor SessionCoordinator {
             return
         }
 
-        // Admit the replacement before suspending for the declined-question audit.
-        var declinedByCorrection: ActionStep?
         // 2. Check pending confirmation rule ("sim"/"não") BEFORE treating a final utterance as barge-in.
         if let pending = pendingConfirmation {
             let questionGeneration = activeTurnGeneration
@@ -1377,11 +1376,14 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: "notByVoice")
                 return
             case .bargeIn:
-                // This is a new request, never consent. Claim the old question
-                // without awaiting the journal; a newer correction must not be
-                // overtaken because an older audit write finished later.
+                // A correction is never consent. Do not retain a superseded
+                // confirmation as a step in the replacement's planner history.
+                // Revoke immediately even if the remaining phrase is Stop.
+                if journalAdmission == nil {
+                    journalAdmission = ActionJournalAdmission(sessionActive: dependencies.isSessionActive)
+                }
+                journalAdmission?.revoke()
                 activeTurnTask?.cancel()
-                declinedByCorrection = pending.request.step
                 resolvePendingConfirmation(.declined)
             }
         }
@@ -1398,7 +1400,6 @@ public actor SessionCoordinator {
             } else if state == .idle {
                 await endRequestWithNothingToDo()
             }
-            if let declinedByCorrection { recordDeclinedCorrection(declinedByCorrection) }
             return
         }
 
@@ -1435,7 +1436,7 @@ public actor SessionCoordinator {
         warmUpTask?.cancel()
         warmUpTask = nil
 
-        activeTurnGeneration &+= 1
+        advanceTurnGeneration()
         let generation = activeTurnGeneration
         let previousTurnTask = activeTurnTask
         // Stop queued steps now, not after the successor's first async event.
@@ -1468,7 +1469,6 @@ public actor SessionCoordinator {
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
-        if let declinedByCorrection { recordDeclinedCorrection(declinedByCorrection) }
         let turnTask = Task { [weak self] in
             guard let self else { return }
             await OpenCodeSession.$conversationID.withValue(continuedQuestion?.openCodeConversationID ?? clock.openCodeConversationID) {
@@ -2126,17 +2126,38 @@ public actor SessionCoordinator {
         return update
     }
 
-    private func recordDeclinedCorrection(_ step: ActionStep) {
-        // Keep the original step ID in the session's journal; never emit a
-        // late stepFinished event into a replacement's UI, nor make its root
-        // (or a cancellation) depend on an audit actor making progress.
-        let journal = dependencies.journal
-        let sessionActive = dependencies.isSessionActive
-        Task {
-            guard sessionActive() else { return }
-            await journal.record(step: step, outcome: .skipped(reason: "confirmation declined"),
-                                 duration: .zero, effectApplied: false)
+    // The permit is revoked synchronously on every turn handoff, before
+    // the successor can establish its journal baseline. Do not retain it
+    // past watchdog expiry or admit a write for an already retired session.
+    private func advanceTurnGeneration() {
+        journalAdmission?.revoke()
+        journalAdmission = nil
+        activeTurnGeneration &+= 1
+    }
+
+    private func journalPermit(_ generation: UInt64) -> ActionJournalAdmission? {
+        guard !Task.isCancelled, activeTurnGeneration == generation,
+              !expiredTurnGenerations.contains(generation), dependencies.isSessionActive() else { return nil }
+        if journalAdmission == nil {
+            journalAdmission = ActionJournalAdmission(sessionActive: dependencies.isSessionActive)
         }
+        return journalAdmission
+    }
+
+    private func recordTurnStep(generation: UInt64, step: ActionStep, outcome: ActionOutcome,
+                                duration: Duration, interruptSource: InterruptSource? = nil,
+                                effectApplied: Bool? = nil) async {
+        guard let admission = journalPermit(generation) else { return }
+        await dependencies.journal.recordIfAdmitted(admission, step: step, outcome: outcome, duration: duration,
+                                                    interruptSource: interruptSource, effectApplied: effectApplied)
+    }
+
+    private func recordTurnResult(_ result: ActionExecutionResult, generation: UInt64) async {
+        guard let admission = journalPermit(generation) else { return }
+        await dependencies.journal.recordIfAdmitted(admission, step: result.step, outcome: result.outcome,
+            duration: result.duration, interruptSource: result.interruptSource,
+            previousValue: result.previousValue, effectApplied: result.effectApplied,
+            inputLevel: result.inputLevel, openedApplication: result.openedApplication)
     }
 
     // MARK: - Root Turn Execution
@@ -2310,6 +2331,8 @@ public actor SessionCoordinator {
               activeTurnGeneration == generation,
               activeTurnTask != nil else { return }
         expiredTurnGenerations.insert(generation)
+        journalAdmission?.revoke()
+        journalAdmission = nil
         activeTurnTask?.cancel()
     }
 
@@ -2356,7 +2379,9 @@ public actor SessionCoordinator {
             await dependencies.router.cancelSpeculation()
             turnStepsDoneWhileSpeaking = turnLocalSteps
         } else {
-            turnJournalBaseline = await dependencies.journal.entries().last?.id
+            let baseline = await dependencies.journal.entries().last?.id
+            guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return }
+            turnJournalBaseline = baseline
             turnStepsDoneWhileSpeaking = []
             turnLocalSteps = []
         }
@@ -2803,7 +2828,7 @@ public actor SessionCoordinator {
                 if !confirmed {
                     diagnose("step refused action=press reason=tabNotConfirmedInFront")
                     let outcome: ActionOutcome = .failed(reason: "Tab asked to close is not confirmed in front")
-                    await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                    await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
                     await dependencies.eventBus.publish(.stepFinished(step, outcome))
                     launchDetachedTeardownIfActive(generation: generation)
                     await presentFailure(SpokenMessages.tabNotConfirmed(), generation: generation)
@@ -2833,7 +2858,7 @@ public actor SessionCoordinator {
                 // M8: a batch has no new round to make the item first; nothing is written into the one open.
                 diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.origin.rawValue) reason=newItemNotCreated; batch stopped")
                 let outcome: ActionOutcome = .failed(reason: Self.newItemNotCreatedReason)
-                await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
                 await dependencies.eventBus.publish(.stepFinished(step, outcome))
                 launchDetachedTeardownIfActive(generation: generation)
                 await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation)
@@ -3459,7 +3484,7 @@ public actor SessionCoordinator {
                             let verb = LoopDiagnostics.verb(of: step.action)
                             turnRefusedOpenItem = openItem
                             let outcome: ActionOutcome = .failed(reason: Self.newItemNotCreatedReason)
-                            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                            await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
                             await dependencies.eventBus.publish(.stepFinished(step, outcome))
                             guard activeTurnGeneration == generation else { return }
                             guard !newItemRepairUsed, let kind = turnRequestedNewItem else {
@@ -4316,7 +4341,7 @@ public actor SessionCoordinator {
         } catch {
             let reason = "Invalid action: \(String(describing: error))"
             let outcome: ActionOutcome = .failed(reason: reason)
-            await dependencies.journal.record(
+            await recordTurnStep(generation: generation,
                 step: step,
                 outcome: outcome,
                 duration: .zero,
@@ -4385,7 +4410,7 @@ public actor SessionCoordinator {
             guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
             let reason = Self.describeValidationError(error)
             let outcome: ActionOutcome = .failed(reason: reason)
-            await dependencies.journal.record(
+            await recordTurnStep(generation: generation,
                 step: step,
                 outcome: outcome,
                 duration: .zero,
@@ -4427,7 +4452,7 @@ public actor SessionCoordinator {
                 diagnose("step refused action=press reason=deletingKeyOffSubject subject="
                     + (turnSubject == nil ? "none" : "notFocusedOrSelected"))
                 let outcome: ActionOutcome = .failed(reason: DeletingKeyGuard.reason)
-                await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+                await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
                 await dependencies.eventBus.publish(.stepFinished(step, outcome))
                 noteObjectiveBlocked(generation: generation)
                 return .failure(reason: DeletingKeyGuard.reason, userMessage: DeletingKeyGuard.userMessage, refused: true)
@@ -4513,7 +4538,7 @@ public actor SessionCoordinator {
         if !Self.isBlock(decision), let refusal = (seenButCut ? StepRefusal.unseenElement(at: step.action) : nil)
             ?? StepRefusal.check(step.action, target: approvedTarget, application: gateContext.focusedApp) {
             let outcome: ActionOutcome = .failed(reason: refusal.reason)
-            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
             await dependencies.eventBus.publish(.stepFinished(step, outcome))
             noteObjectiveBlocked(generation: generation)
             return .failure(reason: refusal.reason, userMessage: refusal.userMessage, refused: true)
@@ -4541,7 +4566,7 @@ public actor SessionCoordinator {
             case .declined:
                 noteObjectiveBlocked(generation: generation)
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
-                await dependencies.journal.record(
+                await recordTurnStep(generation: generation,
                     step: step,
                     outcome: skipped,
                     duration: .zero,
@@ -4553,7 +4578,7 @@ public actor SessionCoordinator {
             case .expired:
                 noteObjectiveBlocked(generation: generation)
                 let skipped: ActionOutcome = .skipped(reason: "confirmation expired")
-                await dependencies.journal.record(
+                await recordTurnStep(generation: generation,
                     step: step,
                     outcome: skipped,
                     duration: .zero,
@@ -4673,8 +4698,8 @@ public actor SessionCoordinator {
         executionClaims.remove(executionClaim)
         guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
             // An action handed to the executor cannot be recalled here. Its
-            // actual result is audit evidence, not progress for the replacement.
-            if dependencies.isSessionActive() { await dependencies.journal.record(executionResult) }
+            // late result is deliberately not retained in the planner journal:
+            // a new turn must not claim its effect or use it for an undo.
             return .stopTurnInterrupted
         }
         if configuration.requireVerifiedActionWindow, activeTurnGeneration == generation,
@@ -4697,8 +4722,9 @@ public actor SessionCoordinator {
         }
         await emitTiming(stage: .actionFinished, detail: Self.outcomeDetail(for: executionResult.outcome))
 
-        // 4. Record in journal regardless of outcome.
-        await dependencies.journal.record(executionResult)
+        // 4. Record in journal regardless of outcome, but only while the
+        // original permit is valid at the exact append (not just pre-await).
+        await recordTurnResult(executionResult, generation: generation)
         guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
             return .stopTurnInterrupted
         }
@@ -5323,7 +5349,7 @@ public actor SessionCoordinator {
         diagnose("step blocked action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.loggedOrigin) reason=\(code)")
         diagnose("interrupted source=safety reason=\(code)")
         let skipped: ActionOutcome = .skipped(reason: reason)
-        await dependencies.journal.record(
+        await recordTurnStep(generation: generation,
             step: step,
             outcome: skipped,
             duration: .zero,
@@ -5887,7 +5913,9 @@ public actor SessionCoordinator {
     /// repeat them", so showing it what an earlier turn did made a repeated request look done already, and
     /// the planner answered `done` with nothing done (the field log, 20/12/2026). The journal itself keeps
     /// everything; only what the planner is shown is scoped.
-    private func currentTurnHistory() async -> [JournalEntry] {
+    // Internal so the correction regression can assert the exact planner input
+    // while a replacement route is parked after establishing its baseline.
+    func currentTurnHistory() async -> [JournalEntry] {
         let entries = await dependencies.journal.entries()
         // The baseline entry gone means the journal dropped it for age: everything left is newer.
         guard let baseline = turnJournalBaseline, let index = entries.lastIndex(where: { $0.id == baseline }) else {
@@ -6164,7 +6192,7 @@ public actor SessionCoordinator {
         }
         let reason = "Opened application not in front"
         let outcome: ActionOutcome = .failed(reason: reason)
-        await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+        await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
         await dependencies.eventBus.publish(.stepFinished(step, outcome))
         noteObjectiveBlocked(generation: generation)
         diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=fastPath reason=openedAppNotInFront")
@@ -6508,7 +6536,7 @@ public actor SessionCoordinator {
     // Internal so the generation handoff can be tested independently of executor/watchdog scheduling.
     func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
         guard !hasStopped, activeTurnGeneration == generation else { return }
-        activeTurnGeneration &+= 1
+        advanceTurnGeneration()
         let interruptedGeneration = activeTurnGeneration
         endVerification()
         interruptedResetTask?.cancel()
@@ -6548,7 +6576,7 @@ public actor SessionCoordinator {
     }
 
     private func cancelActiveTurnAndWait() async {
-        activeTurnGeneration &+= 1
+        advanceTurnGeneration()
         endVerification()
         let task = activeTurnTask
         activeTurnTask = nil

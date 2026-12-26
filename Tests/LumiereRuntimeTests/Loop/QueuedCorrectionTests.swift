@@ -56,29 +56,42 @@ struct QueuedCorrectionTests {
         await h.coordinator.stop()
     }
 
-    @Test("A late completion of an already-dispatched action is not progress for the replacement")
+    @Test("A late completion after replacement baseline belongs neither to its history nor to undo")
     func lateExecutorResultCannotContinueOldPlan() async {
         let a = LoopTestFixtures.step(.wait(milliseconds: 1))
         let queued = LoopTestFixtures.step(.wait(milliseconds: 2))
         let c = LoopTestFixtures.step(.wait(milliseconds: 3))
-        let latch = LoopLatch()
+        let executionLatch = LoopLatch(), replacementRouteLatch = LoopLatch()
         let executor = FakeStepExecutor(customHandler: { step in
-            if step.id == a.id { await latch.enterAndWait() } // ignored cancellation
+            if step.id == a.id { await executionLatch.enterAndWait() } // ignored cancellation
             return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
         })
         let router = FakeTurnRouter { transcript, _ in
-            .local(steps: transcript.text == "pedido inicial" ? [a, queued] : [c])
+            if transcript.text == "pedido inicial" { return .local(steps: [a, queued]) }
+            // Routing occurs after the replacement's own journal baseline.
+            await replacementRouteLatch.enterAndWait()
+            return .local(steps: [c])
         }
         let h = LoopTestHarness(router: router, executor: executor)
         await h.coordinator.handleTranscript(LoopTestFixtures.transcript("pedido inicial", locale: "pt-PT"))
-        #expect(await latch.waitUntilEntered())
+        #expect(await executionLatch.waitUntilEntered())
         await h.coordinator.handleTranscript(LoopTestFixtures.transcript("faz a alternativa", locale: "pt-PT"))
-        await latch.open()
+        #expect(await replacementRouteLatch.waitUntilEntered())
+        // Deliberately release A only AFTER C's route and baseline exist.
+        await executionLatch.open()
+        #expect(await waitUntil { await !h.coordinator.isCurrentlyExecutingStep })
+        #expect(await h.coordinator.currentTurnHistory().isEmpty)
+        #expect(await h.journal.entries().isEmpty)
+        #expect(await h.journal.lastUndoable() == nil)
+        #expect(await router.routedContexts.last?.history.isEmpty == true)
+        await replacementRouteLatch.open()
         #expect(await waitUntil {
             let executing = await h.coordinator.isCurrentlyExecutingStep
             let ids = await executor.executedSteps.map(\.id)
             return !executing && ids == [a.id, c.id]
         })
+        #expect(await waitUntil { await h.journal.entries().map(\.stepID) == [c.id] })
+        #expect(await h.coordinator.currentTurnHistory().map(\.stepID) == [c.id])
         await h.coordinator.stop()
     }
 

@@ -8,6 +8,28 @@ private func makeJournalStep(_ action: Action) -> ActionStep {
 
 @Suite("ActionJournal")
 struct ActionJournalTests {
+    @Test("Retired journal admission cannot repopulate history or undo after purge")
+    func revokedAdmissionCannotAppendAfterClear() async {
+        let journal = ActionJournal()
+        let old = ActionJournalAdmission(sessionActive: { true })
+        let first = makeJournalStep(.wait(milliseconds: 1))
+        #expect(await journal.recordIfAdmitted(old, step: first, outcome: .success, duration: .zero) != nil)
+        old.revoke()
+        await journal.clear()
+        let stale = makeJournalStep(.setValue(ElementID(rawValue: "e10"), value: "fixture-new"))
+        #expect(await journal.recordIfAdmitted(old, step: stale, outcome: .success, duration: .zero,
+                                                previousValue: "fixture-old") == nil)
+        #expect(await journal.entries().isEmpty)
+        #expect(await journal.lastUndoable() == nil)
+        let revokedSession = ActionJournalAdmission(sessionActive: { false })
+        #expect(await journal.recordIfAdmitted(revokedSession, step: stale, outcome: .success,
+                                                duration: .zero) == nil)
+        let fresh = ActionJournalAdmission(sessionActive: { true })
+        let next = makeJournalStep(.wait(milliseconds: 2))
+        #expect(await journal.recordIfAdmitted(fresh, step: next, outcome: .success, duration: .zero) != nil)
+        #expect(await journal.entries().map(\.stepID) == [next.id])
+    }
+
     @Test func setValueWithPreviousValueIsUndoableWithoutExposingValue() async throws {
         let journal = ActionJournal()
         let element = ElementID(rawValue: "e10")

@@ -265,10 +265,10 @@ struct SessionCoordinatorR4Tests {
         await harness.coordinator.stop()
     }
 
-    // MARK: Item 3d — declined record survives barge-in
+    // MARK: Item 3d — replacement refuses the old action without attributing it to the new turn
 
-    @Test("Compound phrase declines with a journal record and starts a new turn")
-    func declinedRecordSurvivesBargeIn() async {
+    @Test("Compound phrase refuses the old action and starts a fresh journal scope")
+    func declinedCorrectionDoesNotEnterNewHistory() async {
         let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .medium)
         let gate = FakeStepGate { step, _ in
             if case .wait = step.action { return .allow }
@@ -303,15 +303,14 @@ struct SessionCoordinatorR4Tests {
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("sim, mas apaga tudo primeiro"))
         await turn.value
-        // Awaited, not guessed at with a sleep: the declined record is written a tick after the turn ends.
-        _ = await waitUntil {
-            let declined = await harness.journal.entries().map(\.outcome).contains(.skipped(reason: "confirmation declined"))
+        #expect(await waitUntil {
+            let entries = await harness.journal.entries()
             let executed = await executor.executedSteps
-            return declined && !executed.isEmpty
-        }
+            return !entries.isEmpty && !executed.isEmpty
+        })
 
-        let outcomes = await harness.journal.entries().map(\.outcome)
-        #expect(outcomes.contains(.skipped(reason: "confirmation declined")))
+        #expect(await harness.journal.entries().allSatisfy { $0.stepID != step.id })
+        #expect(await harness.coordinator.currentTurnHistory().allSatisfy { $0.stepID != step.id })
         #expect(await executor.executedSteps.map(\.action) == [.wait(milliseconds: 1)])
         await harness.coordinator.stop()
     }

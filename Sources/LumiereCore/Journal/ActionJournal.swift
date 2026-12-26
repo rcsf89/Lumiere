@@ -1,5 +1,30 @@
 import Foundation
 
+/// A turn-owned write permit shared across the coordinator and journal actors.
+/// Revocation serializes with the synchronous append; a correction either sees
+/// an already committed entry in its baseline or excludes it entirely.
+/// It never waits on an async observer/executor or holds a lock across await.
+public final class ActionJournalAdmission: @unchecked Sendable {
+    private let lock = NSLock()
+    private var live = true
+    private let sessionActive: @Sendable () -> Bool
+
+    public init(sessionActive: @escaping @Sendable () -> Bool) {
+        self.sessionActive = sessionActive
+    }
+
+    public func revoke() {
+        lock.withLock { live = false }
+    }
+
+    fileprivate func commit<T>(_ body: () -> T) -> T? {
+        lock.withLock {
+            guard live, !Task.isCancelled, sessionActive() else { return nil }
+            return body()
+        }
+    }
+}
+
 /// How a recorded action can be undone, if at all.
 ///
 /// Any previous field value needed for `restoreValue` is stored strictly in memory inside
@@ -299,6 +324,27 @@ public actor ActionJournal {
 
         evictIfNeeded()
         return entry
+    }
+
+    /// A coordinator write is allowed only while its original turn and
+    /// session are admitted, including after the actor hop to this journal.
+    @discardableResult
+    public func recordIfAdmitted(
+        _ admission: ActionJournalAdmission,
+        step: ActionStep,
+        outcome: ActionOutcome,
+        duration: Duration,
+        interruptSource: InterruptSource? = nil,
+        previousValue: String? = nil,
+        effectApplied: Bool? = nil,
+        inputLevel: InputLevel? = nil,
+        openedApplication: AppRef? = nil
+    ) -> JournalEntry? {
+        admission.commit {
+            record(step: step, outcome: outcome, duration: duration, interruptSource: interruptSource,
+                   previousValue: previousValue, effectApplied: effectApplied, inputLevel: inputLevel,
+                   openedApplication: openedApplication)
+        }
     }
 
     /// Counts since the last clear, even if detailed journal entries have been evicted.
