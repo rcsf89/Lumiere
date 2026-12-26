@@ -111,13 +111,17 @@ private final class DesktopShell: Sendable {
                          work: @escaping @Sendable (WindowsSessionAssembly?, WindowsExplicitActivationTicket) async -> Bool) {
         let epoch = existingAssembly.currentEpoch
         guard let ticket = admission.beginReal(operation) else { return }
+        // The native callback has a temporary microphone fence. Retain a
+        // balanced lease before it returns, through every asynchronous exit.
+        host.microphoneCheckAction(true)
         // Capture at native admission, not when the asynchronous work starts.
         // The assembly verifies this outside its locks, then keeps its own
         // availability epoch across every await of the explicit activation.
         let activation = WindowsExplicitActivationTicket(epoch: epoch) { [mirror = existingAssembly, gate = admission] expected in
             gate.acceptsRealWork(ticket) && mirror.acceptsActivation(epoch: expected)
         }
-        Task { [slot = realSession, gate = admission] in
+        Task { [slot = realSession, gate = admission, host = self.host] in
+            defer { host.microphoneCheckAction(false) }
             // Admitted before a lock fence but not yet run: do not create
             // the assembly or start work while the session is unavailable,
             // nor after a later unlock (epoch moved): that invocation was

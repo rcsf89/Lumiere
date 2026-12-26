@@ -298,6 +298,10 @@ public final class WindowsUIHost: @unchecked Sendable {
     }
 
     // Atomic native epoch update, not a queued UI command.
+    public func microphoneCheckAction(_ begin: Bool) {
+        withHandle { lumiere_win_ui_microphone_check_action($0, begin ? 1 : 0) }
+    }
+
     func setMicrophoneCheckEligible(_ eligible: Bool) {
         withHandle { lumiere_win_ui_set_microphone_check_eligible($0, eligible ? 1 : 0) }
     }

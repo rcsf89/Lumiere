@@ -73,6 +73,8 @@ typedef void (*lumiere_win_audio_error_callback)(int32_t error_code, const char*
 // communications capture endpoint. Any other string must match exactly.
 int lumiere_win_selected_microphone_available(const char* endpoint_id);
 void lumiere_win_ui_set_microphone_check_eligible(void* handle, int eligible);
+// Balanced, thread-safe lease across admitted asynchronous shell work.
+void lumiere_win_ui_microphone_check_action(void* handle, int begin);
 void* lumiere_win_audio_input_start(
     const char* endpoint_id,
     int target_sample_rate,

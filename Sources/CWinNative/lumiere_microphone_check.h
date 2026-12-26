@@ -36,18 +36,30 @@ inline int microphonePacketLevel(const unsigned char* bytes, unsigned frames, bo
     }
     return static_cast<int>(std::lround(10000*std::sqrt(sum/frames)/32768.0));
 }
-// Fail closed for non-gesture approvals (including parent WM_COMMAND,
-// BM_CLICK and unknown/injected sources). A pointer press is one-shot,
-// bound to the exact eligibility generation, and cleared on loss of focus.
-struct MicrophoneGesture {
-    unsigned long long armed=0;
-    void clear() { armed=0; }
-    void down(unsigned long long epoch,bool hardware,bool ready) {
-        armed=hardware && ready && (epoch&1) ? epoch : 0;
+// A press covers exactly this view, selection and eligibility epoch; native
+// window handles alone can be reused after a close and reopen.
+struct MicrophoneGrant {
+    unsigned long long epoch=0;
+    std::uintptr_t window=0, button=0, combo=0;
+    std::string endpoint;
+    bool same(const MicrophoneGrant& other) const {
+        return epoch==other.epoch && window==other.window && button==other.button &&
+            combo==other.combo && endpoint==other.endpoint;
     }
-    bool up(unsigned long long epoch,bool hardware,bool ready) {
-        const auto old=armed; clear();
-        return old && old==epoch && hardware && ready;
+};
+
+// Fail closed for non-gesture approvals (including parent WM_COMMAND,
+// BM_CLICK and unknown/injected sources). A pointer press is one-shot.
+struct MicrophoneGesture {
+    MicrophoneGrant armed;
+    void clear() { armed={}; }
+    void down(const MicrophoneGrant& grant,bool hardware,bool ready) {
+        clear();
+        if (hardware && ready && (grant.epoch&1)) armed=grant;
+    }
+    bool up(const MicrophoneGrant& grant,bool hardware,bool ready) {
+        const auto old=std::move(armed); clear();
+        return old.epoch && old.same(grant) && hardware && ready;
     }
     static bool key(unsigned long long epoch,bool hardware,bool ready,bool repeated,bool modified) {
         return (epoch&1) && hardware && ready && !repeated && !modified;
@@ -63,16 +75,48 @@ inline bool microphoneActionInvalidates(int action,bool sessionUnavailable) {
 }
 
 struct MicrophoneCheckGate {
-    // Even epochs deny. A transition loses every earlier grant, even if the UI
-    // thread never ran between revocation and the next eligible session.
+    // Even epochs deny. Saturation is terminal (no wrapping and no reuse).
+    static constexpr unsigned long long terminalEpoch=~0ULL-1;
+    static constexpr unsigned terminalCount=~0U;
     std::atomic<unsigned long long> epoch{0};
-    // Cancel a live test and any in-flight gesture without changing session
-    // eligibility; a later independently verified gesture may still start.
-    void invalidate() { epoch.fetch_add(2); }
-    void allow(bool value) {
-        auto n = epoch.load();
-        while (bool(n & 1) != value && !epoch.compare_exchange_weak(n, n + 1)) {}
+    std::atomic<unsigned> actions{0};
+
+    void invalidate() {
+        auto n=epoch.load();
+        while (n!=terminalEpoch && !epoch.compare_exchange_weak(n,n>=terminalEpoch-2 ? terminalEpoch : n+2)) {}
     }
+    void allow(bool value) {
+        auto n=epoch.load();
+        while (n!=terminalEpoch && bool(n&1)!=value && !epoch.compare_exchange_weak(n,n+1)) {}
+    }
+    bool permits(unsigned long long grant) const {
+        return (grant&1) && actions.load()==0 && epoch.load()==grant && actions.load()==0;
+    }
+    // A native callback holds a temporary lease across its synchronous
+    // dispatch. Swift retains another from real admission through teardown.
+    // A stale true eligibility publication cannot bypass either lease.
+    void beginAction() {
+        auto n=actions.load();
+        while(n!=terminalCount && !actions.compare_exchange_weak(n,n+1)) {}
+        invalidate();
+    }
+    void endAction() {
+        // Retire old tickets before reopening eligibility; imbalance fails
+        // closed rather than wrapping the counter into a permissive state.
+        invalidate();
+        auto n=actions.load();
+        while(n!=terminalCount && !actions.compare_exchange_weak(n,n ? n-1 : terminalCount)) {}
+    }
+};
+class MicrophoneActionFence {
+    std::shared_ptr<MicrophoneCheckGate> gate_;
+public:
+    explicit MicrophoneActionFence(std::shared_ptr<MicrophoneCheckGate> gate):gate_(std::move(gate)) {
+        if (gate_) gate_->beginAction();
+    }
+    ~MicrophoneActionFence() { if (gate_) gate_->endAction(); }
+    MicrophoneActionFence(const MicrophoneActionFence&)=delete;
+    MicrophoneActionFence& operator=(const MicrophoneActionFence&)=delete;
 };
 
 struct MicrophoneMeter {
@@ -86,7 +130,7 @@ struct MicrophoneMeter {
     MicrophoneMeter(std::shared_ptr<MicrophoneCheckGate> g, Clock::time_point now,unsigned long long grant)
         : gate(std::move(g)), ticket(grant), deadline(now + std::chrono::seconds(5)) {}
     bool allowed(Clock::time_point now) const {
-        return !stop.load() && (ticket & 1) && gate->epoch.load() == ticket && now < deadline;
+        return !stop.load() && gate->permits(ticket) && now < deadline;
     }
     void level(int relative) {
         latest.store(relative);

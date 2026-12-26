@@ -609,10 +609,11 @@ void endMicrophoneCheck(UiEngine* e,const wchar_t* text);
 bool approvalMessageSourceAllowed(bool pointer);
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
-    if (engine && microphoneActionInvalidates(actionId,actionId==16 && payload && std::strcmp(payload,"0")==0)) {
+    const bool fences=engine && microphoneActionInvalidates(actionId,actionId==16 && payload && std::strcmp(payload,"0")==0);
+    MicrophoneActionFence admission(fences ? engine->micGate : nullptr);
+    if (fences) {
         // Synchronous cancellation on the UI thread, before the Swift action
         // is enqueued (Stop also works when there is no active coordinator).
-        engine->micGate->invalidate();
         endMicrophoneCheck(engine,L"Teste interrompido.");
     }
     if (!engine || engine->stopRequested.load() || !engine->callback) return;
@@ -6697,6 +6698,13 @@ void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8)
         e->invocationStatusText = status;
         if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
     });
+}
+
+void lumiere_win_ui_microphone_check_action(void* handle,int begin) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (!e) return;
+    if (begin) e->micGate->beginAction();
+    else e->micGate->endAction();
 }
 
 void lumiere_win_ui_set_microphone_check_eligible(void* handle,int eligible) {

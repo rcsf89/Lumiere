@@ -39,15 +39,16 @@ int main() {
     MicrophoneMeter retry(gate,t,gate->epoch.load()); assert(retry.allowed(t)); retry.stop=true; assert(!retry.allowed(t));
 
     const auto grant=gate->epoch.load();
+    const MicrophoneGrant first{grant,1,2,3,"fake-device-A"};
     MicrophoneGesture click;
-    assert(!click.up(grant,true,true));                       // WM_COMMAND/BM_CLICK has no press
-    click.down(grant,false,true); assert(!click.up(grant,true,true)); // injected down
-    click.down(grant,true,true); assert(!click.up(grant,false,true)); // injected release
-    click.down(grant,true,false); assert(!click.up(grant,true,true)); // no valid target/foreground
-    click.down(grant,true,true); assert(!click.up(grant,true,false)); // outside/capture loss
-    click.down(grant,true,true); click.clear(); assert(!click.up(grant,true,true)); // focus loss
-    click.down(grant,true,true); assert(click.up(grant,true,true));
-    assert(!click.up(grant,true,true)); // consume once
+    assert(!click.up(first,true,true));                       // WM_COMMAND/BM_CLICK has no press
+    click.down(first,false,true); assert(!click.up(first,true,true)); // injected down
+    click.down(first,true,true); assert(!click.up(first,false,true)); // injected release
+    click.down(first,true,false); assert(!click.up(first,true,true)); // no valid target/foreground
+    click.down(first,true,true); assert(!click.up(first,true,false)); // outside/capture loss
+    click.down(first,true,true); click.clear(); assert(!click.up(first,true,true)); // focus loss
+    click.down(first,true,true); assert(click.up(first,true,true));
+    assert(!click.up(first,true,true)); // consume once
     assert(!MicrophoneGesture::key(grant,false,true,false,false));
     assert(!MicrophoneGesture::key(grant,true,false,false,false));
     assert(!MicrophoneGesture::key(grant,true,true,true,false));
@@ -59,11 +60,11 @@ int main() {
     // executes. Stop invalidates gesture and existing grant even in an idle
     // shell whose coordinator has not been built. Future gestures can retry.
     MicrophoneMeter live(gate,t,grant); assert(live.allowed(t));
-    click.down(grant,true,true);
+    click.down(first,true,true);
     assert(microphoneActionInvalidates(1,false)); // native Stop
     gate->invalidate();
     assert(!live.allowed(t));
-    assert(!click.up(gate->epoch.load(),true,true)); // old physical press cannot reopen
+    assert(!click.up(MicrophoneGrant{gate->epoch.load(),1,2,3,"fake-device-A"},true,true)); // old physical press cannot reopen
     MicrophoneMeter oldGrant(gate,t,grant); assert(!oldGrant.allowed(t)); // no implicit new ticket
     const auto fresh=gate->epoch.load();
     assert(MicrophoneGesture::key(fresh,true,true,false,false));
@@ -76,4 +77,52 @@ int main() {
     assert(!microphoneActionInvalidates(15,false));
     gate->allow(false); gate->invalidate(); assert(!(gate->epoch.load()&1));
     assert(!newGrant.allowed(t));
+
+    // Reentrant release, close/reopen with reused HWNDs, device changes
+    // and a different dialog cannot inherit the original physical grant.
+    gate->allow(true);
+    const MicrophoneGrant current{gate->epoch.load(),4,5,6,"fixture-A"};
+    click.down(current,true,true);
+    assert(!click.up(MicrophoneGrant{current.epoch,4,5,6,"fixture-B"},true,true));
+    click.down(current,true,true);
+    assert(!click.up(MicrophoneGrant{current.epoch,9,10,11,"fixture-A"},true,true));
+    click.down(current,true,true);
+    assert(click.up(current,true,true));
+    { MicrophoneActionFence end(gate); assert(!gate->permits(current.epoch)); }
+    assert(!gate->permits(current.epoch)); // re-open even with all HWNDs reused
+    assert(!current.same(MicrophoneGrant{gate->epoch.load(),4,5,6,"fixture-A"}));
+
+    // Native callback hands its temporary fence to asynchronously admitted
+    // Swift work; true publication during this handoff cannot admit a test.
+    auto before=gate->epoch.load();
+    {
+        MicrophoneActionFence dispatch(gate);
+        gate->allow(true);
+        assert(!gate->permits(gate->epoch.load()));
+        gate->beginAction(); // retained by Swift before the callback returns
+        gate->beginAction(); // another admitted operation, both still pending
+        assert(gate->actions.load()==3);
+    }
+    assert(gate->actions.load()==2 && !gate->permits(gate->epoch.load()));
+    gate->endAction(); assert(gate->actions.load()==1 && !gate->permits(gate->epoch.load()));
+    gate->allow(false); gate->allow(true); // lock/unlock cannot bypass a pending action
+    assert(!gate->permits(gate->epoch.load()));
+    gate->endAction(); assert(gate->actions.load()==0 && gate->permits(gate->epoch.load()));
+    assert(!gate->permits(before)); // later deliberate gesture only
+
+    // Arithmetic never wraps into eligibility; an imbalanced counter is
+    // terminally fail-closed but balanced operations remain usable above.
+    MicrophoneCheckGate saturated;
+    saturated.actions.store(MicrophoneCheckGate::terminalCount-1);
+    saturated.beginAction(); saturated.beginAction(); saturated.endAction();
+    saturated.allow(true); assert(!saturated.permits(saturated.epoch.load()));
+    assert(saturated.actions.load()==MicrophoneCheckGate::terminalCount);
+    MicrophoneCheckGate underflow;
+    underflow.endAction(); underflow.allow(true);
+    assert(!underflow.permits(underflow.epoch.load()));
+    MicrophoneCheckGate epochs;
+    epochs.epoch.store(MicrophoneCheckGate::terminalEpoch-2);
+    epochs.allow(true); epochs.invalidate(); epochs.allow(true);
+    assert(epochs.epoch.load()==MicrophoneCheckGate::terminalEpoch);
+    assert(!epochs.permits(epochs.epoch.load()));
 }

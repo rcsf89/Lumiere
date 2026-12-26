@@ -23,7 +23,16 @@ are written and no provider is contacted by the meter. **Parar teste**, leaving
 or closing the window, changing devices, locking, a controller session/build
 or a settings save/test invalidate the measurement. The native shell's Stop
 also revokes the live test and any outstanding press before dispatching its
-callback, even when no controller session exists. No automatic resume. For
+callback, even when no controller session exists. The gesture is bound to the exact dialog, button, selection and eligibility
+epoch; a close (even if native handles are reused), focus/device change,
+or any cancellation retires the grant. Native dispatch and admitted Swift
+work hold balanced inhibition leases until they return. A stale eligible
+publication cannot permit a check while either lease remains. A new
+deliberate physical gesture is allowed once eligibility is restored.
+No automatic resume. Capture revocation is cooperative: it invalidates
+the admission and discards late meter updates, but cannot atomically cancel
+a WASAPI driver call already in flight (including Start/Stop). Confirm
+cessation and measure the cutoff on an authorised offline test system. For
 initial testing, open settings before invoking any coordinator. **Voltar às
 Definições** returns to the unsaved draft.
 
