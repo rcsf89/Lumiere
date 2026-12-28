@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import LumiereRuntime
+import LumiereCore
 @testable import LumiereWindows
 
 @Suite("Desktop training requires no real resources and never interrupts a live request")
@@ -28,7 +29,7 @@ struct WindowsTrainingAdmissionTests {
         #expect(counter.count == 0)
         var printed: String?
         gate.finishTrainingCheck(id, sessionIdle: current == nil) { decision in
-            printed = decision == .preview ? WindowsTrainingPresentation.exampleText() : WindowsTrainingPresentation.busy
+            printed = decision == .preview ? WindowsTrainingPresentation.exampleText(language: .portuguese) : WindowsTrainingPresentation.busy
         }
         #expect(printed?.contains("SIMULAÇÃO") == true)
         #expect(printed?.contains("Ações executadas: 0") == true)
@@ -186,6 +187,20 @@ struct WindowsTrainingAdmissionTests {
         }
     }
 
+    @Test("The GUI simulation localizes fixed copy without translating its wire request")
+    func languageIsPresentationOnly() throws {
+        let wire = "19:sensitive"
+        let request = try #require(WindowsTrainingPresentation.request(wire))
+        #expect(request.id == 19)
+        let en = WindowsTrainingPresentation.exampleText(scenario: request.scenario, language: .english)
+        let ja = WindowsTrainingPresentation.exampleText(scenario: request.scenario, language: .japanese)
+        #expect(en.contains("Actions executed: 0"))
+        #expect(ja.contains("実行した操作：0"))
+        #expect(!en.contains("Ações executadas: 0") && !ja.contains("Ações executadas: 0"))
+        #expect(WindowsTrainingPresentation.request("19:機密") == nil)
+        #expect(WindowsTrainingPresentation.request(wire)?.scenario == .sensitive)
+    }
+
     @Test("The native selector carries only a nonce and an allowlisted scenario")
     func scenarioTransport() {
         for scenario in TrainingScenario.allCases {
@@ -193,7 +208,7 @@ struct WindowsTrainingAdmissionTests {
             let request = WindowsTrainingPresentation.request(payload)
             #expect(request?.id == 19)
             #expect(request?.scenario == scenario)
-            let preview = WindowsTrainingPresentation.exampleText(scenario: scenario)
+            let preview = WindowsTrainingPresentation.exampleText(scenario: scenario, language: .portuguese)
             #expect(preview.contains(scenario.title))
             #expect(preview.contains("Ações executadas: 0"))
         }

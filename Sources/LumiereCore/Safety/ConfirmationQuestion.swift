@@ -23,6 +23,38 @@ public enum ConfirmationQuestion {
         return localizedText("Esta subscrição pode ter custos. ", "This subscription may incur a charge. ", languages) + redacted
     }
 
+    /// Localized, visual-only question. The original summary and every spoken approval term
+    /// are generated separately. Never translate or look up a title, target or value supplied
+    /// by the user or by a window. Only developer-authored templates are localized.
+    public static func interfaceText(
+        for action: Action, context: SafetyContext, language: InterfaceLanguage = .current()
+    ) -> String {
+        let wording = VisualWording(language: language)
+        let question = english(action, context: context, wording: wording)
+        let prefix = SubscriptionChargeGuard.activatesPaidControl(action, target: context.target)
+            ? wording.word("This subscription may incur a charge. ") : ""
+        return PrivacyRedactor().redactText(prefix + question).text
+    }
+
+    /// The same structural construction for the existing English speech path and for the
+    /// localized card. Legacy spelling and spacing stay byte-for-byte unchanged, including
+    /// when a platform uses a different word for a physical key.
+    private struct VisualWording {
+        let language: InterfaceLanguage?
+        static let legacy = VisualWording(language: nil)
+
+        func word(_ source: String) -> String {
+            guard let language else { return source }
+            return InterfaceText.localized(source, language: language)
+        }
+
+        func phrase(_ source: String, _ fields: [(String, String)]) -> String {
+            let arguments = Dictionary(fields, uniquingKeysWith: { first, _ in first })
+            guard let language else { return InterfaceText.filling(source, arguments: arguments) }
+            return InterfaceText.formatted(source, arguments: arguments, language: language)
+        }
+    }
+
     private static func portuguese(_ action: Action, context: SafetyContext) -> String {
         let target = context.target
         var item = Item(target: target)
@@ -110,77 +142,77 @@ public enum ConfirmationQuestion {
         return ", em resposta a “\(text)”"
     }
 
-    /// The same questions in English. The item goes after the verb with no article to agree with.
-    private static func english(_ action: Action, context: SafetyContext) -> String {
+    /// Use the same typed arguments for legacy English speech and localized cards.
+    private static func english(_ action: Action, context: SafetyContext, wording: VisualWording = .legacy) -> String {
         let target = context.target
-        let item = EnglishItem(action: action, target: target)
+        let item = EnglishItem(action: action, target: target, wording: wording)
         let named = item.named
-        let anyPlace = placeName(target).map { " in \($0)" } ?? ""
+        let anyPlace = placeName(target).map { wording.phrase(#" in \($0)"#, [(#"\($0)"#, $0)]) } ?? ""
         let place = item.impliesApplication ? "" : anyPlace
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
 
         switch action {
         case let .press(combo) where combo.key == "delete" || combo.key == "forward-delete":
-            if let named { return "Delete \(named)\(place)?" }
-            return "Press \(keyName(combo, english: true))\(anyPlace)?"
+            if let named { return wording.phrase(#"Delete \(named)\(place)?"#, [(#"\(named)"#, named), (#"\(place)"#, place)]) }
+            return wording.phrase(#"Press \(keyName(combo, english: true))\(anyPlace)?"#, [(#"\(keyName(combo, english: true))"#, keyName(combo, english: true, wording: wording)), (#"\(anyPlace)"#, anyPlace)])
         case let .press(combo):
             #if os(Windows)
-            if isWindowMinimize(combo) { return "Minimise the foreground window\(anyPlace)?" }
+            if isWindowMinimize(combo) { return wording.phrase(#"Minimise the foreground window\(anyPlace)?"#, [(#"\(anyPlace)"#, anyPlace)]) }
             #endif
-            return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)?"
+            return wording.phrase(#"Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)?"#, [(#"\(keyName(combo, english: true))"#, keyName(combo, english: true, wording: wording)), (#"\(named.map { " in \($0)" } ?? "")"#, named.map { wording.phrase(#" in \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(place)"#, place)])
         case let .click(_, button, count):
             let verb = switch (button, count) {
-            case (.left, 2): "Double-click"
-            case (.right, _): "Right-click"
-            case (.middle, _): "Middle-click"
-            default: "Click"
+            case (.left, 2): wording.word("Double-click")
+            case (.right, _): wording.word("Right-click")
+            case (.middle, _): wording.word("Middle-click")
+            default: wording.word("Click")
             }
-            let times = count > 2 && button == .left ? " \(count) times" : ""
+            let times = count > 2 && button == .left ? wording.phrase(#" \(count) times"#, [(#"\(count)"#, String(count))]) : ""
             let answer = DialogPurpose.of(action, target: target) == nil ? nil : cut(target.dialogText, limit: dialogLimit)
-            return "\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answer.map { ", answering “\($0)”" } ?? "")?"
+            return wording.phrase(#"\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answer.map { ", answering “\($0)”" } ?? "")?"#, [(#"\(verb)"#, verb), (#"\(named.map { " \($0)" } ?? "")"#, named.map { wording.phrase(#" \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(place)"#, place), (#"\(times)"#, times), (#"\(answer.map { ", answering “\($0)”" } ?? "")"#, answer.map { wording.phrase(#", answering “\($0)”"#, [(#"\($0)"#, $0)]) } ?? "")])
         case let .typeText(text, _):
-            let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "some text" : "some text"
+            let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? wording.word("some text") : wording.word("some text")
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
-            let then = returns == 0 ? "" : returns == 1 ? " and press Return" : " and press Return \(returns) times"
-            return "Type \(what)\(named.map { " in \($0)" } ?? "")\(anyPlace)\(then)?"
+            let then = returns == 0 ? "" : returns == 1 ? wording.word(" and press Return") : wording.phrase(#" and press Return \(returns) times"#, [(#"\(returns)"#, String(returns))])
+            return wording.phrase(#"Type \(what)\(named.map { " in \($0)" } ?? "")\(anyPlace)\(then)?"#, [(#"\(what)"#, what), (#"\(named.map { " in \($0)" } ?? "")"#, named.map { wording.phrase(#" in \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(anyPlace)"#, anyPlace), (#"\(then)"#, then)])
         case let .setValue(_, value):
             // Not "an empty value": the spoken answer reads "empty" as a deletion.
-            let what = showsValue ? quoted(cut(value, limit: valueLimit)) ?? "a blank value" : "a value"
-            return "Type \(what) in \(named ?? "a field")\(anyPlace)?"
+            let what = showsValue ? quoted(cut(value, limit: valueLimit)) ?? wording.word("a blank value") : wording.word("a value")
+            return wording.phrase(#"Type \(what) in \(named ?? "a field")\(anyPlace)?"#, [(#"\(what)"#, what), (#"\(named ?? "a field")"#, named ?? wording.word("a field")), (#"\(anyPlace)"#, anyPlace)])
         case let .performElementAction(_, name):
             let actionName = elementActionName(name)
             if deletes(actionName) {
-                return "Delete \(named ?? "an item")\(place)?"
+                return wording.phrase(#"Delete \(named ?? "an item")\(place)?"#, [(#"\(named ?? "an item")"#, named ?? wording.word("an item")), (#"\(place)"#, place)])
             }
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:
-                return "Click\(named.map { " \($0)" } ?? "")\(place)?"
+                return wording.phrase(#"Click\(named.map { " \($0)" } ?? "")\(place)?"#, [(#"\(named.map { " \($0)" } ?? "")"#, named.map { wording.phrase(#" \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(place)"#, place)])
             case "AXShowMenu":
-                return "Open the menu\(named.map { " of \($0)" } ?? "")\(anyPlace)?"
+                return wording.phrase(#"Open the menu\(named.map { " of \($0)" } ?? "")\(anyPlace)?"#, [(#"\(named.map { " of \($0)" } ?? "")"#, named.map { wording.phrase(#" of \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(anyPlace)"#, anyPlace)])
             case "AXIncrement":
-                return "Increase \(named ?? "the value")\(anyPlace)?"
+                return wording.phrase(#"Increase \(named ?? "the value")\(anyPlace)?"#, [(#"\(named ?? "the value")"#, named ?? wording.word("the value")), (#"\(anyPlace)"#, anyPlace)])
             case "AXDecrement":
-                return "Decrease \(named ?? "the value")\(anyPlace)?"
+                return wording.phrase(#"Decrease \(named ?? "the value")\(anyPlace)?"#, [(#"\(named ?? "the value")"#, named ?? wording.word("the value")), (#"\(anyPlace)"#, anyPlace)])
             case "AXCancel":
-                return "Cancel\(named.map { " \($0)" } ?? "")\(anyPlace)?"
+                return wording.phrase(#"Cancel\(named.map { " \($0)" } ?? "")\(anyPlace)?"#, [(#"\(named.map { " \($0)" } ?? "")"#, named.map { wording.phrase(#" \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(anyPlace)"#, anyPlace)])
             case let custom?:
-                return "Use “\(custom)”\(named.map { " on \($0)" } ?? "")\(place)?"
+                return wording.phrase(#"Use “\(custom)”\(named.map { " on \($0)" } ?? "")\(place)?"#, [(#"\(custom)"#, custom), (#"\(named.map { " on \($0)" } ?? "")"#, named.map { wording.phrase(#" on \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(place)"#, place)])
             }
         case let .openURL(url):
-            if let host = url.host, !host.isEmpty { return "Open the website \(host)?" }
-            return "Open an address?"
+            if let host = url.host, !host.isEmpty { return wording.phrase(#"Open the website \(host)?"#, [(#"\(host)"#, host)]) }
+            return wording.word("Open an address?")
         case .drag:
-            return "Drag\(named.map { " \($0)" } ?? "")\(anyPlace)?"
+            return wording.phrase(#"Drag\(named.map { " \($0)" } ?? "")\(anyPlace)?"#, [(#"\(named.map { " \($0)" } ?? "")"#, named.map { wording.phrase(#" \($0)"#, [(#"\($0)"#, $0)]) } ?? ""), (#"\(anyPlace)"#, anyPlace)])
         case .scroll:
-            return "Scroll\(anyPlace)?"
+            return wording.phrase(#"Scroll\(anyPlace)?"#, [(#"\(anyPlace)"#, anyPlace)])
         case .moveMouse:
-            return "Move the pointer\(anyPlace)?"
+            return wording.phrase(#"Move the pointer\(anyPlace)?"#, [(#"\(anyPlace)"#, anyPlace)])
         case let .activate(app):
-            return "Bring \(cut(app.name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app") to the front?"
+            return wording.phrase(#"Bring \(cut(app.name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app") to the front?"#, [(#"\(cut(app.name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app")"#, cut(app.name, limit: nameLimit).map { wording.phrase(#"the app \($0)"#, [(#"\($0)"#, $0)]) } ?? wording.word("the requested app"))])
         case let .openApplication(name):
-            return "Open \(cut(name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app")?"
+            return wording.phrase(#"Open \(cut(name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app")?"#, [(#"\(cut(name, limit: nameLimit).map { "the app \($0)" } ?? "the requested app")"#, cut(name, limit: nameLimit).map { wording.phrase(#"the app \($0)"#, [(#"\($0)"#, $0)]) } ?? wording.word("the requested app"))])
         case .wait:
-            return "Wait?"
+            return wording.word("Wait?")
         }
     }
 
@@ -189,29 +221,30 @@ public enum ConfirmationQuestion {
         var named: String?
         var impliesApplication = false
 
-        init(action: Action, target: TargetContext) {
+        init(action: Action, target: TargetContext, wording: VisualWording) {
             guard let element = target.element else {
-                if SafetyTextAnalysis.isFocusedKeyboardAction(action) { named = "an unknown target field" }
+                if SafetyTextAnalysis.isFocusedKeyboardAction(action) { named = wording.word("an unknown target field") }
                 return
             }
             guard let name = ConfirmationQuestion.cut(ConfirmationQuestion.name(of: element), limit: ConfirmationQuestion.nameLimit)
             else { return }
-            let quotedName = "“\(name)”"
+            let quotedName = wording.phrase(#"“\(name)”"#, [(#"\(name)"#, name)])
             switch element.role {
             case .row, .cell:
-                let noun = target.app?.bundleID.flatMap { ConfirmationQuestion.englishItemNouns[$0.lowercased()] }
-                named = "the \(noun ?? "item") \(quotedName)"
+                let noun = target.app?.bundleID.flatMap { ConfirmationQuestion.englishItemNouns[$0.lowercased()] }.map { wording.word($0) }
+                named = wording.phrase(#"the \(noun ?? "item") \(quotedName)"#, [(#"\(noun ?? "item")"#, noun ?? wording.word("item")), (#"\(quotedName)"#, quotedName)])
                 impliesApplication = noun != nil
-            case .textField, .textArea, .comboBox: named = "the \(quotedName) field"
-            case .button: named = "the \(quotedName) button"
-            case .link: named = "the \(quotedName) link"
-            case .checkbox: named = "the \(quotedName) checkbox"
-            case .menuItem: named = "the \(quotedName) menu item"
-            case .tab: named = "the \(quotedName) tab"
+            case .textField, .textArea, .comboBox: named = wording.phrase(#"the \(quotedName) field"#, [(#"\(quotedName)"#, quotedName)])
+            case .button: named = wording.phrase(#"the \(quotedName) button"#, [(#"\(quotedName)"#, quotedName)])
+            case .link: named = wording.phrase(#"the \(quotedName) link"#, [(#"\(quotedName)"#, quotedName)])
+            case .checkbox: named = wording.phrase(#"the \(quotedName) checkbox"#, [(#"\(quotedName)"#, quotedName)])
+            case .menuItem: named = wording.phrase(#"the \(quotedName) menu item"#, [(#"\(quotedName)"#, quotedName)])
+            case .tab: named = wording.phrase(#"the \(quotedName) tab"#, [(#"\(quotedName)"#, quotedName)])
             default: named = quotedName
             }
         }
     }
+
 
     private static let englishItemNouns: [String: String] = [
         "com.apple.notes": "note",
@@ -323,7 +356,7 @@ public enum ConfirmationQuestion {
     }
     #endif
 
-    private static func keyName(_ combo: KeyCombo, english: Bool = false) -> String {
+    private static func keyName(_ combo: KeyCombo, english: Bool = false, wording: VisualWording = .legacy) -> String {
         var parts: [String] = []
         var keyID = combo.key
         #if os(Windows)
@@ -352,7 +385,13 @@ public enum ConfirmationQuestion {
             "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
             "home": "Home", "end": "End", "page-up": "Page Up", "page-down": "Page Down",
         ]
+        // Localize the display of known physical Windows keys only, never keyID or
+        // modifier matching. An arbitrary user-supplied key is not a translation key.
+        #if os(Windows)
+        let key = names[keyID].map { wording.word($0) } ?? keyID.uppercased()
+        #else
         let key = names[keyID] ?? keyID.uppercased()
+        #endif
         return parts.isEmpty ? key : parts.joined() + key
     }
 

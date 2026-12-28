@@ -4,6 +4,15 @@ import CWinNative
 import LumiereCore
 import LumierePlatform
 
+enum WindowsInteractiveDesktop {
+    static func isCurrent() -> Bool { lumiere_win_interactive_desktop() == 1 }
+
+    static func requireCurrent() throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw InputDispatchRefusal.hostUnavailable }
+    }
+}
+
 /// The caller must state whether an interactive native host is expected; absence cannot be
 /// treated as an ordinary success in the GUI. A headless invocation must not borrow a host.
 public enum WindowsInputHostPolicy: Equatable, Sendable {
@@ -24,6 +33,9 @@ public enum WindowsInputHostPolicy: Equatable, Sendable {
     }
 
     func validateActionWindow(at point: Point? = nil) throws {
+        // WTS lock notifications can arrive after this substep; secure desktop switches (e.g. UAC)
+        // need not deliver a session notification at all. Never rely on cached host state alone.
+        try WindowsInteractiveDesktop.requireCurrent()
         guard let evidence = ActionWindowContext.current else { return }
         guard let window = foregroundWindow(),
               window.pid == evidence.identity.pid,

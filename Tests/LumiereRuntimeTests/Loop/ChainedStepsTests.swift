@@ -121,9 +121,19 @@ struct ChainedStepsTests {
         let harness = Self.harness([Self.press("n")], observer: observer)
         await run(harness)
         await reading.open()
+        #if os(Windows)
+        let expectedFailure = interfaceAppText(
+            "Não consegui observar a tela depois dessa ação.",
+            "I couldn't read the screen after that action."
+        )
+        #expect(await waitUntil {
+            await harness.overlay.states.contains { $0.0 == .error && $0.1 == expectedFailure }
+        })
+        #else
         #expect(await waitUntil {
             await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains(appText("observar", "read the screen")) == true }
         })
+        #endif
         await harness.coordinator.stop()
     }
 

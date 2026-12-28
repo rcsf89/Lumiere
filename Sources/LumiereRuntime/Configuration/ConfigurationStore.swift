@@ -674,7 +674,9 @@ enum PortableStorageDirectory {
 
 enum SecureFileStorage {
     /// Stage names are diagnostic metadata only; never expose paths, configuration bytes or key names.
-    enum WriteStage: String { case prepareDirectory, validateDestination, prepareTemporary, publish, applyFilePermissions }
+    enum WriteStage: String {
+        case prepareDirectory, validateDestination, prepareTemporary, secureTemporary, publish, applyFilePermissions
+    }
 
     static func writeAtomically(_ data: Data, to fileURL: URL, errorLabel: String,
                                 observeStage: (WriteStage) -> Void = { _ in }) throws {
@@ -716,6 +718,7 @@ enum SecureFileStorage {
             try verifyOwnedByCurrentUser(existingAttrs, errorLabel: "\(errorLabel) file")
         }
 
+#if !os(Windows)
         observeStage(.prepareTemporary)
         let tempURL = directory.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
         defer {
@@ -731,14 +734,26 @@ enum SecureFileStorage {
         ) else {
             throw LumiereError.invalidInput("Failed to create temporary \(errorLabel) file")
         }
+        observeStage(.secureTemporary)
         try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
 
-        // Portable atomic replacement: rename(2) over the destination.
+#endif
+        // Atomic replacement over the destination.
         // FileManager.replaceItemAt is absent/unreliable in
         // swift-corelibs-foundation, and remove+move would open a window
         // where the destination does not exist.
         try finishWrite(observeStage: observeStage, publish: {
+#if os(Windows)
+            // Foundation creates and publishes its own temporary file. Staging via
+            // FileManager.createFile first performed a second atomic write, discarded
+            // its specific error on failure and copied no ACL to the published file.
+            // Keep the original atomic writer, directory and destination checks, and
+            // final attributes. Windows relies on the per-user directory ACL: POSIX
+            // permission metadata is not an independent NT owner/DACL check.
+            try data.write(to: fileURL, options: .atomic)
+#else
             try Self.renameAtomically(tempURL, to: fileURL, errorLabel: errorLabel)
+#endif
         }, secure: {
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         })
@@ -753,6 +768,7 @@ enum SecureFileStorage {
         try secure()
     }
 
+#if !os(Windows)
     /// Atomically replaces `destination` with `source` via rename(2) in the
     /// same directory. Throws on failure; never falls back to a non-atomic
     /// write. POSIX symbols (geteuid/rename/errno) come from Foundation's
@@ -760,15 +776,6 @@ enum SecureFileStorage {
     /// Linux); scripts/check-portable.sh forbids importing Glibc/Darwin
     /// directly in portable targets.
     static func renameAtomically(_ source: URL, to destination: URL, errorLabel: String) throws {
-#if os(Windows)
-        // The MSVC CRT `rename` refuses to replace an existing destination, portable targets
-        // may not import WinSDK for MoveFileExW, and corelibs-foundation's replaceItemAt traps
-        // ("not yet implemented") on Windows. Data.write(.atomic) goes through the
-        // temp-file + MoveFileExW(REPLACE_EXISTING) path that corelibs does implement.
-        let data = try Data(contentsOf: source)
-        try data.write(to: destination, options: .atomic)
-        try? FileManager.default.removeItem(at: source)
-#else
         let result = source.path.withCString { oldPath in
             destination.path.withCString { newPath in
                 rename(oldPath, newPath)
@@ -777,8 +784,8 @@ enum SecureFileStorage {
         guard result == 0 else {
             throw LumiereError.system(operation: "\(errorLabel).atomicWrite", code: errno)
         }
-#endif
     }
+#endif
 
     static func verifyOwnedByCurrentUser(_ attrs: [FileAttributeKey: Any], errorLabel: String) throws {
 #if os(Windows)

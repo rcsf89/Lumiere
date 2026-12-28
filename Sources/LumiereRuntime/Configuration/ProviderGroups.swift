@@ -14,9 +14,9 @@ public enum ProviderFunctionGroup: String, CaseIterable, Hashable, Codable, Send
     /// Section title, in the system language.
     public var titlePtBR: String {
         switch self {
-        case .decision: return appText("Decisão", "Decision")
-        case .text: return appText("Texto", "Text")
-        case .voice: return appText("Voz", "Voice")
+        case .decision: return interfaceAppText("Decisão", "Decision")
+        case .text: return interfaceAppText("Texto", "Text")
+        case .voice: return interfaceAppText("Voz", "Voice")
         }
     }
 
@@ -24,11 +24,11 @@ public enum ProviderFunctionGroup: String, CaseIterable, Hashable, Codable, Send
     public var explanationPtBR: String {
         switch self {
         case .decision:
-            return appText("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", "It's what makes the app work: it understands the request, looks at the screen, and decides the next step.")
+            return interfaceAppText("É o que torna o app funcional: entende o pedido, olha a tela e decide o próximo passo.", "It's what makes the app work: it understands the request, looks at the screen, and decides the next step.")
         case .text:
-            return appText("Gera texto em pedidos de vários passos, como escrever e responder.", "Generates text for requests with several steps, such as writing and replying.")
+            return interfaceAppText("Gera texto em pedidos de vários passos, como escrever e responder.", "Generates text for requests with several steps, such as writing and replying.")
         case .voice:
-            return appText("Transforma fala em texto e texto em fala.", "Turns speech into text and text into speech.")
+            return interfaceAppText("Transforma fala em texto e texto em fala.", "Turns speech into text and text into speech.")
         }
     }
 

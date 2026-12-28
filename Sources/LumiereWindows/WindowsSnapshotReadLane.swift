@@ -7,7 +7,22 @@ import Dispatch
 final class WindowsSnapshotReadLane: @unchecked Sendable {
     enum Failure: Error, Equatable { case occupied, deadline }
     static let shared = WindowsSnapshotReadLane()
-    private let queue = DispatchQueue(label: "lumiere.windows.uia.snapshot", qos: .userInitiated)
+    typealias Job = @Sendable () -> Void
+    struct Runtime: Sendable {
+        let now: @Sendable () -> DispatchTime
+        let arm: @Sendable (DispatchTime, @escaping Job) -> Void
+        let enqueue: @Sendable (@escaping Job) -> Void
+
+        static func live() -> Self {
+            let queue = DispatchQueue(label: "lumiere.windows.uia.snapshot", qos: .userInitiated)
+            return Self(now: { .now() }, arm: { deadline, job in
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: job)
+            }, enqueue: { job in queue.async(execute: job) })
+        }
+    }
+
+    private let runtime: Runtime
+    init(runtime: Runtime = .live()) { self.runtime = runtime }
     private let lock = NSLock()
     private var occupied = false
 
@@ -45,7 +60,7 @@ final class WindowsSnapshotReadLane: @unchecked Sendable {
             return true
         }) else { throw Failure.occupied }
         let ticket = Ticket<Value>()
-        let deadline = DispatchTime.now() + budget
+        let deadline = runtime.now() + budget
         let value: Value = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { waiter in
                 guard ticket.register(waiter) else {
@@ -54,18 +69,18 @@ final class WindowsSnapshotReadLane: @unchecked Sendable {
                     return
                 }
                 // Independent of the native worker and the Swift cooperative executor.
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) { [weak ticket] in
+                runtime.arm(deadline) { [weak ticket] in
                     ticket?.finish(.failure(Failure.deadline))
                 }
-                queue.async { [self] in
+                runtime.enqueue { [self] in
                     let result: Result<Value, any Error>
-                    if ticket.pending, DispatchTime.now() < deadline {
+                    if ticket.pending, runtime.now() < deadline {
                         result = Result { try body() }
                     } else {
                         result = .failure(Failure.deadline)
                     }
                     lock.withLock { occupied = false }
-                    ticket.finish(DispatchTime.now() >= deadline ? .failure(Failure.deadline) : result)
+                    ticket.finish(runtime.now() >= deadline ? .failure(Failure.deadline) : result)
                 }
             }
         } onCancel: { ticket.finish(.failure(CancellationError())) }

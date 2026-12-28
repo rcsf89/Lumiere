@@ -1,0 +1,270 @@
+[
+  {
+    "id": "046cb467c77d0911",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:182 visual confirmation literal"
+  },
+  {
+    "id": "0e22052baf41f420",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:201 visual confirmation literal"
+  },
+  {
+    "id": "0e966b44319b9c77",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:201 visual confirmation literal"
+  },
+  {
+    "id": "17df991d379879ab",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:225 visual confirmation literal"
+  },
+  {
+    "id": "20eac5aae274985f",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Space)"
+  },
+  {
+    "id": "25496cdf468061d6",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:212 visual confirmation literal"
+  },
+  {
+    "id": "2991887e29fc7ffa",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:191 visual confirmation literal"
+  },
+  {
+    "id": "2d08c4fb6bbc7422",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:186 visual confirmation literal"
+  },
+  {
+    "id": "385dc615fcabafc6",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:241 visual confirmation literal"
+  },
+  {
+    "id": "3943b5126e4b3d03",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:215 visual confirmation literal"
+  },
+  {
+    "id": "3a78695388b38b5c",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Home)"
+  },
+  {
+    "id": "3d3092e976feab47",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:251 visual confirmation literal"
+  },
+  {
+    "id": "3ea52cf962128715",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:182 visual confirmation literal"
+  },
+  {
+    "id": "477e6aebc4b47c60",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:215 visual confirmation literal"
+  },
+  {
+    "id": "4a33eacd5fa65f2b",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:245 visual confirmation literal"
+  },
+  {
+    "id": "4ec8c7be028f2fb4",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:35 visual confirmation literal"
+  },
+  {
+    "id": "52f878edb34fa14f",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Esc)"
+  },
+  {
+    "id": "58ca4ab753e49b63",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:176 visual confirmation literal"
+  },
+  {
+    "id": "5d14d08deb3710aa",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:195 visual confirmation literal"
+  },
+  {
+    "id": "617428c830d174ff",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:205 visual confirmation literal"
+  },
+  {
+    "id": "62bb7fd6a32bb1f7",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:187 visual confirmation literal"
+  },
+  {
+    "id": "63293c3159ce1825",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:209 visual confirmation literal"
+  },
+  {
+    "id": "6412aa4504ecb157",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Page Up)"
+  },
+  {
+    "id": "6725dda0a2059757",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:247 visual confirmation literal"
+  },
+  {
+    "id": "6a59e3eff444bf38",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:223 visual confirmation literal"
+  },
+  {
+    "id": "6a78d3191c7ba339",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:175 visual confirmation literal"
+  },
+  {
+    "id": "6b0143d03864993f",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Return)"
+  },
+  {
+    "id": "730d1c7a7cf8c9f1",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:166 visual confirmation literal"
+  },
+  {
+    "id": "734e4ef29ca3ef73",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:177 visual confirmation literal"
+  },
+  {
+    "id": "85b620327dd26f8d",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:250 visual confirmation literal"
+  },
+  {
+    "id": "85f487dbc3b0e41c",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:223 visual confirmation literal"
+  },
+  {
+    "id": "87f1b262484b6468",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:170 visual confirmation literal"
+  },
+  {
+    "id": "8af549e107f8a31f",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:245 visual confirmation literal"
+  },
+  {
+    "id": "8c2ddc49907fe46f",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:180 visual confirmation literal"
+  },
+  {
+    "id": "8d92b272a9e611ef",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:186 visual confirmation literal"
+  },
+  {
+    "id": "90ddf1963abb36c9",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Tab)"
+  },
+  {
+    "id": "95a5ad607b0dd206",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:190 visual confirmation literal"
+  },
+  {
+    "id": "95ba4ed9329f4a25",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:178 visual confirmation literal"
+  },
+  {
+    "id": "9802717bfedb5272",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:249 visual confirmation literal"
+  },
+  {
+    "id": "9903119cfbbf91ac",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:219 visual confirmation literal"
+  },
+  {
+    "id": "9a6deab715d7a474",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:187 visual confirmation literal"
+  },
+  {
+    "id": "9ce7011ab48f26c2",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: EnglishItem noun presentation (reminder)"
+  },
+  {
+    "id": "a1be4c0d3a54c6a5",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:223 visual confirmation literal"
+  },
+  {
+    "id": "a3838583509b9c08",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:191 visual confirmation literal"
+  },
+  {
+    "id": "a491cb4e247b7fe5",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:207 visual confirmation literal"
+  },
+  {
+    "id": "a50c99e171e3d348",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:195 visual confirmation literal"
+  },
+  {
+    "id": "a80390cb496911cb",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Page Down)"
+  },
+  {
+    "id": "aa62dea5c98c96bd",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:190 visual confirmation literal"
+  },
+  {
+    "id": "ab530a13e4591498",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: EnglishItem noun presentation (message)"
+  },
+  {
+    "id": "b4450717a5a9e77c",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:213 visual confirmation literal"
+  },
+  {
+    "id": "b6555b3be9aa1d17",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:199 visual confirmation literal"
+  },
+  {
+    "id": "b94f6f125c79e3a5",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:184 visual confirmation literal"
+  },
+  {
+    "id": "d4736f0cc8f850c3",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:172 visual confirmation literal"
+  },
+  {
+    "id": "d6d75d64498bc371",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:248 visual confirmation literal"
+  },
+  {
+    "id": "d8c32c6cd076443f",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Forward Delete)"
+  },
+  {
+    "id": "dc8659db6d416dc3",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Enter)"
+  },
+  {
+    "id": "df6988e080d52293",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:236 visual confirmation literal"
+  },
+  {
+    "id": "df8b7c15ce18e528",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:209 visual confirmation literal"
+  },
+  {
+    "id": "e2d0a54968ead24e",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (Delete)"
+  },
+  {
+    "id": "e2df633292c2c746",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:203 visual confirmation literal"
+  },
+  {
+    "id": "eb69abcc54d8bcf9",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:205 visual confirmation literal"
+  },
+  {
+    "id": "ec75ee32f4e4c3dc",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:252 visual confirmation literal"
+  },
+  {
+    "id": "edb465624291e405",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: EnglishItem noun presentation (note)"
+  },
+  {
+    "id": "f4db1e48476f6075",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift: keyName physical Windows key label (End)"
+  },
+  {
+    "id": "fa7eb750217c22ca",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:167 visual confirmation literal"
+  },
+  {
+    "id": "faf38c8160b2a60a",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:217 visual confirmation literal"
+  },
+  {
+    "id": "fe91307a49226f85",
+    "occurrence": "Sources/LumiereCore/Safety/ConfirmationQuestion.swift:221 visual confirmation literal"
+  }
+]

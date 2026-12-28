@@ -544,10 +544,12 @@ struct OnboardingTests {
         }
 
         // Valid save fixes 0755 dir -> 0700 and writes file as 0600.
-        try store.save(OnboardingState(
-            globalShortcut: "Command+Shift+Space",
-            lastConnectionTest: .passed(providerID: ProviderID(rawValue: "jev"), detail: "decision_ready")
-        ))
+        try observeQAStorageWrite { observe in
+            try store.save(OnboardingState(
+                globalShortcut: "Command+Shift+Space",
+                lastConnectionTest: .passed(providerID: ProviderID(rawValue: "jev"), detail: "decision_ready")
+            ), observeWrite: observe)
+        }
         let dirMode = (try FileManager.default.attributesOfItem(atPath: subDir.path)[.posixPermissions] as? NSNumber)?.intValue
         let fileMode = (try FileManager.default.attributesOfItem(atPath: stateURL.path)[.posixPermissions] as? NSNumber)?.intValue
         #expect(dirMode == 0o700)

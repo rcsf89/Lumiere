@@ -1,0 +1,53 @@
+[
+  {
+    "id": "789f6cf55346bb7f",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: locale-only save or acknowledged full save"
+  },
+  {
+    "id": "911095d9f1453c2e",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: invalid locale or failed preference persistence"
+  },
+  {
+    "id": "3987d57c3df9c357",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: partial persistence warning after a committed provider change"
+  },
+  {
+    "id": "0563394b713d82d8",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: acknowledgement of staged credential after commit"
+  },
+  {
+    "id": "14834ba9a07aa5ff",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: acknowledgement of unchanged credential after commit"
+  },
+  {
+    "id": "20dca6ff71e86900",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: empty model catalogue notice"
+  },
+  {
+    "id": "e71517661a5f5765",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: model catalogue notice with no assumption about subscription or costs"
+  },
+  {
+    "id": "9e22e0aea8a1bc90",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: localValidationNotice at a settings validation display, not a local model or hostname"
+  },
+  {
+    "id": "d607d66ac2f508d2",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: changedOriginNotice at visual credential refusal, not an address or credential"
+  },
+  {
+    "id": "6634358b12a8967d",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: acceptsClaudeRisk physical default-No prompt title",
+    "source_file": "Sources/LumiereRuntime/Configuration/ClaudeCodeSubscriptionSupport.swift"
+  },
+  {
+    "id": "de8355ee62f0d5c3",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: acceptsClaudeRisk physical default-No prompt body",
+    "source_file": "Sources/LumiereRuntime/Configuration/ClaudeCodeSubscriptionSupport.swift"
+  },
+  {
+    "id": "4d53137148364632",
+    "occurrence": "Sources/LumiereWindows/WindowsSessionAssembly.swift: acceptsClaudeRisk physical default-No prompt affirmation",
+    "source_file": "Sources/LumiereRuntime/Configuration/ClaudeCodeSubscriptionSupport.swift"
+  }
+]

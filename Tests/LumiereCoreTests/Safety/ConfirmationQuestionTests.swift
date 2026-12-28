@@ -38,6 +38,41 @@ struct ConfirmationQuestionTests {
 
     private var noteRow: ScreenElement { element(.row, label: "Teste Lumiere", app: Self.notes) }
 
+    @Test func interfaceCopyInSevenLanguagesLeavesLegacyApprovalTextAlone() {
+        let c = context(Self.browser, element: nil)
+        let expected: [InterfaceLanguage: String] = [
+            .portuguese: "Esperar?", .english: "Wait?", .spanish: "¿Esperar?", .french: "Attendre ?",
+            .german: "Warten?", .japanese: "待機しますか？", .chinese: "要等待吗？",
+        ]
+        for lang in InterfaceLanguage.allCases {
+            #expect(ConfirmationQuestion.interfaceText(for: .wait(milliseconds: 1), context: c, language: lang) == expected[lang])
+            #expect(ConfirmationQuestion.text(for: .wait(milliseconds: 1), context: c, preferredLanguages: ["en-US"]) == "Wait?")
+        }
+    }
+
+    @Test func visualTranslationPreservesInertTargetAndRedactsPrivateValue() {
+        let literalTarget = #"name-\(place)"#
+        let field = element(.textField, label: literalTarget, app: Self.browser)
+        for lang in InterfaceLanguage.allCases {
+            let shown = ConfirmationQuestion.interfaceText(for: .setValue(field.id, value: "password: phrase-private"),
+                context: context(Self.browser, element: field), language: lang)
+            #expect(shown.contains(literalTarget))
+            #expect(!shown.contains("phrase-private"))
+            #expect(shown.contains("••••"))
+        }
+    }
+
+    #if os(Windows)
+    @Test func windowsPhysicalKeyNamesAreLocalizedOnlyOnTheCard() throws {
+        let c = context(Self.browser, element: element(.button, label: nil, app: Self.browser))
+        let back = Action.press(try KeyCombo(key: "delete"))
+        let forward = Action.press(try KeyCombo(key: "forward-delete"))
+        #expect(ConfirmationQuestion.interfaceText(for: back, context: c, language: .english).contains("Backspace"))
+        #expect(ConfirmationQuestion.interfaceText(for: forward, context: c, language: .french).contains("Suppr"))
+        #expect(ConfirmationQuestion.text(for: back, context: c, preferredLanguages: ["en-US"]).contains("Delete"))
+    }
+    #endif
+
     @Test func deleteKeyOnANoteNamesTheNote() throws {
         let question = Self.portuguese(
             for: .press(try KeyCombo(key: "delete")),

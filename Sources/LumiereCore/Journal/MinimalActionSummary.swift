@@ -1,3 +1,13 @@
+// Only the Windows interface has a language selector. Other platforms retain the
+// existing PT-PT output for these local accounting labels.
+private var localSummaryLanguage: InterfaceLanguage {
+    #if os(Windows)
+    .current()
+    #else
+    .portuguese
+    #endif
+}
+
 /// An aggregate for local display, not a replay log. It never keeps action arguments,
 /// destinations, identifiers, times, transcripts, error descriptions or screen data.
 public enum ActionSummaryKind: String, CaseIterable, Hashable, Sendable {
@@ -15,15 +25,17 @@ public enum ActionSummaryKind: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    public var label: String {
+    public var label: String { label(in: localSummaryLanguage) }
+
+    public func label(in language: InterfaceLanguage) -> String {
         switch self {
-        case .pointer: return "Ponteiro"
-        case .scroll: return "Deslocação"
-        case .keyboard: return "Teclado"
-        case .text: return "Escrita"
-        case .navigation: return "Navegação"
-        case .control: return "Controlo"
-        case .wait: return "Espera"
+        case .pointer: return InterfaceText.localized("Ponteiro", language: language)
+        case .scroll: return InterfaceText.localized("Deslocação", language: language)
+        case .keyboard: return InterfaceText.localized("Teclado", language: language)
+        case .text: return InterfaceText.localized("Escrita", language: language)
+        case .navigation: return InterfaceText.localized("Navegação", language: language)
+        case .control: return InterfaceText.localized("Controlo", language: language)
+        case .wait: return InterfaceText.localized("Espera", language: language)
         }
     }
 }
@@ -41,13 +53,15 @@ public struct MinimalActionSummary: Sendable {
             }
         }
 
-        public var label: String {
+        public var label: String { label(in: localSummaryLanguage) }
+
+        public func label(in language: InterfaceLanguage) -> String {
             switch self {
-            case .reportedSuccess: return "Êxito indicado pelo executor"
-            case .reportedFailure: return "Falhas"
-            case .skippedOrRefused: return "Recusas ou omissões"
-            case .interrupted: return "Interrupções"
-            case .dispatchReturned: return "Envios que regressaram sem erro (resultado externo não verificado)"
+            case .reportedSuccess: return InterfaceText.localized("Êxito indicado pelo executor", language: language)
+            case .reportedFailure: return InterfaceText.localized("Falhas", language: language)
+            case .skippedOrRefused: return InterfaceText.localized("Recusas ou omissões", language: language)
+            case .interrupted: return InterfaceText.localized("Interrupções", language: language)
+            case .dispatchReturned: return InterfaceText.localized("Envios que regressaram sem erro (resultado externo não verificado)", language: language)
             }
         }
     }
@@ -75,12 +89,14 @@ public struct MinimalActionSummary: Sendable {
     public func count(_ kind: ActionSummaryKind) -> UInt64 { kinds[kind, default: 0] }
     public func count(_ result: Result) -> UInt64 { results[result, default: 0] }
 
-    public var localText: String {
-        let categoryLines = ActionSummaryKind.allCases.map { "\($0.label): \(count($0))" }
-        let resultLines = Result.allCases.map { "\($0.label): \(count($0))" }
-        return (["Resumo local (contagens, não uma confirmação de conclusão)"]
+    public var localText: String { localText(in: localSummaryLanguage) }
+
+    public func localText(in language: InterfaceLanguage) -> String {
+        let categoryLines = ActionSummaryKind.allCases.map { "\($0.label(in: language)): \(count($0))" }
+        let resultLines = Result.allCases.map { "\($0.label(in: language)): \(count($0))" }
+        return ([InterfaceText.localized("Resumo local (contagens, não uma confirmação de conclusão)", language: language)]
             + categoryLines + resultLines
-            + ["Efeitos indicados pelo executor: \(reportedEffects)",
-               "Efeitos desconhecidos: \(unverifiedEffects)"]).joined(separator: "\n")
+            + [InterfaceText.formatted(#"Efeitos indicados pelo executor: \(reportedEffects)"#, arguments: [#"\(reportedEffects)"#: String(reportedEffects)], language: language),
+               InterfaceText.formatted(#"Efeitos desconhecidos: \(unverifiedEffects)"#, arguments: [#"\(unverifiedEffects)"#: String(unverifiedEffects)], language: language)]).joined(separator: "\n")
     }
 }

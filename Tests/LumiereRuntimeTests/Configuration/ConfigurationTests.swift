@@ -5,6 +5,29 @@ import LumiereCore
 import LumierePlatform
 import LumiereProviders
 import LumiereTestSupport
+#if os(Windows)
+import WinSDK
+#endif
+
+/// Sanitized diagnostic for isolated QA fixtures; production still propagates its original errors.
+private struct QAStorageWriteError: Error, CustomStringConvertible {
+    let description: String
+}
+
+func observeQAStorageWrite(_ write: ((SecureFileStorage.WriteStage) -> Void) throws -> Void) throws {
+    var stage: SecureFileStorage.WriteStage?
+    do {
+        try write { stage = $0 }
+    } catch {
+        let ns = error as NSError
+        let underlying = ns.userInfo[NSUnderlyingErrorKey] as? any Error
+        let sharing = underlying.map { String(describing: $0) == "Win32Error(code: 32)" } == true
+            ? "confirmed" : "not established"
+        // Never print the URL, the configuration or localized filesystem descriptions.
+        throw QAStorageWriteError(description:
+            "Save failed at \(stage?.rawValue ?? "validation"); \(ns.domain) code \(ns.code); Win32 sharing violation: \(sharing).")
+    }
+}
 
 @Suite("Configuration")
 struct ConfigurationTests {
@@ -339,6 +362,65 @@ struct ConfigurationTests {
         #expect(loaded == updated)
     }
 
+    #if os(Windows)
+    /// A Windows save has one atomic publication path; it does not first create a redundant staging file.
+    @Test func windowsWritesUseOneAtomicPublicationForNewAndExistingFiles() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("nested", isDirectory: true)
+        let url = directory.appendingPathComponent("fixture.json")
+        let manager = FileManager.default
+        #expect(!manager.fileExists(atPath: directory.path))
+        let expectedStages: [SecureFileStorage.WriteStage] = [
+            .prepareDirectory, .validateDestination, .publish, .applyFilePermissions,
+        ]
+        for bytes in [Data("before".utf8), Data("after".utf8)] {
+            var stages: [SecureFileStorage.WriteStage] = []
+            try SecureFileStorage.writeAtomically(bytes, to: url, errorLabel: "fixture") { stages.append($0) }
+            #expect(stages == expectedStages)
+            #expect(try Data(contentsOf: url) == bytes)
+            #expect(try manager.contentsOfDirectory(atPath: directory.path) == ["fixture.json"])
+        }
+    }
+
+    /// This test owns the blocking handle. It identifies no locker in R4/R5.
+    @Test func lockedWindowsDestinationPreservesOldBytes() throws {
+        let directory = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("fixture.json")
+        let old = Data("before".utf8), new = Data("after".utf8)
+        try SecureFileStorage.writeAtomically(old, to: url, errorLabel: "fixture")
+
+        do {
+            // Share reads and writes but not DELETE: a reader can coexist while replacement cannot.
+            let handle = try #require(url.path.withCString(encodedAs: UTF16.self) {
+                CreateFileW($0, DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
+                            nil, DWORD(OPEN_EXISTING), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+            })
+            try #require(handle != INVALID_HANDLE_VALUE, "Could not open the synthetic fixture")
+            defer { _ = CloseHandle(handle) }
+            var stages: [SecureFileStorage.WriteStage] = []
+            do {
+                try SecureFileStorage.writeAtomically(new, to: url, errorLabel: "fixture") { stages.append($0) }
+                Issue.record("A locked destination must not be reported as published")
+            } catch {
+                let err = error as NSError
+                let cause = err.userInfo[NSUnderlyingErrorKey] as? any Error
+                // Cocoa 513 alone is insufficient: e.g. an ACL denial is not a sharing violation.
+                #expect(cause.map { String(describing: $0) == "Win32Error(code: 32)" } == true)
+                #expect(stages.last == .publish)
+                #expect(stages.filter { $0 == .publish }.count == 1)
+            }
+            #expect(try Data(contentsOf: url) == old)
+        }
+        // No recovery write is implicit. Only a separate, explicit save may replace the old bytes.
+        #expect(try Data(contentsOf: url) == old)
+        try SecureFileStorage.writeAtomically(new, to: url, errorLabel: "fixture")
+        #expect(try Data(contentsOf: url) == new)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["fixture.json"])
+    }
+    #endif
+
     // MARK: - Review Probes & Strict Schema Regressions
 
     @Test func rejectsUnknownKeysAtEveryLevelWithoutEchoing() {
@@ -550,7 +632,7 @@ struct ConfigurationTests {
         #expect(beforeMode == 0o755)
 #endif
 
-        try existingStore.save(.defaults)
+        try observeQAStorageWrite { try existingStore.save(.defaults, observeWrite: $0) }
         let afterMode = (try FileManager.default.attributesOfItem(atPath: existingDir.path)[.posixPermissions] as? NSNumber)?.intValue
 #if !os(Windows)
         #expect(afterMode == 0o700)

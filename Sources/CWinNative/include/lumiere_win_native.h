@@ -190,6 +190,9 @@ int lumiere_win_set_output_volume(const char* device_id_utf8, float level);
 // (connected/disconnected/idle/...), -1 = unknown (query failed). A locked
 // session still reports active here; lock is delivered as action 16 instead.
 int lumiere_win_session_connect_state(void);
+// Read-only: 1 only when this thread is on the Default input desktop of an active,
+// unlocked interactive session. Unknown or noninteractive states return 0.
+int lumiere_win_interactive_desktop(void);
 
 // --- Native Win32 Overlay, PointerGuide & Desktop Shell --------------------
 // action_id:
@@ -270,6 +273,26 @@ void lumiere_win_ui_show_invocation(void* handle, int focus_voice);
 void lumiere_win_ui_hide_invocation(void* handle);
 void lumiere_win_ui_invocation_set_status(void* handle, const char* status_utf8);
 void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode, unsigned long long request_id);
+// Interface-language confirmation. Callable from any thread; raw_confirmed
+// is borrowed only for this call and is copied/validated synchronously
+// against exactly: pt-PT, en, es-ES, fr-FR, de-DE, ja-JP, zh-CN. Invalid or
+// null text is ignored (no fallback language is applied).
+// request_id 0 is bootstrap: call it once, as early as possible after start,
+// with the persisted language. It is accepted only before any confirmed
+// language, pending request or issued ID, and never opens Settings.
+// A positive request_id echoes interfaceLanguageRequestID from the dedicated
+// action-10 payload {"interfaceLanguage":"fr-FR",
+// "interfaceLanguageRequestID":"123"} (ID as a canonical positive decimal
+// string). Reply with the language actually persisted: the requested one on
+// success, or the previously persisted one on refusal. Only the latest
+// pending request for the still-open Settings presentation is accepted;
+// stale, duplicate, future, wrong-generation and after-close replies are
+// ignored. General Save (action 10) and Test (action 11) omit
+// interfaceLanguage entirely; snapshots may still contain it, but a snapshot
+// never overrides confirmed/pending state. The handle must be a live engine
+// handle; this entry point itself is safe against a concurrent stop, while
+// other entry points still require Swift to serialize stop.
+void lumiere_win_ui_set_interface_language(void* handle, const char* raw_confirmed, unsigned long long request_id);
 // Returns only public model IDs, never credentials. The caller must echo the
 // request ID; stale replies cannot display or select a model.
 void lumiere_win_ui_settings_set_go_models(void* handle, const char* request_id_utf8,

@@ -51,9 +51,17 @@ struct LocalStateReadTests {
         #expect(throws: LumiereError.self) { try ConfigurationStore(fileURL: wrongType).loadIfPresent() }
         #expect(throws: LumiereError.self) { try OnboardingStateStore(fileURL: wrongType).loadIfPresent() }
 
-        let present = directory.appendingPathComponent("corrupt.json")
-        for original in [Data(), Data("{".utf8), Data(#"{"version":99,"providers":[]}"#.utf8)] {
-            try original.write(to: present, options: .atomic)
+        // Each read-only regression case has its own new file. Preparing these
+        // fixtures must not depend on replacing a previously read Windows file.
+        let fixtures: [(name: String, data: Data)] = [
+            ("empty.json", Data()),
+            ("malformed.json", Data("{".utf8)),
+            ("unsupported-version.json", Data(#"{"version":99,"providers":[]}"#.utf8)),
+        ]
+        for fixture in fixtures {
+            let present = directory.appendingPathComponent(fixture.name)
+            let original = fixture.data
+            try original.write(to: present, options: .withoutOverwriting)
             #expect(throws: LumiereError.self) { try ConfigurationStore(fileURL: present).loadIfPresent() }
             #expect(throws: LumiereError.self) { try OnboardingStateStore(fileURL: present).loadIfPresent() }
             #expect(try Data(contentsOf: present) == original)

@@ -215,7 +215,7 @@ struct LiveSpeechDirectWritingTests {
         let h = await harness(screen: newNote())
         await h.coordinator.runTurn(transcript: spoken(Self.rest), createdItemApplication: createdByLiveSpeech)
         let shown = await h.overlay.states
-        #expect(shown.filter { $0.0 == .acting }.map(\.1) == [SpokenMessages.writing()], "\(shown)")
+        #expect(shown.filter { $0.0 == .acting }.map(\.1) == [runtimeExpected(.writing, legacy: SpokenMessages.writing())], "\(shown)")
         #expect(shown.last?.0 == .idle)
     }
 

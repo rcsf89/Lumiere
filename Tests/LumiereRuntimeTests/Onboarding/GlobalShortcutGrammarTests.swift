@@ -64,7 +64,7 @@ struct GlobalShortcutGrammarTests {
         }
         #expect(values.count == 28)
         for value in values {
-            try store.save(OnboardingState(globalShortcut: value))
+            try observeQAStorageWrite { try store.save(OnboardingState(globalShortcut: value), observeWrite: $0) }
             #expect(try store.loadIfPresent()?.globalShortcut == value)
         }
     }

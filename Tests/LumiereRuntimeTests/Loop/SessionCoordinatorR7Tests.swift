@@ -122,7 +122,7 @@ struct SessionCoordinatorR7Tests {
         }
         #expect(sawFailure)
         let displayed = await waitUntil(timeout: .seconds(2).ceilingOnCI) {
-            await overlay.states.contains { $0.0 == .error && $0.1 == SessionCoordinator.voiceUnavailableMessage }
+            await overlay.states.contains { $0.0 == .error && $0.1 == runtimeExpected(.noVoice, legacy: SessionCoordinator.voiceUnavailableMessage) }
         }
         #expect(displayed)
         await collector.stop()

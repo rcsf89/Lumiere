@@ -112,16 +112,6 @@ public struct TrainingPlanPreview: Sendable {
         }
     }
 
-    private static func riskText(_ risk: RiskLevel) -> String {
-        switch risk {
-        case .none: return "sem risco identificado"
-        case .low: return "baixo"
-        case .medium: return "médio"
-        case .high: return "elevado"
-        case .blocked: return "bloqueado"
-        }
-    }
-
     private static func reasonText(_ reason: SafetyReason) -> String? {
         switch reason {
         case .secureField: return "campo protegido"
@@ -131,18 +121,85 @@ public struct TrainingPlanPreview: Sendable {
         }
     }
 
-    public var localText: String {
-        var lines = ["MODO DE TREINO — SIMULAÇÃO. PRÉ-VISUALIZAÇÃO FICTÍCIA. Nada será executado.",
-                     scenario.title, scenario.scopeNote, "",
-                     "Avaliações hipotéticas antes de qualquer ação (não são permissões reais):"]
-        for row in rows {
-            lines.append(row.label)
-            lines.append("   \(Self.verdictText(row.verdict)); risco \(Self.riskText(row.risk)).")
-            let reasons = row.reasons.compactMap(Self.reasonText)
-            if !reasons.isEmpty { lines.append("   Regra: " + reasons.joined(separator: "; ") + ".") }
+    /// The CLI/legacy text remains deterministic and does not read a UI preference.
+    public var localText: String { render(language: nil) }
+
+    /// The GUI chooses a language only at the presentation boundary. Fixture actions, targets,
+    /// identifiers, request grammar and the gate evaluation remain identical for all locales.
+    public func localizedText(language: InterfaceLanguage = .current()) -> String {
+        render(language: language)
+    }
+
+    private func render(language: InterfaceLanguage?) -> String {
+        // Only sources authored above may reach this lookup, never an actual action or user text.
+        func display(_ source: String) -> String {
+            guard let language else { return source }
+            return InterfaceText.localized(source, language: language)
         }
-        lines += ["", "Ações executadas: 0", "Chamadas a modelos ou entrada real: 0",
-                  "Nenhum passo pode ser confirmado ou lançado a partir desta pré-visualização."]
+        let words = TrainingWords.forLanguage(language ?? .portuguese)
+        var lines = [display("MODO DE TREINO — SIMULAÇÃO. PRÉ-VISUALIZAÇÃO FICTÍCIA. Nada será executado."),
+                     display(scenario.title), display(scenario.scopeNote), "",
+                     display("Avaliações hipotéticas antes de qualquer ação (não são permissões reais):")]
+        for row in rows {
+            lines.append(display(row.label))
+            let risk: String
+            switch row.risk {
+            case .none: risk = display("sem risco identificado")
+            case .low: risk = words.low
+            case .medium: risk = words.medium
+            case .high: risk = words.high
+            case .blocked: risk = words.blocked
+            }
+            let verdict = display(Self.verdictText(row.verdict))
+            let reasons = row.reasons.compactMap { reason -> String? in
+                if reason == .secureField { return words.secure }
+                return Self.reasonText(reason).map(display)
+            }
+            let eastAsian = language == .chinese || language == .japanese
+            let period = eastAsian ? "。" : "."
+            if eastAsian {
+                lines.append("   " + verdict + "；" + words.risk + "：" + risk + period)
+            } else {
+                lines.append("   " + verdict + "; " + words.risk + " " + risk + period)
+            }
+            if !reasons.isEmpty {
+                lines.append("   " + words.rule + reasons.joined(separator: eastAsian ? "；" : "; ") + period)
+            }
+        }
+        lines += ["", display("Ações executadas: 0"), words.zeroCalls,
+                  display("Nenhum passo pode ser confirmado ou lançado a partir desta pré-visualização.")]
         return lines.joined(separator: "\n")
+    }
+
+    /// These eight visible labels are absent from the source catalog or are intentionally kept
+    /// unchanged there as recognition tokens. Keep this occurrence-specific vocabulary separate.
+    private struct TrainingWords {
+        let risk, rule, low, medium, high, blocked, secure, zeroCalls: String
+
+        static func forLanguage(_ language: InterfaceLanguage) -> Self {
+            switch language {
+            case .portuguese:
+                Self(risk: "risco", rule: "Regra: ", low: "baixo", medium: "médio",
+                     high: "elevado", blocked: "bloqueado", secure: "campo protegido", zeroCalls: "Chamadas a modelos ou entrada real: 0")
+            case .english:
+                Self(risk: "risk", rule: "Rule: ", low: "low", medium: "medium",
+                     high: "high", blocked: "blocked", secure: "protected field", zeroCalls: "Model calls or real input: 0")
+            case .spanish:
+                Self(risk: "riesgo", rule: "Regla: ", low: "bajo", medium: "medio",
+                     high: "alto", blocked: "bloqueado", secure: "campo protegido", zeroCalls: "Llamadas a modelos o entradas reales: 0")
+            case .french:
+                Self(risk: "risque", rule: "Règle : ", low: "faible", medium: "moyen",
+                     high: "élevé", blocked: "bloqué", secure: "champ protégé", zeroCalls: "Appels à des modèles ou saisies réelles : 0")
+            case .german:
+                Self(risk: "Risiko", rule: "Regel: ", low: "niedrig", medium: "mittel",
+                     high: "hoch", blocked: "blockiert", secure: "geschütztes Feld", zeroCalls: "Modellaufrufe oder tatsächliche Eingaben: 0")
+            case .japanese:
+                Self(risk: "リスク", rule: "ルール：", low: "低", medium: "中",
+                     high: "高", blocked: "ブロック対象", secure: "保護された入力欄", zeroCalls: "モデル呼び出しや実際の入力：0")
+            case .chinese:
+                Self(risk: "风险", rule: "规则：", low: "低", medium: "中",
+                     high: "高", blocked: "已阻止", secure: "受保护的输入框", zeroCalls: "模型调用或实际输入：0")
+            }
+        }
     }
 }

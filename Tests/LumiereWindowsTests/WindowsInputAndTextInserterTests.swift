@@ -119,3 +119,65 @@ struct WindowsTextInsertionPolicyTests {
         #expect(WindowsTextInsertionPolicy.refusal(appName: nil, bundleID: nil, subrole: nil) == nil)
     }
 }
+
+@Suite("Windows text dispatch receipts (no native input)")
+struct WindowsTextDispatchReceiptTests {
+    @Test func zeroIsRefused() {
+        #expect(throws: TextInsertionError.inputRefused) { try WindowsInputDriver.checkTextDispatch(requested: 4, accepted: 0) }
+    }
+
+    @Test(arguments: [UInt32(1), 2, 3, 5])
+    func incompleteOrInvalidCountNeverAuthorisesReplay(_ n: UInt32) {
+        #expect(throws: TextInsertionError.effectUnconfirmed) { try WindowsInputDriver.checkTextDispatch(requested: 4, accepted: n) }
+    }
+
+    @Test func completeReceiptAllowsCallerToVerifyEffect() throws {
+        try WindowsInputDriver.checkTextDispatch(requested: 4, accepted: 4)
+    }
+
+    @Test func occupiedOrExpiredFocusDoesNotAuthorizeFallback() async {
+        for failure in [WindowsSnapshotReadLane.Failure.occupied, .deadline] {
+            var reads = 0
+            do {
+                _ = try await WindowsTextInserter.focusOnce { reads += 1; throw failure }
+                Issue.record("An unavailable focus cannot authorize writing")
+            } catch {
+                #expect(error as? TextInsertionError == .inputRefused)
+            }
+            #expect(reads == 1)
+        }
+    }
+
+    @Test func absentFocusAndCancellationRemainTerminal() async {
+        do {
+            _ = try await WindowsTextInserter.focusOnce { nil }
+            Issue.record("Missing focus cannot authorize writing")
+        } catch {
+            #expect(error as? TextInsertionError == .focusChanged)
+        }
+        do {
+            _ = try await WindowsTextInserter.focusOnce { throw CancellationError() }
+            Issue.record("Cancellation must not authorize writing")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+
+    @Test func refusedAndAmbiguousValueWritesAreNotRetried() async {
+        let id = ElementID(rawValue: "synthetic-field")
+        let outcomes: [(AccessibilityActionError, TextInsertionError)] = [
+            (.notSent(id, action: "set-value"), .inputRefused),
+            (.unconfirmed(id, action: "set-value"), .effectUnconfirmed),
+        ]
+        for (error, expected) in outcomes {
+            var calls = 0
+            do {
+                try await WindowsTextInserter.dispatchValueOnce { calls += 1; throw error }
+                Issue.record("A rejected or uncertain write cannot succeed")
+            } catch {
+                #expect(error as? TextInsertionError == expected)
+            }
+            #expect(calls == 1)
+        }
+    }
+}

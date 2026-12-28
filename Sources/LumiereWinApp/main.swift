@@ -108,9 +108,10 @@ private final class DesktopShell: Sendable {
 
     /// Reserve synchronously on the native UI callback, not after launching the Task.
     private func runReal(_ operation: WindowsTrainingAdmission.RealOperation, create: Bool,
+                         onRejection: (@Sendable () -> Void)? = nil,
                          work: @escaping @Sendable (WindowsSessionAssembly?, WindowsExplicitActivationTicket) async -> Bool) {
         let epoch = existingAssembly.currentEpoch
-        guard let ticket = admission.beginReal(operation) else { return }
+        guard let ticket = admission.beginReal(operation) else { onRejection?(); return }
         // The native callback has a temporary microphone fence. Retain a
         // balanced lease before it returns, through every asynchronous exit.
         host.microphoneCheckAction(true)
@@ -133,6 +134,7 @@ private final class DesktopShell: Sendable {
             guard await gate.waitForEarlierStops(ticket),
                   operation == .stop || (!Task.isCancelled && activation.isCurrent) else {
                 gate.finishReal(ticket)
+                onRejection?()
                 return
             }
             let session: DesktopSession?
@@ -143,6 +145,7 @@ private final class DesktopShell: Sendable {
             }
             guard operation == .stop || (!Task.isCancelled && activation.isCurrent) else {
                 gate.finishReal(ticket)
+                onRejection?()
                 return
             }
             let voiceStopped = await work(session?.assembly, activation)
@@ -259,9 +262,17 @@ private final class DesktopShell: Sendable {
                 return false
             }
         case .settingsSaved(let json):
-            runReal(.settings, create: true) { assembly, activation in
-                guard activation.isCurrent else { return false }
-                await assembly?.applySettings(json: json)
+            let languageID = WindowsSessionAssembly.interfaceLanguageRequestID(in: json)
+            if let languageID, !host.noteInterfaceLanguageRequest(languageID) { return }
+            let reconcile: @Sendable () -> Void = { [host = self.host] in
+                if let languageID {
+                    host.reconcileInterfaceLanguage(requestID: languageID)
+                }
+            }
+            // Settings had to be opened first; a locale receipt must never create a new assembly.
+            runReal(.settings, create: languageID == nil, onRejection: reconcile) { assembly, activation in
+                guard activation.isCurrent, let assembly else { reconcile(); return false }
+                await assembly.applySettings(json: json, admission: activation)
                 return false
             }
         case .settingsListGoModels(let json):

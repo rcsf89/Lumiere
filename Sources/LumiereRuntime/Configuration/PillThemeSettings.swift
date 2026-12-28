@@ -13,17 +13,17 @@ public enum PillTheme: String, CaseIterable, Codable, Hashable, Sendable {
     public var titlePtBR: String {
         switch self {
         case .liquidGlass: "Liquid Glass"
-        case .dark: appText("Escuro", "Dark")
-        case .light: appText("Claro", "Light")
+        case .dark: interfaceAppText("Escuro", "Dark")
+        case .light: interfaceAppText("Claro", "Light")
         }
     }
 
     /// Brief description shown in Settings, in the person's language.
     public var summaryPtBR: String {
         switch self {
-        case .liquidGlass: appText("Transparente, igual ao vidro da tela inicial (padrão).", "Transparent, like the glass on the welcome screen (default).")
-        case .dark: appText("Azul-escuro clássico.", "Classic dark blue.")
-        case .light: appText("Claro suave, com transparência discreta.", "Soft and light, with subtle transparency.")
+        case .liquidGlass: interfaceAppText("Transparente, igual ao vidro da tela inicial (padrão).", "Transparent, like the glass on the welcome screen (default).")
+        case .dark: interfaceAppText("Azul-escuro clássico.", "Classic dark blue.")
+        case .light: interfaceAppText("Claro suave, com transparência discreta.", "Soft and light, with subtle transparency.")
         }
     }
 }

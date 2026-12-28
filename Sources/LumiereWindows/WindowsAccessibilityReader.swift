@@ -69,13 +69,27 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     private let requireWindowScopedSnapshots: Bool
     public let inputHostPolicy: WindowsInputHostPolicy
     private let mutationAllowed: @Sendable () -> Bool
+    private let pinReadLane: WindowsSnapshotReadLane
+    private let lookupPinnedElement: @Sendable (String) -> String?
 
     // The native bridge borrows this receiver only for a synchronous call;
     // no callback outlives the surrounding withExtendedLifetime.
     private static let checkMutation: lumiere_uia_mutation_check = { context in
         guard let context else { return 0 }
         let reader = Unmanaged<WindowsAccessibilityReader>.fromOpaque(context).takeUnretainedValue()
-        return reader.mutationAllowed() ? 1 : 0
+        // C++ may have blocked resolving a provider or pattern. This callback is
+        // synchronous on the original action thread, immediately before dispatch.
+        return finalMutationPermitted(stillAllowed: reader.mutationAllowed) {
+            try WindowsInteractiveDesktop.requireCurrent()
+            try reader.inputHostPolicy.authorize(pointer: false)
+        } ? 1 : 0
+    }
+
+    static func finalMutationPermitted(stillAllowed: () -> Bool, verifyBoundary: () throws -> Void) -> Bool {
+        guard stillAllowed() else { return false }
+        do { try verifyBoundary() } catch { return false }
+        // A stop while the native host answered must not grant an old permit.
+        return stillAllowed()
     }
 
     private func checkedDispatch(_ body: (UnsafeMutableRawPointer) -> Int32) throws -> Int32 {
@@ -95,9 +109,26 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// own-console protection.
     public let ownProcessIDs: Set<Int32>
 
-    public init(includeConsoleHostsAsOwn: Bool = true, requireWindowScopedSnapshots: Bool = false,
-                inputHostPolicy: WindowsInputHostPolicy = .requiresHost,
-                mutationAllowed: @escaping @Sendable () -> Bool = { true }) {
+    public convenience init(includeConsoleHostsAsOwn: Bool = true, requireWindowScopedSnapshots: Bool = false,
+                            inputHostPolicy: WindowsInputHostPolicy = .requiresHost,
+                            mutationAllowed: @escaping @Sendable () -> Bool = { true }) {
+        self.init(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
+                  requireWindowScopedSnapshots: requireWindowScopedSnapshots,
+                  inputHostPolicy: inputHostPolicy, mutationAllowed: mutationAllowed,
+                  pinReadLane: .shared, lookupPinnedElement: { id in
+                      WindowsAccessibilityReader.string(from: lumiere_uia_element_by_runtime_id(id))
+                  })
+    }
+
+    // Internal seam for a synthetic runtime-ID provider; production always
+    // uses the same process-wide lane and the native UIA bridge.
+    init(includeConsoleHostsAsOwn: Bool, requireWindowScopedSnapshots: Bool = false,
+         inputHostPolicy: WindowsInputHostPolicy = .requiresHost,
+         mutationAllowed: @escaping @Sendable () -> Bool = { true },
+         pinReadLane: WindowsSnapshotReadLane,
+         lookupPinnedElement: @escaping @Sendable (String) -> String?) {
+        self.pinReadLane = pinReadLane
+        self.lookupPinnedElement = lookupPinnedElement
         self.mutationAllowed = mutationAllowed
         self.inputHostPolicy = inputHostPolicy
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
@@ -295,8 +326,13 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             return nil
         }
         try inputHostPolicy.authorize(pointer: true, at: point)
-        guard let text = Self.string(from: lumiere_uia_element_from_point(Int32(point.x), Int32(point.y))),
-              let data = text.data(using: .utf8),
+        let x = Int32(point.x), y = Int32(point.y)
+        let text = try await WindowsSnapshotReadLane.shared.read {
+            Self.string(from: lumiere_uia_element_from_point(x, y))
+        }
+        // The task-local action window is available here, not on the native worker.
+        try inputHostPolicy.validateActionWindow(at: point)
+        guard let text, let data = text.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
             return nil
         }
@@ -311,10 +347,17 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
-        guard let text = Self.string(from: lumiere_uia_element_by_runtime_id(approved.id.rawValue)),
-             let data = text.data(using: .utf8),
-             let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
+        let id = approved.id.rawValue, lookup = lookupPinnedElement
+        // A provider that has not answered is not an absent element. The
+        // bounded lane's deadline, occupancy and cancellation propagate, so
+        // they cannot be mistaken for a completed negative lookup.
+        let text = try await pinReadLane.read { lookup(id) }
+        guard let text else {
             throw ApprovedElementError.vanished(approved.id)
+        }
+        guard let data = text.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
+            throw LumiereError.system(operation: "uia.pin", code: 0)
         }
         let live = buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
             processAppRef(pid: Int32(pid))
@@ -333,7 +376,11 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         if ElementIdentity.mismatch(approved: live, live: hit) == nil { return live }
         // A hit on a descendant (a label inside the approved button) still
         // lands inside the approved element.
-        if lumiere_uia_is_descendant_of(live.id.rawValue, hit.id.rawValue) != 0 { return live }
+        let isDescendant = try await WindowsSnapshotReadLane.shared.read {
+            lumiere_uia_is_descendant_of(live.id.rawValue, hit.id.rawValue) != 0
+        }
+        try inputHostPolicy.validateActionWindow(at: point)
+        if isDescendant { return live }
         throw ApprovedElementError.covered(approved.id)
     }
 
@@ -392,22 +439,35 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     public var readsWrittenFields: Bool { true }
 
     public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
-        guard let live = Self.decode(lumiere_uia_element_by_runtime_id(element.id.rawValue)) else {
+        let id = element.id.rawValue
+        let reading: WrittenFieldReading? = try await WindowsSnapshotReadLane.shared.read {
+            guard let live = Self.decode(lumiere_uia_element_by_runtime_id(id)) else { return nil }
+            return .reading(rawRole: Self.rawRole(of: live), subrole: Self.subrole(of: live), value: live.value,
+                            isFocused: live.focused)
+        }
+        guard let reading else {
             throw ApprovedElementError.vanished(element.id)
         }
-        return .reading(rawRole: Self.rawRole(of: live), subrole: Self.subrole(of: live), value: live.value,
-                        isFocused: live.focused)
+        return reading
+    }
+
+    func boundedFocusedElement() async throws -> ScreenElement? {
+        try await WindowsSnapshotReadLane.shared.read { [self] in focusedElementAtDispatch() }
     }
 
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
-        guard let focused = await focusedElement(), focused.app?.pid == app.pid else { return nil }
+        guard let focused = try await boundedFocusedElement(), focused.app?.pid == app.pid else { return nil }
         return focused
     }
 
     public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? {
-        guard let focused = await focusedElement(), focused.app?.pid == approved.app?.pid,
-              lumiere_uia_same_window(approved.id.rawValue, focused.id.rawValue) != 0 else { return nil }
-        return focused
+        // Observe focus and resolve the two window identities in the same worker
+        // operation. A second queued hop could turn old focus into a new answer.
+        try await WindowsSnapshotReadLane.shared.read { [self] in
+            guard let focused = focusedElementAtDispatch(), focused.app?.pid == approved.app?.pid,
+                  lumiere_uia_same_window(approved.id.rawValue, focused.id.rawValue) != 0 else { return nil }
+            return focused
+        }
     }
 
     /// `approved` may be gone, and then nothing tells which window it was in: only the same element or one beside it counts.
@@ -470,9 +530,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         }
     }
 
-    /// The element holding keyboard focus right now, or nil when UIA reports
-    /// none.
-    public func focusedElement() async -> ScreenElement? { focusedElementAtDispatch() }
+    /// Optional observation only. Unknown, busy and cancelled reads yield no
+    /// evidence. Input paths must use the throwing variant, never treat nil as authority.
+    public func focusedElement() async -> ScreenElement? { try? await boundedFocusedElement() }
 
     /// Synchronous final focus observation for the classic CLI. Do not retain or log the field value.
     public func focusedElementAtDispatch() -> ScreenElement? {

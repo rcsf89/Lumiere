@@ -91,6 +91,15 @@ public struct WindowsWindowObservation: Equatable, Sendable {
 
 /// Pure policy, shared by live capture and deterministic tests. A scope is not a hint.
 enum WindowsScopeSelection {
+    /// Encoding can outlast the authorisation. An obsolete candidate is never returned,
+    /// even if this call happens to be the caller's final attempt.
+    static func encoded<Frame>(_ make: () throws -> Frame, verify: () throws -> Void) throws -> Frame {
+        try verify()
+        let frame = try make()
+        try verify()
+        return frame
+    }
+
     static func monitor(_ requested: DisplayID?, in monitors: [DisplayMonitors]) throws -> DisplayMonitors {
         if let requested {
             let matches = monitors.filter { $0.id == requested }
@@ -189,7 +198,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             return frame
         }
         let raw = try captureRaw(config)
-        return makeFrame(raw, config: config, changeRatio: nil)
+        return try finishDisplayFrame(raw, config: config, changeRatio: nil)
     }
 
     public func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> {
@@ -217,7 +226,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
                             }
                         }
                         previous = raw.rgba
-                        continuation.yield(makeFrame(raw, config: config, changeRatio: ratio))
+                        continuation.yield(try finishDisplayFrame(raw, config: config, changeRatio: ratio))
                         try await sleep(for: config)
                     }
                     continuation.finish()
@@ -309,6 +318,17 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         }
     }
 
+    private func finishDisplayFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?) throws -> ScreenFrame {
+        try WindowsScopeSelection.encoded({ makeFrame(raw, config: config, changeRatio: changeRatio) }) {
+            try WindowsInteractiveDesktop.requireCurrent()
+            let now = try WindowsScopeSelection.monitor(config.display, in: collectDisplays())
+            guard now.id == raw.displayID, now.left == raw.originX, now.top == raw.originY,
+                  now.width == raw.fullWidth, now.height == raw.fullHeight else {
+                throw LumiereError.invalidInput("Display layout changed during capture.")
+            }
+        }
+    }
+
     private func captureRaw(_ config: CaptureConfiguration) throws -> RawCapture {
         let monitors = collectDisplays()
         let monitor = try WindowsScopeSelection.monitor(config.display, in: monitors)
@@ -362,12 +382,15 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             Self.maskRects(maskRects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
         }
         let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: format, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
-        return makeFrame(raw, config: config, changeRatio: nil)
+        return try WindowsScopeSelection.encoded({ makeFrame(raw, config: config, changeRatio: nil) }) {
+            try validateWindow(atCapture)
+        }
     }
 
     /// Both the image and its UIA tree must refer to this same window. Multiple windows do not
     /// imply consent to the largest. Reopening the app requires a fresh capture session.
     private func scopedWindow(pid: Int32) throws -> WindowInfo {
+        try WindowsInteractiveDesktop.requireCurrent()
         let windows = captureCandidates(pid: pid, in: collectWindows())
         let candidate = try lock.withLock {
             let token = try WindowsScopeSelection.window(windows.map { handleValue($0.handle) }, pinned: pinnedWindows[pid])
@@ -393,6 +416,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayID: DisplayID, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
         let width = Int(width32)
         let height = Int(height32)
+        try WindowsInteractiveDesktop.requireCurrent()
         guard let screenDC = GetDC(nil) else {
             throw LumiereError.system(operation: "capture.getDC", code: lastWin32Error())
         }
@@ -406,6 +430,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         }
         defer { _ = DeleteObject(bitmap) }
         _ = SelectObject(memoryDC, bitmap)
+        try WindowsInteractiveDesktop.requireCurrent()
         if let window {
             // Render only this window's own content (PW_RENDERFULLCONTENT):
             // windows overlapping it on screen must never reach the

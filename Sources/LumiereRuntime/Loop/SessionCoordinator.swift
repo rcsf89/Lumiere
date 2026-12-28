@@ -367,6 +367,9 @@ public actor SessionCoordinator {
         let ticket: UInt64
     }
     private var listeningObjective: ExplicitVoiceObjective?
+    // In-memory ordering fence, not a provider timestamp or a transcript history.
+    // A typed correction wins even when it answers a pending question without opening a new turn.
+    private var latestTypedIntent = UUID()
     private var activeTurnGeneration: UInt64 = 0 {
         didSet {
             // The token belongs to the old turn until invalidation is emitted.
@@ -519,6 +522,8 @@ public actor SessionCoordinator {
 
     /// The read behind a request that already ended (`verifyBehind`).
     private var verification: Task<ObservationUpdate?, Never>?
+    // Kept until the actual passive reader unwinds, even after its waiter is cancelled.
+    private var passiveReadOwner: UUID?
     /// The turn whose observer teardown was already launched.
     private var tornDownGeneration: UInt64?
     /// Set while a panel listens for this session; nil with the panel closed, and then nothing below runs.
@@ -849,7 +854,8 @@ public actor SessionCoordinator {
         warmUpTask = nil
         currentObservation = nil
         launchDetachedTeardownIfActive(generation: generation)
-        let message = [question, Self.voiceUnavailableMessage].compactMap { $0 }.joined(separator: "\n")
+        let voiceUnavailable = interfaceAppText("A entrada de voz não está disponível. Podes escrever o teu pedido.", "Voice input is unavailable. You can type your request.")
+        let message = [question, voiceUnavailable].compactMap { $0 }.joined(separator: "\n")
         // Provider/OS errors may contain endpoints or account text. The UI and event stream receive no raw details.
         await publishFailure(LumiereError.providerUnavailable("voice-input"), detail: message,
                              message: message, expectedGeneration: generation)
@@ -1180,7 +1186,12 @@ public actor SessionCoordinator {
         let sequence = stateSequence
         let previous = lastOverlayDetail
         diagnose("escape hint shown state=\(hintState.rawValue)")
-        await dependencies.overlay.show(state: hintState, detail: SpokenMessages.pressEscapeAgainToStop())
+        #if os(Windows)
+        let escHint = interfaceAppText("Carrega novamente em Esc para parar", "Press Esc again to stop")
+        #else
+        let escHint = SpokenMessages.pressEscapeAgainToStop()
+        #endif
+        await dependencies.overlay.show(state: hintState, detail: escHint)
         escapeHintTask?.cancel()
         let clock = timeSource
         let deadline = clock.now().advanced(by: configuration.doubleEscapeWindow)
@@ -1294,7 +1305,14 @@ public actor SessionCoordinator {
         voiceObjective: ExplicitVoiceObjective? = nil
     ) async {
         let inboundCaptureID = transcript.localVoiceCaptureID
+        if transcript.isFinal, transcript.origin == .typed, inboundCaptureID == nil,
+           !hasStopped, !Task.isCancelled, dependencies.isSessionActive() {
+            latestTypedIntent = UUID()
+            listeningObjective = nil
+        }
+        let incomingIntent = latestTypedIntent
         func captureStillCurrent() -> Bool {
+            guard latestTypedIntent == incomingIntent else { return false }
             guard let sourceID = inboundCaptureID else { return true }
             guard let voiceObjective else { return false } // includes imported/direct runTurn
             return sourceID == voiceObjective.captureID && voiceObjective.generation == activeTurnGeneration
@@ -1413,7 +1431,7 @@ public actor SessionCoordinator {
             }
             // The value copied above is not a claim; another answer or a
             // timeout may have won while speaker/provenance checks suspended.
-            guard activeTurnGeneration == questionGeneration,
+            guard captureStillCurrent(), activeTurnGeneration == questionGeneration,
                   pendingConfirmation?.id == pending.id,
                   pendingConfirmation?.continuation != nil,
                   endedQuestion?.id != pending.id else { return }
@@ -1427,13 +1445,13 @@ public actor SessionCoordinator {
             case .approve:
                 await dependencies.eventBus.publish(.transcript(transcript))
                 // Publishing suspends. Never apply this answer to a later question.
-                guard activeTurnGeneration == questionGeneration,
+                guard captureStillCurrent(), activeTurnGeneration == questionGeneration,
                       pendingConfirmation?.continuation != nil, endedQuestion?.id != pending.id else { return }
                 resolveConfirmation(id: pending.id, approved: true)
                 return
             case .reject:
                 await dependencies.eventBus.publish(.transcript(transcript))
-                guard activeTurnGeneration == questionGeneration,
+                guard captureStillCurrent(), activeTurnGeneration == questionGeneration,
                       pendingConfirmation?.continuation != nil, endedQuestion?.id != pending.id else { return }
                 resolveConfirmation(id: pending.id, approved: false)
                 return
@@ -1791,7 +1809,8 @@ public actor SessionCoordinator {
 
         // Held partials only: a final or a turn that came in during the waits above makes this one stale, and a draft
         // started from it now would outlive the routing that should have used or dropped it.
-        if !publishes, activeTurnTask != nil || finalTranscriptsReceived != finalsAtStart { return }
+        guard finalTranscriptsReceived == finalsAtStart else { return }
+        if !publishes, activeTurnTask != nil { return }
         await prepareRoute(forPartial: transcript)
     }
 
@@ -1939,41 +1958,88 @@ public actor SessionCoordinator {
         }
     }
 
+    private enum PassiveChangeResult: Sendable { case reading, change(ScreenChangeSign), cancelled, deadline }
+    private enum PassiveReadError: Error { case deadline }
+
     /// The last step was a click. Ends the request at the first sign that it did something, and leaves the reading of the
     /// screen, already waiting with the usual ceiling, behind it (`verifyBehind`). With no sign until that reading comes,
     /// it is what the step ends with, as for any other. Nil when the request ends on the sign.
     private func changeOrReading(
-        after action: Action, since watch: ScreenWatch, picture: Bool, generation: UInt64
+        after action: Action, since watch: ScreenWatch, picture: Bool, generation: UInt64,
+        turnDeadline: ContinuousClock.Instant
     ) async throws -> ObservationUpdate? {
+        guard canContinueGeneration(generation) else { throw CancellationError() }
+        guard passiveReadOwner == nil else { throw PassiveReadError.deadline }
         let started = timeSource.now()
-        let reading = Task { try await self.reobserveForLoop(after: action, picture: picture) }
-        let first = ObserverValueWaiter<ScreenChangeSign?>()
+        let owner = UUID()
+        passiveReadOwner = owner
+        let reading = Task {
+            // Cancellation of a native read need not release its worker immediately.
+            defer { if self.passiveReadOwner == owner { self.passiveReadOwner = nil } }
+            return try await self.reobserveForLoop(after: action, picture: picture)
+        }
+        let first = ObserverValueWaiter<PassiveChangeResult>()
+        let deadline = min(turnDeadline, started.advanced(by: .seconds(2)))
         let watching = Task { [observer = dependencies.observer] in
-            if let sign = await observer.firstChange(since: watch) { first.complete(sign) }
+            if let sign = await observer.firstChange(since: watch) { first.complete(.change(sign)) }
         }
         let read = Task {
             _ = await reading.result
-            first.complete(nil)
+            first.complete(.reading)
         }
-        let sign = await withTaskCancellationHandler { await first.wait() } onCancel: {
+        let timer = Task { [timeSource] in
+            do { try await timeSource.sleep(deadline) } catch { return }
+            first.complete(.deadline)
+        }
+        defer { timer.cancel(); watching.cancel(); read.cancel() }
+        let outcome = await withTaskCancellationHandler { await first.wait() } onCancel: {
             reading.cancel()
-            first.complete(nil)
+            first.complete(.cancelled)
         }
-        watching.cancel()
-        read.cancel()
-        guard let sign, !Task.isCancelled, activeTurnGeneration == generation else {
-            if Task.isCancelled || activeTurnGeneration != generation { reading.cancel() }
-            return try await reading.value
+        guard canContinueGeneration(generation) else { reading.cancel(); throw CancellationError() }
+        guard timeSource.now() < deadline else { reading.cancel(); throw PassiveReadError.deadline }
+        let sign: ScreenChangeSign
+        switch outcome {
+        case .cancelled: reading.cancel(); throw CancellationError()
+        case .deadline: reading.cancel(); throw PassiveReadError.deadline
+        case .reading: return try await reading.value  // already finished
+        case let .change(value): sign = value
         }
         diagnose(SettleListening.changeLine(action, sign, after: started.duration(to: timeSource.now())))
         verification?.cancel()
         currentObservation = nil
-        verification = Task { [weak self] in
-            await withTaskCancellationHandler {
-                await self?.verify(generation: generation) { try await reading.value }
-            } onCancel: { reading.cancel() }
+        verification = Task { [weak self, timeSource] in
+            await self?.verify(generation: generation) {
+                try await Self.waitForPassiveRead(reading, deadline: deadline, clock: timeSource)
+            }
         }
         return nil
+    }
+
+    /// The sign won, but the same reader must still finish by its ORIGINAL deadline.
+    /// No replacement reading is launched: these tasks only arbitrate that reader's result.
+    private static func waitForPassiveRead(
+        _ reading: Task<ObservationUpdate, Error>, deadline: ContinuousClock.Instant, clock: TextModelWaitClock
+    ) async throws -> ObservationUpdate {
+        let first = ObserverValueWaiter<Result<ObservationUpdate, Error>>()
+        let waiter = Task { first.complete(await reading.result) }
+        let timer = Task {
+            do { try await clock.sleep(deadline) } catch { return }
+            first.complete(.failure(PassiveReadError.deadline))
+        }
+        defer { waiter.cancel(); timer.cancel() }
+        let answer = await withTaskCancellationHandler { await first.wait() } onCancel: {
+            reading.cancel()
+            first.complete(.failure(CancellationError()))
+        }
+        do {
+            try Task.checkCancellation()
+            guard clock.now() < deadline else { throw PassiveReadError.deadline }
+            return try answer.get()
+        } catch {
+            reading.cancel()
+            throw error
+        }
     }
 
     private func verify(
@@ -1993,7 +2059,7 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             verification = nil
-            await presentFailure(appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action."), generation: generation)
+            await presentFailure(portuguese: "Não consegui observar a tela depois dessa ação.", english: "I couldn't read the screen after that action.", generation: generation)
             return nil
         }
     }
@@ -2008,6 +2074,9 @@ public actor SessionCoordinator {
             try Task.checkCancellation()
             if let left { return (left, true) }
         }
+        // A stopped/expired read may still own the native worker. Fail closed instead of
+        // asking for a second read or starting input with the previous snapshot.
+        guard passiveReadOwner == nil else { throw PassiveReadError.deadline }
         return (try await currentObservationForLoop(), false)
     }
 
@@ -2227,7 +2296,7 @@ public actor SessionCoordinator {
         guard let admission = journalPermit(generation) else { return }
         await dependencies.journal.recordIfAdmitted(admission, step: result.step, outcome: result.outcome,
             duration: result.duration, interruptSource: result.interruptSource,
-            previousValue: result.previousValue, effectApplied: result.effectApplied,
+            previousValue: result.previousValue, effectApplied: result.journalEffect,
             inputLevel: result.inputLevel, openedApplication: result.openedApplication)
     }
 
@@ -2465,7 +2534,7 @@ public actor SessionCoordinator {
             turnConversation = nil
             diagnose("request refused after a question")
             launchDetachedTeardownIfActive(generation: generation)
-            await presentNotice(Self.declinedMessage, generation: generation)
+            await presentNotice(Self.declinedMessage, generation: generation, interfaceMessage: interfaceAppText("Ok, não fiz isso.", "OK, I didn't do that."))
             guard canContinueGeneration(generation) else { return }
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "declined")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -2500,7 +2569,7 @@ public actor SessionCoordinator {
 
             // Ensure we have a current observation before routing.
             let initialObservation: ObservationUpdate
-            if createdItemApplication == nil, turnConversation == nil,
+            if passiveReadOwner == nil, createdItemApplication == nil, turnConversation == nil,
                let glance = await glanceForNewRequest(transcript) {
                 try Task.checkCancellation()
                 initialObservation = glance.update
@@ -2509,7 +2578,7 @@ public actor SessionCoordinator {
                 observationIsGlance = true
                 observationIsUnanswered = glance.isUnanswered
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
-            } else if createdItemApplication == nil, turnConversation == nil,
+            } else if passiveReadOwner == nil, createdItemApplication == nil, turnConversation == nil,
                       let read = await screenWithoutPicture(transcript) {
                 try Task.checkCancellation()
                 initialObservation = read.update
@@ -2678,7 +2747,7 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
             launchDetachedTeardownIfActive(generation: generation)
-            await publishFailure(error, detail: appText("Não consegui concluir o pedido.", "I couldn't complete the request."), expectedGeneration: generation)
+            await publishFailure(error, detail: interfaceAppText("Não consegui concluir o pedido.", "I couldn't complete the request."), expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
         }
     }
@@ -2902,7 +2971,8 @@ public actor SessionCoordinator {
                     await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
                     await dependencies.eventBus.publish(.stepFinished(step, outcome))
                     launchDetachedTeardownIfActive(generation: generation)
-                    await presentFailure(SpokenMessages.tabNotConfirmed(), generation: generation)
+                    await presentFailure(SpokenMessages.tabNotConfirmed(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("Não consegui confirmar que esse separador ficou em primeiro plano. Não fechei nada."))
                     guard canContinueGeneration(generation) else { return nil }
                     await emitTiming(stage: .turnFinished, detail: "failed")
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -2932,7 +3002,8 @@ public actor SessionCoordinator {
                 await recordTurnStep(generation: generation, step: step, outcome: outcome, duration: .zero, effectApplied: false)
                 await dependencies.eventBus.publish(.stepFinished(step, outcome))
                 launchDetachedTeardownIfActive(generation: generation)
-                await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation)
+                await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("Não consegui criar o novo item, por isso não escrevi no que já estava aberto."))
                 guard canContinueGeneration(generation) else { return nil }
                 await emitTiming(stage: .turnFinished, detail: "failed")
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3089,7 +3160,7 @@ public actor SessionCoordinator {
         // On the pill only, so that the person sees when it is not the one: no model and no voice gets the page's words.
         let title = PlayByName.shownTitle(chosen)
         if !title.isEmpty {
-            await showActing(detail: SpokenMessages.playing(title: title), expectedGeneration: generation)
+            await showActing(detail: Self.playingDisplay(title: title), expectedGeneration: generation)
             guard canContinueGeneration(generation) else { return }
         }
         launchDetachedTeardownIfActive(generation: generation)
@@ -3333,11 +3404,11 @@ public actor SessionCoordinator {
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
-                await handleTurnLimitReached(message: appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
+                await handleTurnLimitReached(portuguese: "Atingi o limite de tempo deste turno.", english: "I reached the time limit for this request.", generation: generation)
                 return
             }
             if executedSteps >= configuration.maxStepsPerTurn {
-                await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
+                await handleTurnLimitReached(portuguese: "Atingi o limite de passos deste turno.", english: "I reached the step limit for this request.", generation: generation)
                 return
             }
 
@@ -3561,7 +3632,8 @@ public actor SessionCoordinator {
                             guard !newItemRepairUsed, let kind = turnRequestedNewItem else {
                                 diagnose("step refused action=\(verb) reason=newItemNotCreated again; turn stopped")
                                 launchDetachedTeardownIfActive(generation: generation)
-                                await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation)
+                                await presentFailure(SpokenMessages.newItemNotCreated(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("Não consegui criar o novo item, por isso não escrevi no que já estava aberto."))
                                 guard canContinueGeneration(generation) else { return }
                                 await emitTiming(stage: .turnFinished, detail: "failed")
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3740,7 +3812,11 @@ public actor SessionCoordinator {
                             executedSteps: executedSteps, turnDeadline: turnDeadline
                         )
                         guard canContinueGeneration(generation) else { return }
+                        #if os(Windows)
+                        await showThinking(detail: interfaceAppText("Demorou, tentando de novo…", "Taking too long, trying again…"), expectedGeneration: generation)
+                        #else
                         await showThinking(detail: TextModelRetry.retryingMessage(), expectedGeneration: generation)
+                        #endif
                         let router = dependencies.router
                         let retried = try? await TextModelRetry.$isSecondAttempt.withValue(true) {
                             try await router.continuePlanner(transcript: transcript, context: context)
@@ -3763,7 +3839,7 @@ public actor SessionCoordinator {
                 // The text model's own reason (too slow, down, refused key, unreadable answer), never "thinking"
                 // without end nor a generic sentence.
                 await publishFailure(
-                    error, detail: appText("Não consegui preparar as ações.", "I couldn't prepare the actions."),
+                    error, detail: interfaceAppText("Não consegui preparar as ações.", "I couldn't prepare the actions."),
                     message: message, expectedGeneration: generation
                 )
                 await emitTiming(stage: .turnFinished, detail: "error")
@@ -3854,7 +3930,8 @@ public actor SessionCoordinator {
                 if consecutiveNoProgress >= 2 {
                     launchDetachedTeardownIfActive(generation: generation)
                     // On the pill too: a spoken-only reply is lost in silent mode.
-                    await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+                    await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("O modelo de texto não indicou nenhuma ação que eu possa executar. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores."))
                     guard canContinueGeneration(generation) else { return }
                     await emitTiming(stage: .turnFinished, detail: "nothing-done")
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3916,7 +3993,8 @@ public actor SessionCoordinator {
                     await speakReply(shown, generation: generation, preservingAnswer: true)
                 } else {
                     // Nothing in it could be shown.
-                    await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+                    await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("O modelo de texto não indicou nenhuma ação que eu possa executar. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores."))
                 }
                 guard canContinueGeneration(generation) else { return }
                 await emitTiming(stage: .turnFinished, detail: answered ? "answered" : "failed")
@@ -3995,11 +4073,11 @@ public actor SessionCoordinator {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
 
             if executedSteps >= configuration.maxStepsPerTurn {
-                await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
+                await handleTurnLimitReached(portuguese: "Atingi o limite de passos deste turno.", english: "I reached the step limit for this request.", generation: generation)
                 return
             }
             if timeSource.now() >= turnDeadline {
-                await handleTurnLimitReached(message: appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
+                await handleTurnLimitReached(portuguese: "Atingi o limite de tempo deste turno.", english: "I reached the time limit for this request.", generation: generation)
                 return
             }
 
@@ -4117,11 +4195,11 @@ public actor SessionCoordinator {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 launchDetachedTeardownIfActive(generation: generation)
                 if replanReason != nil {
-                    await presentFailure(appText("Não consegui recuperar o plano depois dessa falha.", "I couldn't recover the plan after that failure."), generation: generation)
+                    await presentFailure(portuguese: "Não consegui recuperar o plano depois dessa falha.", english: "I couldn't recover the plan after that failure.", generation: generation)
                 }
                 guard canContinueGeneration(generation) else { return }
                 await publishFailure(
-                    error, detail: appText("Não consegui continuar o pedido.", "I couldn't continue the request."),
+                    error, detail: interfaceAppText("Não consegui continuar o pedido.", "I couldn't continue the request."),
                     message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
                 )
                 await emitTiming(stage: .turnFinished, detail: "error")
@@ -4321,8 +4399,8 @@ public actor SessionCoordinator {
         return String(collapsed.prefix(239)) + "…"
     }
 
-    private func handleTurnLimitReached(message: String, generation: UInt64) async {
-        await presentFailure(message, generation: generation)
+    private func handleTurnLimitReached(portuguese: String, english: String, generation: UInt64) async {
+        await presentFailure(portuguese: portuguese, english: english, generation: generation)
         // L-R7-2: `speakReply` is a suspension point; never teardown/transition for a
         // superseded or watchdog-expired generation.
         guard canContinueGeneration(generation) else { return }
@@ -4366,13 +4444,18 @@ public actor SessionCoordinator {
         }
 
         if timeSource.now() >= turnDeadline {
-            await presentFailure(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
+            await presentFailure(portuguese: "Atingi o limite de tempo deste turno.", english: "I reached the time limit for this request.", generation: generation)
             return .stopTurnLimitReached
         }
 
         if executedSteps >= configuration.maxStepsPerTurn {
-            await presentFailure(appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
+            await presentFailure(portuguese: "Atingi o limite de passos deste turno.", english: "I reached the step limit for this request.", generation: generation)
             return .stopTurnLimitReached
+        }
+        guard passiveReadOwner == nil else {
+            await presentFailure(appText("A leitura anterior ainda não terminou. Não enviei nenhuma ação.",
+                                         "The previous read has not finished. I did not send an action."), generation: generation, interfaceNotice: .previousReadPending)
+            return .stopTurnCleanly
         }
 
         if configuration.requiresVerifiedUndo,
@@ -4551,7 +4634,20 @@ public actor SessionCoordinator {
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
         )
-        let decision = await dependencies.gate.evaluate(step: step, context: gateContext)
+        let decision: StepGateDecision
+        let visualConfirmation: String?
+        #if os(Windows)
+        if let nativeGate = dependencies.gate as? SafetyStepGate {
+            (decision, visualConfirmation) = await nativeGate.evaluateForInterface(
+                step: step, context: gateContext, language: .current())
+        } else {
+            decision = await dependencies.gate.evaluate(step: step, context: gateContext)
+            visualConfirmation = nil
+        }
+        #else
+        decision = await dependencies.gate.evaluate(step: step, context: gateContext)
+        visualConfirmation = nil
+        #endif
         await emitTiming(stage: .gateEvaluated, detail: Self.gateDetail(for: decision))
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
@@ -4623,6 +4719,7 @@ public actor SessionCoordinator {
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
             let outcome = await runConfirmation(
                 request: request,
+                visualSummary: visualConfirmation,
                 evaluation: evaluation,
                 voiceAllowed: voiceAllowed,
                 expectedTerms: expectedTerms,
@@ -4644,7 +4741,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
-                await presentNotice(Self.declinedMessage, generation: generation)
+                await presentNotice(Self.declinedMessage, generation: generation, interfaceMessage: interfaceAppText("Ok, não fiz isso.", "OK, I didn't do that."))
                 return .stopTurnCleanly
             case .expired:
                 noteObjectiveBlocked(generation: generation)
@@ -4656,7 +4753,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
-                await presentFailure(appText("A confirmação expirou, cancelei a ação.", "The confirmation timed out, so I canceled the action."), generation: generation)
+                await presentFailure(portuguese: "A confirmação expirou, cancelei a ação.", english: "The confirmation timed out, so I canceled the action.", generation: generation)
                 return .stopTurnCleanly
             case .cancelled:
                 return .stopTurnInterrupted
@@ -4773,6 +4870,13 @@ public actor SessionCoordinator {
             // a new turn must not claim its effect or use it for an undo.
             return .stopTurnInterrupted
         }
+        // A receipt belongs to one exact local action. Never credit another action's result,
+        // advance a dependent step, or retry an input that may already have reached its target.
+        guard executionResult.step.id == marked.id, executionResult.step.action == marked.action else {
+            await presentFailure(appText("Não consegui associar o resultado à etapa. Não avancei.",
+                                         "I could not match the result to this step. I did not continue."), generation: generation, interfaceNotice: .unmatchedReceipt)
+            return .stopTurnCleanly
+        }
         if configuration.requireVerifiedActionWindow, activeTurnGeneration == generation,
            !Task.isCancelled, executionResult.outcome == .success, executionResult.effectApplied,
            executionResult.interruptSource == nil, verifiedTurnScope?.generation == generation {
@@ -4845,6 +4949,14 @@ public actor SessionCoordinator {
             } else {
                 // Even if a planner later says "done", an incomplete batch is not evidence of full success.
                 activeTurnClock?.hadUnconfirmedAction = true
+                if executionResult.outcome == .success {
+                    // A nominally successful no-op must not release the dependent part of a plan.
+                    // This is a local receipt check: no field values, screenshots or remote state are read.
+                    await presentFailure(appText("Não consegui confirmar o efeito desta etapa. Parei sem a repetir.",
+                                                 "I could not confirm the effect of this step. I stopped without repeating it."),
+                                         generation: generation, interfaceNotice: .unverifiedEffect)
+                    return .stopTurnCleanly
+                }
                 noteObjectiveIncomplete(generation: generation)
             }
         }
@@ -4901,7 +5013,7 @@ public actor SessionCoordinator {
             let updated: ObservationUpdate
             if let watch, executionResult.outcome == .success {
                 guard let read = try await changeOrReading(
-                    after: step.action, since: watch, picture: picture, generation: generation
+                    after: step.action, since: watch, picture: picture, generation: generation, turnDeadline: turnDeadline
                 ) else { return .continueTurn }
                 updated = read
             } else {
@@ -4922,15 +5034,27 @@ public actor SessionCoordinator {
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve")
         } catch is CancellationError {
             return .stopTurnInterrupted
+        } catch PassiveReadError.deadline {
+            // The input already went out. A late observation is not permission to repeat it.
+            guard canContinueGeneration(generation) else { return .stopTurnInterrupted }
+            currentObservation = nil
+            await presentFailure(appText("A aplicação não confirmou a alteração a tempo. Não repeti a ação.",
+                                         "The application did not confirm the change in time. I did not repeat the action."),
+                                 generation: generation, interfaceNotice: .changeNotConfirmedInTime)
+            return .stopTurnCleanly
         } catch {
-            // After a failed re-observation the provenance of every element reference is
-            // uncertain. Drop the stale observation and fail the batch; the planner route gets
-            // exactly one failure-described replan instead of executing blind references.
-            // Guarded (L-R7-2 audit): never clear a newer turn's observation.
-            if activeTurnGeneration == generation {
-                currentObservation = nil
-            }
+            // Losing the observation invalidates every target on it. If input already went out,
+            // do not retry an uncertain effect. Only an unapplied step can reach the replan below.
+            guard canContinueGeneration(generation) else { return .stopTurnInterrupted }
+            currentObservation = nil
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve-error")
+            guard canContinueGeneration(generation) else { return .stopTurnInterrupted }
+            if executionResult.effectApplied {
+                await presentFailure(appText("Não consegui verificar o resultado no ecrã. Não repeti a ação.",
+                                             "I could not verify the result on screen. I did not repeat the action."),
+                                     generation: generation, interfaceNotice: .screenResultUnverified)
+                return .stopTurnCleanly
+            }
             return .failure(
                 reason: "Reobservation failed: \(String(describing: error))",
                 userMessage: appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action.")
@@ -5201,7 +5325,21 @@ public actor SessionCoordinator {
         objectiveProgress(.continuousScroll, turnID: turnID)
         continuousScrollAnchor = nil
         continuousGlide = dependencies.executor.glidesScrolls ? ContinuousGlide(startedAt: timeSource.now()) : nil
-        await showActing(detail: detail, expectedGeneration: generation)
+        #if os(Windows)
+        let displayDetail: String
+        if listening {
+            if transcript.locale.lowercased().hasPrefix("pt") {
+                displayDetail = InterfaceText.localized("A deslocar a página. Diz «para» para parar.")
+            } else {
+                displayDetail = InterfaceText.localized("Scrolling… say stop")
+            }
+        } else {
+            displayDetail = InterfaceText.localized("A deslocar a página. Prime Esc para parar.")
+        }
+        #else
+        let displayDetail = detail
+        #endif
+        await showActing(detail: displayDetail, expectedGeneration: generation)
         diagnose("continuous started action=\(LoopDiagnostics.verb(of: request.action)) stopListening=\(listening)")
 
         let runner = ContinuousActionRunner(clock: timeSource)
@@ -5242,14 +5380,16 @@ public actor SessionCoordinator {
             if state == .acting { await transition(to: .idle, detail: nil, expectedGeneration: generation) }
         case .listeningLost:
             launchDetachedTeardownIfActive(generation: generation)
-            await presentFailure(SpokenMessages.continuousListeningLost(), generation: generation)
+            await presentFailure(SpokenMessages.continuousListeningLost(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("Parei de deslocar a página porque deixei de te ouvir."))
             guard canContinueGeneration(generation) else { return }
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "continuous-\(reason.rawValue)")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         case .stopPhrase, .endOfContent, .timeLimit:
             guard canContinueGeneration(generation) else { return }
             if reason == .endOfContent, case let .scroll(_, _, dy) = lastAction {
-                await presentNotice(SpokenMessages.continuousScrollEnded(up: dy > 0), generation: generation, state: .acting)
+                await presentNotice(SpokenMessages.continuousScrollEnded(up: dy > 0), generation: generation, state: .acting,
+                                    interfaceMessage: dy > 0 ? InterfaceText.localized("Cheguei ao topo da página") : InterfaceText.localized("Cheguei ao fim da página"))
                 guard canContinueGeneration(generation) else { return }
             }
             launchDetachedTeardownIfActive(generation: generation)
@@ -5776,6 +5916,7 @@ public actor SessionCoordinator {
 
     private func runConfirmation(
         request asked: ConfirmationRequest,
+        visualSummary: String?,
         evaluation: SafetyEvaluation?,
         voiceAllowed: Bool,
         expectedTerms: [String],
@@ -5787,6 +5928,14 @@ public actor SessionCoordinator {
         var shown = asked
         shown.summary = withheldDataPrefixed(asked.summary)
         let request = shown
+        // A withheld-data notice is emitted only once. Never consume it twice or
+        // discard it when choosing the card text; keep the original (including the
+        // notice) in that case. No localized copy reaches matching, audio or events.
+        let overlayRequest: ConfirmationRequest = {
+            var visual = shown
+            if shown.summary == asked.summary, let visualSummary { visual.summary = visualSummary }
+            return visual
+        }()
         let (voiceStream, voiceContinuation) = AsyncStream.makeStream(
             of: ConfirmationOutcome.self,
             bufferingPolicy: .bufferingNewest(1)
@@ -5803,7 +5952,7 @@ public actor SessionCoordinator {
         pendingConfirmation?.aloud = shouldSpeak ? request.summary : nil
         await dependencies.stopListener?.expectAnswer(ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil))
 
-        await transition(to: .awaitingConfirmation, detail: request.summary, expectedGeneration: generation)
+        await transition(to: .awaitingConfirmation, detail: overlayRequest.summary, expectedGeneration: generation)
         await dependencies.eventBus.publish(.confirmationRequested(request))
 
         let timeoutDuration = Self.effectiveConfirmationTimeout(
@@ -5828,7 +5977,7 @@ public actor SessionCoordinator {
         let (outcomeStream, outcomeContinuation) = AsyncStream.makeStream(of: ConfirmationOutcome.self)
 
         let overlayTask = Task {
-            let approved = await overlay.requestConfirmation(request)
+            let approved = await overlay.requestConfirmation(overlayRequest)
             outcomeContinuation.yield(Task.isCancelled ? .cancelled : (approved ? .approved : .declined))
         }
         listenForAnswer()
@@ -6219,7 +6368,8 @@ public actor SessionCoordinator {
         let screenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
         guard let stream = try? await dependencies.router.continuePlanner(transcript: transcript, context: context) else {
             launchDetachedTeardownIfActive(generation: generation)
-            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("O modelo de texto não indicou nenhuma ação que eu possa executar. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores."))
             guard canContinueGeneration(generation) else { return }
             await emitTiming(stage: .turnFinished, detail: "nothing-done")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -6398,7 +6548,11 @@ public actor SessionCoordinator {
             + (title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
         // From here the pill says the text is being written. The turn is often acting already, for the step that
         // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.
+        #if os(Windows)
+        await showActing(detail: interfaceAppText("A escrever", "Writing"), expectedGeneration: generation)
+        #else
         await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
+        #endif
         var buffer = DirectWriteBuffer()
         if let title { await buffer.append(stream == nil ? title : title + "\n") }
         // Whether the model wrote anything at all (a title typed from the request is not the model's text).
@@ -6446,7 +6600,11 @@ public actor SessionCoordinator {
                     }
                     if let retried {
                         diagnose("direct write late attempt=1; new try attempt=2 kind=\(TextModelRetry.kind(of: error))")
+                        #if os(Windows)
+                        await showActing(detail: interfaceAppText("Demorou, tentando de novo…", "Taking too long, trying again…"), expectedGeneration: generation)
+                        #else
                         await showActing(detail: TextModelRetry.retryingMessage(), expectedGeneration: generation)
+                        #endif
                         pump.cancel()
                         buffer = DirectWriteBuffer()
                         pump = startPump(retried, into: buffer)
@@ -6460,17 +6618,18 @@ public actor SessionCoordinator {
                     // A title typed from the request may be on the screen; the model's text is not. Late twice:
                     // the plain sentence; late once with no new try possible: the model's own reason.
                     await publishFailure(
-                        error, detail: appText("Não consegui escrever o texto.", "I couldn't write the text."),
+                        error, detail: interfaceAppText("Não consegui escrever o texto.", "I couldn't write the text."),
                         message: lateRetryUsed ? TextModelRetry.lateAgainMessage() : SpokenMessages.textModelFailure(error),
                         expectedGeneration: generation
                     )
                 } else if typedCharacters == 0 {
                     await publishFailure(
-                        error, detail: appText("Não consegui escrever o texto.", "I couldn't write the text."),
+                        error, detail: interfaceAppText("Não consegui escrever o texto.", "I couldn't write the text."),
                         message: SpokenMessages.textModelFailure(error), expectedGeneration: generation
                     )
                 } else {
-                    await presentFailure(SpokenMessages.directWriteStopped(), generation: generation)
+                    await presentFailure(SpokenMessages.directWriteStopped(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("Comecei a escrever, mas o modelo de texto deixou de responder. Confirma o que ficou escrito."))
                     guard canContinueGeneration(generation) else { return .stopped }
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 }
@@ -6521,7 +6680,8 @@ public actor SessionCoordinator {
         diagnoseMark("written")
         if typedCharacters == 0 {
             launchDetachedTeardownIfActive(generation: generation)
-            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation,
+                                     interfaceMessage: InterfaceText.localized("O modelo de texto não indicou nenhuma ação que eu possa executar. Tenta novamente ou escolhe outro modelo em Definições › Fornecedores."))
             guard canContinueGeneration(generation) else { return .stopped }
             await emitTiming(stage: .turnFinished, detail: "nothing-done")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -6694,24 +6854,41 @@ public actor SessionCoordinator {
         return text
     }
 
-    private func presentFailure(_ message: String, generation: UInt64) async {
+    private func presentFailure(portuguese: String, english: String, generation: UInt64) async {
+        await presentFailure(appText(portuguese, english), generation: generation,
+                             interfaceMessage: interfaceAppText(portuguese, english))
+    }
+
+    private func presentFailure(_ message: String, generation: UInt64, interfaceNotice: RuntimeInterfaceNotice? = nil,
+                                interfaceMessage: String? = nil) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         activeTurnClock?.keepNoticeOrAnswer = true
         noteObjectiveIncomplete(generation: generation)
-        await dependencies.overlay.show(state: .error, detail: message)
+        #if os(Windows)
+        let displayMessage = interfaceNotice?.text(for: .current()) ?? interfaceMessage ?? message
+        #else
+        let displayMessage = message
+        #endif
+        await dependencies.overlay.show(state: .error, detail: displayMessage)
         await speakReply(message, generation: generation)
     }
 
     /// Words for the person that are not a failure: written on the pill and spoken, so the voice being off
     /// (or text mode) never hides them. `.interrupted` is read for ~3 s by the pill, `.error` for longer.
     private func presentNotice(
-        _ message: String, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true
+        _ message: String, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true,
+        interfaceMessage: String? = nil
     ) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         if shown == .error || shown == .interrupted { activeTurnClock?.keepNoticeOrAnswer = true }
-        await dependencies.overlay.show(state: shown, detail: message)
+        #if os(Windows)
+        let displayMessage = interfaceMessage ?? message
+        #else
+        let displayMessage = message
+        #endif
+        await dependencies.overlay.show(state: shown, detail: displayMessage)
         if speak { await speakReply(message, generation: generation) }
     }
 
@@ -6882,6 +7059,33 @@ public actor SessionCoordinator {
         }
         await dependencies.eventBus.publish(.failure(wrapped))
         // Associated values can contain provider responses or system diagnostics.
+        #if os(Windows)
+        let display: String
+        if let refusal = OpenCodeRefusal(wrapped) {
+            display = switch refusal {
+            case .noBalance: InterfaceText.localized("O OpenCode não tem saldo de API. Adiciona crédito em opencode.ai/console ou, se subscreveste o Go, escolhe «Plano Go» em Definições › Fornecedores.")
+            case .goLimit: InterfaceText.localized("O plano Go do OpenCode atingiu o limite de utilização. Espera pela renovação ou escolhe «Saldo da API» em Definições › Fornecedores.")
+            case .goModelUnavailable: InterfaceText.localized("O modelo escolhido não está disponível para o Lumière no plano OpenCode Go. Escolhe outro modelo do plano em Definições. Não precisas de voltar a introduzir a chave.")
+            case .modelOff: InterfaceText.localized("Este modelo está desativado na tua conta OpenCode. Ativa-o em opencode.ai/console, na página do Go, ou escolhe outro em Definições › Fornecedores.")
+            }
+        } else {
+            display = switch wrapped {
+            case .network: InterfaceText.localized("Não foi possível estabelecer ligação ao serviço. Verifica o endereço e a ligação.")
+            case .timeout: InterfaceText.localized("O serviço não respondeu a tempo.")
+            case .http(401, _): InterfaceText.localized("O serviço não aceitou a credencial. Confirma o fornecedor nas Definições.")
+            case .http(403, _): InterfaceText.localized("A conta não tem acesso a este pedido. Confirma o plano e o modelo nas Definições.")
+            case .http(429, _): InterfaceText.localized("O serviço atingiu o limite de utilização. Tenta novamente mais tarde.")
+            case let .http(status, _) where (500...599).contains(status): InterfaceText.localized("O serviço está temporariamente indisponível.")
+            case .http: InterfaceText.localized("O serviço recusou o pedido. Confirma o fornecedor e o modelo nas Definições.")
+            case .permissionDenied(.microphone): InterfaceText.localized("Permite o acesso ao microfone ou continua por escrito.")
+            case .permissionDenied(.screenRecording): InterfaceText.localized("Não há autorização para captar o ecrã.")
+            case .permissionDenied: InterfaceText.localized("Verifica as permissões da aplicação.")
+            case .elementNotFound: InterfaceText.localized("Já não encontro esse elemento no ecrã.")
+            default: detail
+            }
+        }
+        let message = specificMessage ?? display
+        #else
         let genericMessage = switch wrapped {
         case .network: appText("Confira sua conexão com a internet.", "Check your internet connection.")
         case .timeout: appText("A resposta demorou demais.", "The answer took too long.")
@@ -6919,6 +7123,7 @@ public actor SessionCoordinator {
             }
         } else { localised = nil }
         let message = specificMessage ?? localised ?? genericMessage
+        #endif
         await transition(to: .error, detail: message, expectedGeneration: expectedGeneration)
     }
 
@@ -7121,16 +7326,27 @@ public actor SessionCoordinator {
         return StopPhrases.isStop(normalized: normalized, config: .default)
     }
 
+    private static func playingDisplay(title: String) -> String {
+        #if os(Windows)
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = trimmed.count > 60 ? String(trimmed.prefix(59)) + "…" : trimmed
+        return interfaceAppText(#"A reproduzir: \(shown)"#, #"Playing: \(shown)"#,
+                                arguments: [#"\(shown)"#: shown])
+        #else
+        return SpokenMessages.playing(title: title)
+        #endif
+    }
+
     private static func interruptDetail(for source: InterruptSource) -> String {
         switch source {
-        case .escapeKey: return appText("Interrompido (Esc×2)", "Interrupted (Esc×2)")
-        case .shortcut: return appText("Interrompido (atalho)", "Interrupted (shortcut)")
-        case .userMouse: return appText("Interrompido (mouse)", "Interrupted (mouse)")
-        case .userKeyboard: return appText("Interrompido (teclado)", "Interrupted (keyboard)")
-        case .voice: return appText("Interrompido (voz)", "Interrupted (voice)")
-        case .text: return appText("Interrompido", "Interrupted")
-        case .ui: return appText("Interrompido", "Interrupted")
-        case .safety: return appText("Bloqueado pela segurança", "Blocked for safety")
+        case .escapeKey: return interfaceAppText("Interrompido (Esc×2)", "Interrupted (Esc×2)")
+        case .shortcut: return interfaceAppText("Interrompido (atalho)", "Interrupted (shortcut)")
+        case .userMouse: return interfaceAppText("Interrompido (mouse)", "Interrupted (mouse)")
+        case .userKeyboard: return interfaceAppText("Interrompido (teclado)", "Interrupted (keyboard)")
+        case .voice: return interfaceAppText("Interrompido (voz)", "Interrupted (voice)")
+        case .text: return interfaceAppText("Interrompido", "Interrupted")
+        case .ui: return interfaceAppText("Interrompido", "Interrupted")
+        case .safety: return interfaceAppText("Bloqueado pela segurança", "Blocked for safety")
         }
     }
 

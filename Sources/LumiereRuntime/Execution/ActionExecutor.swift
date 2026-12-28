@@ -50,6 +50,9 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var openedApplicationWasRunning: Bool? = nil
     /// Whether the action's side effect had already been applied (including partial `typeText`).
     public var effectApplied: Bool
+    /// Dispatch may already have changed the target; never retry it, but do not claim a verified effect.
+    public fileprivate(set) var hasUncertainEffect = false
+    public var journalEffect: Bool? { hasUncertainEffect ? nil : effectApplied }
     /// Whether the step was refused because its target is no longer the element the safety check approved.
     /// Nothing was sent to the screen; the caller should observe again and decide again.
     public var targetChanged: Bool
@@ -110,7 +113,7 @@ public extension ActionJournal {
             recordedAt: recordedAt,
             interruptSource: result.interruptSource,
             previousValue: result.previousValue,
-            effectApplied: result.effectApplied,
+            effectApplied: result.journalEffect,
             inputLevel: result.inputLevel,
             openedApplication: result.openedApplication
         )
@@ -126,7 +129,7 @@ private enum TargetResolutionError: Error {
     /// place (see `ClickRoute`): nothing more was sent.
     case clickNotSent(ElementID, action: String, reason: String)
     case focusMoved(ElementID)
-    /// The progress bar was clicked twice and does not show the asked time.
+    /// A dispatched seek could not be confirmed on the approved progress bar.
     case seekUnconfirmed
     case elementDisabled(ElementID)
     case noFocusedElement
@@ -174,6 +177,7 @@ private struct StepExecutionMetadata: Sendable {
     var openedApplication: AppRef?
     var openedApplicationWasRunning: Bool?
     var effectApplied = false
+    var hasUncertainEffect = false
     var targetChanged = false
     var inputLevel: InputLevel?
     var hiddenBehind: [Rect] = []
@@ -202,6 +206,11 @@ private actor StepMetadataTracker {
 
     func markEffectApplied() {
         metadata.effectApplied = true
+    }
+
+    func markUncertainEffect() {
+        metadata.effectApplied = true // conservative retry fence, not a completion receipt
+        metadata.hasUncertainEffect = true
     }
 
     /// Only while nothing has been applied: after that, deciding the request again would repeat it.
@@ -595,7 +604,7 @@ public struct ActionExecutor: Sendable {
                         tracker: tracker,
                         pointer: pointer
                     )
-                    try await self.confirmSeek(step) {
+                    try await self.confirmSeek(step, approved: approvedTarget) {
                         try await self.performAction(
                             step.action, scrollPoint: scrollPoint, approvedTarget: approvedTarget,
                             approvedDropTarget: approvedDropTarget, approvedApplication: approvedApplication,
@@ -656,6 +665,19 @@ public struct ActionExecutor: Sendable {
             outcome = .cancelled
         } catch LumiereError.cancelled {
             outcome = .cancelled
+        } catch TextInsertionError.effectUnconfirmed {
+            // Submission began; the absence of an acknowledgement is not proof of no effect.
+            await tracker.markUncertainEffect()
+            lostApprovedScope = true
+            outcome = .failed(reason: "Text input may have been partly applied; stopped without retry")
+        } catch TextInsertionError.inputRefused {
+            // No text was dispatched by this operation. Preserve any earlier effect in the same step.
+            lostApprovedScope = true
+            let hadEffect = await tracker.snapshot().effectApplied
+            if hadEffect { await tracker.markUncertainEffect() }
+            outcome = .failed(reason: hadEffect
+                ? "Text input may have been partly applied; stopped without retry"
+                : "Windows refused the text input; stopped without retry")
         } catch let refusal as InputDispatchRefusal {
             lostApprovedScope = true
             let reason: String
@@ -670,6 +692,9 @@ public struct ActionExecutor: Sendable {
             // a new action requires a new request. No assumption about who moved the focus.
             switch error {
             case .focusMoved, .appLeftFront: lostApprovedScope = true
+            case .seekUnconfirmed where ActionWindowContext.current != nil:
+                lostApprovedScope = true
+                if await tracker.snapshot().effectApplied { await tracker.markUncertainEffect() }
             default: break
             }
             outcome = Task.isCancelled ? .cancelled : .failed(reason: Self.describe(error))
@@ -735,6 +760,7 @@ public struct ActionExecutor: Sendable {
             inputLevel: metadata.inputLevel,
             writtenField: outcome == .success ? metadata.writtenField : nil
         )
+        result.hasUncertainEffect = metadata.hasUncertainEffect
         result.hiddenBehind = metadata.hiddenBehind
         result.wheelPoint = metadata.wheelPoint
         result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
@@ -800,11 +826,31 @@ public struct ActionExecutor: Sendable {
         return bundleID
     }
 
-    /// After a click that moves the media to a time, the bar is read back, and clicked once more when it is not
-    /// there. A bar that cannot be read is taken at its word: there is nothing to check against.
-    private func confirmSeek(_ step: ActionStep, again: () async throws -> Void) async throws {
+    /// A window-bound seek may poll the exact slider, never replay a dispatched click. A missing
+    /// reading cannot prove success or authorize input at the same coordinate in a different window.
+    private func confirmSeek(_ step: ActionStep, approved: ScreenElement?, again: () async throws -> Void) async throws {
         guard let target = ScreenIntentResolver.seekTarget(of: step.rationale),
               case let .click(.point(point), _, _) = step.action else { return }
+        if let scope = ActionWindowContext.current {
+            guard let approved, approved.role == .slider, approved.app?.pid == scope.identity.pid else {
+                throw TargetResolutionError.seekUnconfirmed
+            }
+            for attempt in 0..<Self.seekReads {
+                try Task.checkCancellation()
+                let live: ScreenElement
+                do { live = try await accessibility.pin(approved, at: point) }
+                catch let refusal as InputDispatchRefusal { throw refusal }
+                catch is CancellationError { throw CancellationError() }
+                catch LumiereError.cancelled { throw LumiereError.cancelled }
+                catch { throw TargetResolutionError.seekUnconfirmed }
+                guard live.id == approved.id, live.app?.pid == scope.identity.pid, live.role == .slider,
+                      let now = ScreenIntentResolver.position(of: live) else { throw TargetResolutionError.seekUnconfirmed }
+                if abs(Double(now) - Double(target)) <= Double(Self.seekTolerance) { return }
+                if attempt + 1 < Self.seekReads { try await clock.sleep(for: Self.frontPoll) }
+            }
+            throw TargetResolutionError.seekUnconfirmed
+        }
+        // Unscoped platforms keep their own established seek behaviour.
         if try await barShows(target, at: point) { return }
         try await again()
         guard try await barShows(target, at: point) else { throw TargetResolutionError.seekUnconfirmed }
@@ -1012,7 +1058,14 @@ public struct ActionExecutor: Sendable {
                 throw LumiereError.invalidInput(ExistingTextProtection.refusalReason)
             }
             await tracker.use(.accessibility)
-            try await accessibility.setValue(written, on: element.id)
+            do {
+                try await accessibility.setValue(written, on: element.id)
+            } catch AccessibilityActionError.unconfirmed where ActionWindowContext.current != nil {
+                // UIA already entered SetValue; an unsuccessful return is not proof of no mutation.
+                throw TextInsertionError.effectUnconfirmed
+            } catch AccessibilityActionError.notSent where ActionWindowContext.current != nil {
+                throw TextInsertionError.inputRefused
+            }
             await tracker.markEffectApplied()
             if readsBackText {
                 _ = try await confirmWritten(written, into: element, before: element.value, typed: false)

@@ -104,9 +104,9 @@ struct ChatGPTSubscriptionConfigurationTests {
     }
 
     @Test(arguments: [
-        (401, ProviderConnectionFailure.rejectedKey, appText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again.")),
-        (403, .requestRejected, ChatGPTSubscriptionError.planNotEligible.messagePtBR),
-        (429, .rateLimited, ChatGPTSubscriptionError.usageLimitReached.messagePtBR),
+        (401, ProviderConnectionFailure.rejectedKey, runtimeExpected(.signInAgain, legacy: appText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again."))),
+        (403, .requestRejected, runtimeExpected(.planNotEligible, legacy: ChatGPTSubscriptionError.planNotEligible.messagePtBR)),
+        (429, .rateLimited, runtimeExpected(.usageLimit, legacy: ChatGPTSubscriptionError.usageLimitReached.messagePtBR)),
     ])
     func connectionTestExplainsRefusals(status: Int, failure: ProviderConnectionFailure, message: String) async throws {
         try await signIn()
@@ -128,7 +128,7 @@ struct ChatGPTSubscriptionConfigurationTests {
         )
         let never = await tester.test(.chatGPTSubscription())
         #expect(never.failure == .missingSecret)
-        #expect(never.messagePtBR == appText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider."))
+        #expect(never.messagePtBR == runtimeExpected(.signInToUse, legacy: appText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider.")))
 
         try await signIn(expiresIn: -1)
         let expired = await tester.test(.chatGPTSubscription())
@@ -160,17 +160,17 @@ struct ChatGPTSubscriptionConfigurationTests {
         func status(_ state: ProviderConnectionStatus.State, _ code: String? = nil) -> ProviderConnectionStatus {
             ProviderConnectionStatus(providerID: entry.id, state: state, code: code)
         }
-        #expect(status(.keySaved).labelPtBR(for: entry, account: .connected(email: "ana@example.com")) == appText("Conectado como ana@example.com", "Connected as ana@example.com"))
-        #expect(status(.verified).labelPtBR(for: entry, account: .connected(email: nil)) == appText("Conectado ao ChatGPT", "Connected to ChatGPT"))
+        #expect(status(.keySaved).labelPtBR(for: entry, account: .connected(email: "ana@example.com")) == runtimeExpected(.accountEmail, legacy: appText("Conectado como ana@example.com", "Connected as ana@example.com")).replacingOccurrences(of: #"\($0)"#, with: "ana@example.com"))
+        #expect(status(.verified).labelPtBR(for: entry, account: .connected(email: nil)) == runtimeExpected(.connectedAccount, legacy: appText("Conectado ao ChatGPT", "Connected to ChatGPT")))
         // After a 401 or invalid_grant, the badge must never claim "Conectado", even if the last test was verified.
-        #expect(status(.keySaved).labelPtBR(for: entry, account: .signedOut(lastEmail: "ana@example.com")) == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
-        #expect(status(.verified).labelPtBR(for: entry, account: .signedOut(lastEmail: "ana@example.com")) == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
-        #expect(status(.failed, "rejected_key").labelPtBR(for: entry, account: .signedOut(lastEmail: nil)) == appText("Entre com o ChatGPT", "Sign In with ChatGPT"))
-        #expect(status(.failed, "rate_limited").labelPtBR(for: entry, account: .connected(email: "ana@example.com")) == appText("Falhou no último teste", "Failed the last test"))
-        #expect(status(.failed, "rejected_key").detailPtBR(for: entry) == appText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again."))
-        #expect(status(.failed, "request_rejected").detailPtBR(for: entry) == appText("O ChatGPT recusou o pedido. Confira o modelo, o seu plano e a região.", "ChatGPT rejected the request. Check the model, your plan, and your region."))
-        #expect(status(.failed, "missing_secret").detailPtBR(for: entry) == appText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider."))
+        #expect(status(.keySaved).labelPtBR(for: entry, account: .signedOut(lastEmail: "ana@example.com")) == runtimeExpected(.signIn, legacy: appText("Entre com o ChatGPT", "Sign In with ChatGPT")))
+        #expect(status(.verified).labelPtBR(for: entry, account: .signedOut(lastEmail: "ana@example.com")) == runtimeExpected(.signIn, legacy: appText("Entre com o ChatGPT", "Sign In with ChatGPT")))
+        #expect(status(.failed, "rejected_key").labelPtBR(for: entry, account: .signedOut(lastEmail: nil)) == runtimeExpected(.signIn, legacy: appText("Entre com o ChatGPT", "Sign In with ChatGPT")))
+        #expect(status(.failed, "rate_limited").labelPtBR(for: entry, account: .connected(email: "ana@example.com")) == runtimeExpected(.lastTestFailed, legacy: appText("Falhou no último teste", "Failed the last test")))
+        #expect(status(.failed, "rejected_key").detailPtBR(for: entry) == runtimeExpected(.signInAgain, legacy: appText("Entre de novo com o ChatGPT.", "Sign in with ChatGPT again.")))
+        #expect(status(.failed, "request_rejected").detailPtBR(for: entry) == runtimeExpected(.accountRejected, legacy: appText("O ChatGPT recusou o pedido. Confira o modelo, o seu plano e a região.", "ChatGPT rejected the request. Check the model, your plan, and your region.")))
+        #expect(status(.failed, "missing_secret").detailPtBR(for: entry) == runtimeExpected(.signInToUse, legacy: appText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider.")))
         // Every other provider keeps the existing texts.
-        #expect(status(.keySaved).labelPtBR(for: .openAI(), account: .signedOut(lastEmail: nil)) == appText("Chave salva", "Key saved"))
+        #expect(status(.keySaved).labelPtBR(for: .openAI(), account: .signedOut(lastEmail: nil)) == runtimeExpected(.keySaved, legacy: appText("Chave salva", "Key saved")))
     }
 }

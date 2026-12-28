@@ -1,4 +1,5 @@
 import Foundation
+import LumiereCore
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -420,7 +421,7 @@ public actor WindowsUpdateEngine {
 
     // The QA application has no authenticated release channel or production verifier.
     // Settings must report absence, not "up to date": no network check took place.
-    static let unconfiguredChannelStatus = "Atualizações: canal assinado não configurado. Não foi feita qualquer consulta."
+    static var unconfiguredChannelStatus: String { InterfaceText.localized("Atualizações: canal assinado não configurado. Não foi feita qualquer consulta.") }
 
     typealias Notice = WindowsUpdateNoticePolicy<WindowsUpdateManifest>
     private var presentation = Notice()

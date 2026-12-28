@@ -112,6 +112,19 @@ private final class WindowsUIReceiver {
 /// its dedicated UI thread. The action callback arrives on that UI thread, so
 /// `onAction` handlers must hop to a `Task` before touching actors.
 public final class WindowsUIHost: @unchecked Sendable {
+    // Independent lock: newer native gestures, even if subsequently denied, supersede
+    // older queued saves. No callbacks to the native thread under this lock.
+    let interfaceLanguageOrder = WindowsInterfaceLanguageOrder(initial: .current())
+    public func noteInterfaceLanguageRequest(_ requestID: UInt64) -> Bool {
+        interfaceLanguageOrder.note(requestID)
+    }
+
+    /// The native handler ignores a receipt for a superseded request/window.
+    /// Zero is reserved for startup and must not supersede a user gesture.
+    public func reconcileInterfaceLanguage(requestID: UInt64) {
+        let confirmed = interfaceLanguageOrder.confirmed.rawValue
+        withHandle { lumiere_win_ui_set_interface_language($0, confirmed, requestID) }
+    }
     private let lock = NSLock()
     private let native = WindowsNativeLeaseSlot<WindowsNativeUILease>()
     private var handler: (@Sendable (WindowsUIAction) -> Void)?
@@ -135,6 +148,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         // The native side assumes responsibility for the receiver even if startup fails.
         if let started = lumiere_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, context, Self.releaseContext) {
             native.install(WindowsNativeUILease(started))
+            reconcileInterfaceLanguage(requestID: 0)
         }
     }
 
@@ -199,7 +213,19 @@ public final class WindowsUIHost: @unchecked Sendable {
             return handler
         }
         // Never hold the host lock while the subscriber runs.
-        current?(action)
+        guard let current else {
+            // Return only an authoritative read-only receipt for a dedicated,
+            // refused language selection. Do not admit the Settings action or
+            // create a session. The newer refusal also supersedes any queued
+            // older selection, but an obsolete/duplicate ID cannot emit a receipt.
+            if case .settingsSaved(let json) = action,
+               let id = WindowsSessionAssembly.interfaceLanguageRequestID(in: json),
+               noteInterfaceLanguageRequest(id) {
+                reconcileInterfaceLanguage(requestID: id)
+            }
+            return
+        }
+        current(action)
     }
 
     /// False as soon as shutdown closes admission, even if a command is still returning.

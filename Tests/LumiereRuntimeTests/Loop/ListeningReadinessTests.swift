@@ -35,7 +35,7 @@ struct ListeningReadinessTests {
         }))
         await harness.coordinator.beginListening()
         #expect(await harness.coordinator.state == .error)
-        #expect(await harness.overlay.states.last?.1 == SessionCoordinator.voiceUnavailableMessage)
+        #expect(await harness.overlay.states.last?.1 == runtimeExpected(.noVoice, legacy: SessionCoordinator.voiceUnavailableMessage))
         #expect(await harness.overlay.states.allSatisfy { $0.0 != .listening })
         #expect(await harness.observer.beginCount == 0)
         #expect(await router.warmUpCount == 0)

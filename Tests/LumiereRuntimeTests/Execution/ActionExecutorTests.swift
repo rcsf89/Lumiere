@@ -306,10 +306,15 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
     let setValueLatch = LoopLatch()
     private let lock = NSLock()
     private var applied: [String] = []
+    private var attempts = 0
+    private let nativeError: AccessibilityActionError?
 
-    init(base: FakeAccessibilityReader) {
+    init(base: FakeAccessibilityReader, nativeError: AccessibilityActionError? = nil) {
         self.base = base
+        self.nativeError = nativeError
     }
+
+    var attemptedWrites: Int { lock.withLock { attempts } }
 
     func appliedValues() -> [String] {
         lock.lock()
@@ -338,6 +343,8 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
     }
 
     func setValue(_ value: String, on element: ElementID) async throws {
+        lock.withLock { attempts += 1 }
+        if let nativeError { throw nativeError }
         await setValueLatch.enterAndWait()
         try await base.setValue(value, on: element)
         recordApplied(value)
@@ -818,6 +825,32 @@ struct ActionExecutorTests {
         let result2 = await step2Task.value
         #expect(result2.outcome == .cancelled)
         #expect(result2.interruptSource == .escapeKey)
+    }
+
+    @Test func boundSetValueDistinguishesUnconfirmedFromNotSentWithoutRetryOrUndo() async {
+        let page = makeSampleSnapshot()
+        let field = ElementID(rawValue: "e3")
+        let scope = ActionWindowEvidence(identity: .init(pid: page.app.pid, token: 7,
+            frame: Rect(x: 0, y: 0, width: 640, height: 480)), rootElement: nil)
+        for uncertain in [true, false] {
+            let error: AccessibilityActionError = uncertain ? .unconfirmed(field, action: "set-value")
+                                                        : .notSent(field, action: "set-value")
+            let base = FakeAccessibilityReader(snapshots: [page], frontmost: page.app)
+            let reader = ParkingSetValueReader(base: base, nativeError: error)
+            let harness = ExecutorHarness(snapshot: page, accessibilityOverride: reader)
+            let result = await ActionWindowContext.$current.withValue(scope) {
+                await harness.run(makeStep(.setValue(field, value: "fixture")))
+            }
+            guard case .failed = result.outcome else { Issue.record("SetValue incorrectly succeeded"); continue }
+            #expect(reader.attemptedWrites == 1 && harness.input.recordedPrimitives().isEmpty)
+            #expect(result.interruptSource == .safety && result.effectApplied == uncertain)
+            #expect(result.journalEffect == (uncertain ? nil : false))
+            let journal = ActionJournal()
+            let entry = await journal.record(result)
+            let summary = await journal.minimizedSummary()
+            #expect(!entry.isUndoable && summary.reportedEffects == 0)
+            #expect(summary.unverifiedEffects == (uncertain ? 1 : 0))
+        }
     }
 
     @Test func setValueCancelledAfterApplyingPreservesUndoAndMarksInterruptedAfterApply() async {

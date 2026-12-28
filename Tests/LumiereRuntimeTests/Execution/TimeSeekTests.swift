@@ -111,14 +111,20 @@ private final class BarReader: AccessibilityReader, @unchecked Sendable {
     let base: FakeAccessibilityReader
     private let lock = NSLock()
     private var values: [String]
+    private let verifiedInput: FakeInputDriver?
 
-    init(base: FakeAccessibilityReader, values: [String]) {
+    init(base: FakeAccessibilityReader, values: [String], verifiedInput: FakeInputDriver? = nil) {
         self.base = base
         self.values = values
+        self.verifiedInput = verifiedInput
+    }
+
+    private func nextValue() -> String {
+        lock.withLock { values.count > 1 ? values.removeFirst() : values[0] }
     }
 
     func element(at point: Point) async throws -> ScreenElement? {
-        let value = lock.withLock { values.count > 1 ? values.removeFirst() : values[0] }
+        let value = nextValue()
         return ScreenElement(id: ElementID(rawValue: "hit"), role: .slider, rawRole: "AXSlider", value: value,
                              frame: barFrame)
     }
@@ -126,7 +132,17 @@ private final class BarReader: AccessibilityReader, @unchecked Sendable {
     func frontmostApplication() async throws -> AppRef? { try await base.frontmostApplication() }
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot { try await base.snapshot(query) }
     func pin(_ approved: ScreenElement) async throws -> ScreenElement { try await base.pin(approved) }
-    func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement { approved }
+    func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement {
+        var live = approved
+        if let verifiedInput, verifiedInput.recordedPrimitives().contains(where: {
+            if case .click = $0 { return true }
+            return false
+        }) {
+            // The fake changes the approved slider's readback only AFTER a click.
+            live.value = nextValue()
+        }
+        return live
+    }
     func perform(_ actionName: String, on element: ElementID) async throws {
         try await base.perform(actionName, on: element)
     }
@@ -139,7 +155,7 @@ private final class BarReader: AccessibilityReader, @unchecked Sendable {
 
 @Suite("The bar is read back after the click")
 struct SeekConfirmationTests {
-    private func run(_ values: [String]) async -> (clicks: Int, failure: String?) {
+    private func run(_ values: [String], verified: Bool = false) async -> (clicks: Int, failure: String?, effect: Bool, interrupt: InterruptSource?, journalEffect: Bool?, undoable: Bool, unknown: UInt64, outcome: ActionOutcome) {
         let page = player()
         let action = Action.click(target: .point(Point(x: 370, y: 818.5)), button: .left, count: 1)
         var step = LoopTestFixtures.step(action)
@@ -147,12 +163,21 @@ struct SeekConfirmationTests {
         let input = FakeInputDriver()
         let executor = ActionExecutor(
             input: input, applications: FakeApplicationController(),
-            accessibility: BarReader(base: FakeAccessibilityReader(snapshots: [page], frontmost: app), values: values)
+            accessibility: BarReader(base: FakeAccessibilityReader(snapshots: [page], frontmost: app),
+                                     values: values, verifiedInput: verified ? input : nil)
         )
-        let result = await executor.executeStep(step, approvedTarget: page.elements[0])
+        var target = page.elements[0]
+        if verified { target.app = app }
+        let evidence = ActionWindowEvidence(identity: WindowCaptureIdentity(pid: app.pid, token: 7, frame: barFrame), rootElement: nil)
+        let result = await ActionWindowContext.$current.withValue(verified ? evidence : nil) {
+            await executor.executeStep(step, approvedTarget: target)
+        }
         let clicks = input.recordedPrimitives().filter { if case .click = $0 { true } else { false } }.count
-        guard case let .failed(reason) = result.outcome else { return (clicks, nil) }
-        return (clicks, reason)
+        let journal = ActionJournal()
+        let entry = await journal.record(result)
+        let summary = await journal.minimizedSummary()
+        let reason: String? = if case let .failed(reason) = result.outcome { reason } else { nil }
+        return (clicks, reason, result.effectApplied, result.interruptSource, result.journalEffect, entry.isUndoable, summary.unverifiedEffects, result.outcome)
     }
 
     @Test func oneClickWhenTheBarShowsTheTime() async {
@@ -163,6 +188,19 @@ struct SeekConfirmationTests {
     @Test func oneMoreClickWhenItDoesNot() async {
         let done = await run(Array(repeating: "60", count: 20) + ["70"])
         #expect(done.clicks == 2 && done.failure == nil, "\(done)")
+    }
+
+    @Test func windowBoundSeekConfirmsTheSameSliderWithoutReplayingClick() async {
+        let done = await run(["60", "70"], verified: true)
+        #expect(done.clicks == 1 && done.outcome == .success && done.effect)
+        #expect(done.interrupt == nil && done.journalEffect == true && done.unknown == 0)
+    }
+
+    @Test func windowBoundSeekNeverRepeatsAnUnconfirmedClick() async {
+        let done = await run(["60"], verified: true)
+        #expect(done.clicks == 1)
+        #expect(done.effect && done.interrupt == .safety && done.failure != nil)
+        #expect(done.journalEffect == nil && !done.undoable && done.unknown == 1)
     }
 
     @Test func noThirdClick() async {

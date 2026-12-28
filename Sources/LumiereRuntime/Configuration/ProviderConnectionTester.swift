@@ -147,7 +147,7 @@ public struct ProviderConnectionTester: Sendable {
 
     /// Title of the explicit paid Jev action, in the system language.
     public static func realCallActionTitlePtBR() -> String {
-        appText("Testar com chamada real (pode custar centavos)", "Test with a Real Call (May Cost a Few Cents)")
+        interfaceAppText("Testar com chamada real (pode custar centavos)", "Test with a Real Call (May Cost a Few Cents)")
     }
 
     // MARK: - Default (free) test
@@ -157,7 +157,7 @@ public struct ProviderConnectionTester: Sendable {
     public func test(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
         if Self.isNamedLocal(entry), !SessionProviderPolicy.acceptsLocalTextModelID(entry.model) {
             return Self.report(providerID: entry.id, failure: .invalidConfiguration,
-                message: appText("Escolhe um modelo de conversa local, sem referência a modelos na nuvem nem modelos de embeddings. Não foi enviado nenhum pedido.",
+                message: interfaceAppText("Escolhe um modelo de conversa local, sem referência a modelos na nuvem nem modelos de embeddings. Não foi enviado nenhum pedido.",
                                  "Choose a local conversation model, not a cloud alias or embedding model. No request was sent."))
         }
         // Same validator as persistence (`ConfigurationStore`/`ProviderFactory`):
@@ -171,7 +171,7 @@ public struct ProviderConnectionTester: Sendable {
             guard let local = SessionProviderPolicy.localOnly.select(entry),
                   let endpoint = modelsEndpoint(for: local) else {
                 return Self.report(providerID: entry.id, failure: .invalidConfiguration,
-                    message: appText("A configuração do modelo local é inválida. Usa um endereço de loopback sem chave.",
+                    message: interfaceAppText("A configuração do modelo local é inválida. Usa um endereço de loopback sem chave.",
                                      "Invalid local model settings. Use a loopback address without a key."))
             }
             let read = await readModelCatalog(for: local, endpoint: endpoint, secret: nil)
@@ -189,13 +189,13 @@ public struct ProviderConnectionTester: Sendable {
             case let .failure(failure): return failure
             case let .success(secret?): key = secret
             case .success(nil):
-                return Self.report(providerID: entry.id, failure: .missingSecret, message: appText(
+                return Self.report(providerID: entry.id, failure: .missingSecret, message: interfaceAppText(
                     "Falta a chave do OpenCode Go.", "The OpenCode Go key is missing."))
             }
             let (entitlement, _) = await readGoEntitlement(for: entry.id, key: key)
             guard entitlement.isSuccess else { return entitlement }
             guard !Task.isCancelled else {
-                return Self.report(providerID: entry.id, failure: .cancelled, message: appText(
+                return Self.report(providerID: entry.id, failure: .cancelled, message: interfaceAppText(
                     "A verificação foi cancelada.", "The check was cancelled."))
             }
             let catalog = await collectModels(for: entry, endpoint: OpenCodePlan.go.models, secret: key)
@@ -215,11 +215,11 @@ public struct ProviderConnectionTester: Sendable {
                     }
                     let choices = (candidates.filter { $0 == "kimi-k3" } + candidates.filter { $0 != "kimi-k3" }).prefix(3)
                     if !choices.isEmpty {
-                        failure.messagePtBR += appText(" Modelos disponíveis: ", " Available models: ") + choices.joined(separator: ", ") + "."
+                        failure.messagePtBR += interfaceAppText(" Modelos disponíveis: ", " Available models: ") + choices.joined(separator: ", ") + "."
                     }
                     return failure
                 }
-                return Self.report(providerID: entry.id, isSuccess: true, message: appText(
+                return Self.report(providerID: entry.id, isSuccess: true, message: interfaceAppText(
                     "Go verificado agora, sem geração. Custo zero não garantido; desliga «Use balance».",
                     "Go access and model verified now, without generation. Zero future cost is not guaranteed; keep Use balance off in the OpenCode console."),
                     checkedEndpoint: OpenCodePlan.go.models.path)
@@ -232,7 +232,7 @@ public struct ProviderConnectionTester: Sendable {
         if entry.type == .apple {
             return Self.report(
                 providerID: entry.id, isSuccess: true,
-                message: appText("Este provedor roda no próprio Mac: não precisa de conexão nem de chave.", "This provider runs on your Mac, so it needs no connection and no key.")
+                message: interfaceAppText("Este provedor roda no próprio Mac: não precisa de conexão nem de chave.", "This provider runs on your Mac, so it needs no connection and no key.")
             )
         }
         if entry.type == .claudeCodeSubscription {
@@ -242,7 +242,7 @@ public struct ProviderConnectionTester: Sendable {
             return Self.report(
                 providerID: entry.id,
                 failure: .noFreeEndpoint,
-                message: appText("Este provedor não tem teste gratuito: testar a chave exige uma chamada de decisão (paga). Nada foi enviado. Se quiser, use “\(Self.realCallActionTitlePtBR())”.", "This provider has no free test: testing the key takes a paid decision call. Nothing was sent. If you want, use “\(Self.realCallActionTitlePtBR())”."),
+                message: interfaceAppText(#"Este provedor não tem teste gratuito: testar a chave exige uma chamada de decisão (paga). Nada foi enviado. Se quiser, use “\(Self.realCallActionTitlePtBR())”."#, #"This provider has no free test: testing the key takes a paid decision call. Nothing was sent. If you want, use “\(Self.realCallActionTitlePtBR())”."#, arguments: [#"\(Self.realCallActionTitlePtBR())"#: Self.realCallActionTitlePtBR()]),
                 mayCostMoney: true
             )
         }
@@ -250,7 +250,7 @@ public struct ProviderConnectionTester: Sendable {
         guard let endpoint = modelsEndpoint(for: entry) else {
             return Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: appText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered.")
+                message: interfaceAppText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered.")
             )
         }
 
@@ -263,7 +263,7 @@ public struct ProviderConnectionTester: Sendable {
             case .success:
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
-                    message: appText("Conexão funcionando. O servidor respondeu.", "Connection working. The server responded."),
+                    message: interfaceAppText("Conexão funcionando. O servidor respondeu.", "Connection working. The server responded."),
                     checkedEndpoint: endpoint.path
                 )
             case let .failure(report):
@@ -280,7 +280,7 @@ public struct ProviderConnectionTester: Sendable {
         guard entry.type == .jev else {
             return Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: appText("A chamada real de teste só existe para o Jev. Os demais provedores usam o teste normal, sem custo.", "The real test call is only for Jev. Other providers use the regular test, at no cost.")
+                message: interfaceAppText("A chamada real de teste só existe para o Jev. Os demais provedores usam o teste normal, sem custo.", "The real test call is only for Jev. Other providers use the regular test, at no cost.")
             )
         }
 
@@ -292,7 +292,7 @@ public struct ProviderConnectionTester: Sendable {
               let endpoint = Self.appendingPath(["systemone"], to: baseURL) else {
             return Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: appText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered."),
+                message: interfaceAppText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered."),
                 mayCostMoney: true, performedPaidCall: false
             )
         }
@@ -310,8 +310,8 @@ public struct ProviderConnectionTester: Sendable {
                 return Self.report(
                     providerID: entry.id, isSuccess: true,
                     message: entry.sharedKeyService == nil
-                        ? appText("Conexão funcionando (foi feita uma chamada real mínima ao Jev).", "Connection working (one minimal real call was made to Jev).")
-                        : appText("A chave funciona (foi feita uma chamada real mínima de decisão).", "The key works (one minimal real decision call was made)."),
+                        ? interfaceAppText("Conexão funcionando (foi feita uma chamada real mínima ao Jev).", "Connection working (one minimal real call was made to Jev).")
+                        : interfaceAppText("A chave funciona (foi feita uma chamada real mínima de decisão).", "The key works (one minimal real decision call was made)."),
                     httpStatus: recorder.lastResponse?.statusCode,
                     checkedEndpoint: endpoint.path,
                     mayCostMoney: true, performedPaidCall: true
@@ -401,14 +401,14 @@ public struct ProviderConnectionTester: Sendable {
         switch await perform(request, providerID: id, secret: key) {
         case let .failure(report):
             guard report.httpStatus == 403 else { return (report, nil) }
-            return (Self.report(providerID: id, failure: .requestRejected, message: appText(
+            return (Self.report(providerID: id, failure: .requestRejected, message: interfaceAppText(
                 "Esta chave não tem acesso ao plano Go neste espaço de trabalho. O saldo da API não foi utilizado.",
                 "This key does not have Go access in this workspace. No API balance was used."),
                 httpStatus: 403, checkedEndpoint: endpoint.path), OpenCodeAccount(plan: .balance))
         case let .success(response):
             guard let object = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any],
                   let meters = object["usage"] as? [String: Any], !meters.isEmpty else {
-                return (Self.report(providerID: id, failure: .decoding, message: appText(
+                return (Self.report(providerID: id, failure: .decoding, message: interfaceAppText(
                     "Não foi possível confirmar a subscrição Go. A chave guardada não foi alterada.",
                     "The Go subscription could not be confirmed. The saved key was not changed."),
                     httpStatus: response.statusCode, checkedEndpoint: endpoint.path), nil)
@@ -417,7 +417,7 @@ public struct ProviderConnectionTester: Sendable {
                 $0["percent"] is NSNumber || $0["status"] as? String == "rate-limited" || $0["status"] as? String == "ok"
             }
             guard !periods.isEmpty else {
-                return (Self.report(providerID: id, failure: .decoding, message: appText(
+                return (Self.report(providerID: id, failure: .decoding, message: interfaceAppText(
                     "O OpenCode não devolveu informação de utilização válida.", "OpenCode returned no valid usage information."),
                     httpStatus: response.statusCode, checkedEndpoint: endpoint.path), nil)
             }
@@ -426,7 +426,7 @@ public struct ProviderConnectionTester: Sendable {
             }
             let message = limited
                 ? SpokenMessages.openCodeRefusal(.goLimit)
-                : appText("A chave dá acesso ao plano Go.", "This key has access to the Go plan.")
+                : interfaceAppText("A chave dá acesso ao plano Go.", "This key has access to the Go plan.")
             return (Self.report(providerID: id, isSuccess: !limited, failure: limited ? .rateLimited : nil,
                 message: message, httpStatus: response.statusCode, checkedEndpoint: endpoint.path),
                 OpenCodeAccount(plan: .go, reachedLimit: limited))
@@ -437,7 +437,7 @@ public struct ProviderConnectionTester: Sendable {
     public func checkOpenCodeKey(_ entry: ConfiguredProvider) async -> (ProviderConnectionReport, OpenCodeAccount?) {
         guard entry.sharedKeyService == .openCode else {
             return (Self.report(providerID: entry.id, failure: .invalidConfiguration,
-                                message: appText("Este fornecedor não é o OpenCode.", "This is not an OpenCode provider.")), nil)
+                                message: interfaceAppText("Este fornecedor não é o OpenCode.", "This is not an OpenCode provider.")), nil)
         }
         if let invalid = invalidConfigurationReport(for: entry) { return (invalid, nil) }
         switch await resolveSecret(for: entry) {
@@ -447,7 +447,7 @@ public struct ProviderConnectionTester: Sendable {
             if entry.openCodePlan == .go {
                 guard let secret else {
                     return (Self.report(providerID: entry.id, failure: .missingSecret,
-                                        message: appText("Falta a chave do OpenCode Go.", "The OpenCode Go key is missing.")), nil)
+                                        message: interfaceAppText("Falta a chave do OpenCode Go.", "The OpenCode Go key is missing.")), nil)
                 }
                 return await readGoEntitlement(for: entry.id, key: secret)
             }
@@ -461,10 +461,10 @@ public struct ProviderConnectionTester: Sendable {
                 let reached = account?.reachedLimit == true
                 let message = switch account?.plan {
                 case .go where reached:
-                    appText("A chave funciona, mas o plano Go chegou ao limite de uso.", "The key works, but the Go plan reached its usage limit.")
-                case .go: appText("A chave funciona. Esta conta tem o plano Go.", "The key works. This account has the Go plan.")
-                case .balance: appText("A chave funciona. Esta conta usa o saldo da API.", "The key works. This account uses the API balance.")
-                case nil: appText("A chave funciona.", "The key works.")
+                    interfaceAppText("A chave funciona, mas o plano Go chegou ao limite de uso.", "The key works, but the Go plan reached its usage limit.")
+                case .go: interfaceAppText("A chave funciona. Esta conta tem o plano Go.", "The key works. This account has the Go plan.")
+                case .balance: interfaceAppText("A chave funciona. Esta conta usa o saldo da API.", "The key works. This account uses the API balance.")
+                case nil: interfaceAppText("A chave funciona.", "The key works.")
                 }
                 return (Self.report(
                     providerID: entry.id, isSuccess: true, message: message,
@@ -491,9 +491,9 @@ public struct ProviderConnectionTester: Sendable {
         if plan == .go, account.plan == .balance {
             result.isSuccess = false
             result.failure = .insufficientBalance
-            result.messagePtBR = appText("A chave funciona, mas esta conta não tem o plano Go. Escolhe «OpenCode» apenas se quiseres usar o saldo da API.", "The key works, but this account does not have the Go plan. Choose OpenCode only if you intend to use API balance.")
+            result.messagePtBR = interfaceAppText("A chave funciona, mas esta conta não tem o plano Go. Escolhe «OpenCode» apenas se quiseres usar o saldo da API.", "The key works, but this account does not have the Go plan. Choose OpenCode only if you intend to use API balance.")
         } else if plan == .balance, account.plan == .go {
-            result.messagePtBR = appText("A chave funciona e a conta tem o plano Go, mas esta opção usa o saldo da API. Para usares a subscrição, escolhe «Plano Go».", "The key works and has the Go plan, but this provider uses the API balance. To use the subscription, choose “Go Plan”.")
+            result.messagePtBR = interfaceAppText("A chave funciona e a conta tem o plano Go, mas esta opção usa o saldo da API. Para usares a subscrição, escolhe «Plano Go».", "The key works and has the Go plan, but this provider uses the API balance. To use the subscription, choose “Go Plan”.")
         } else if plan == .go, account.reachedLimit {
             result.isSuccess = false
             result.failure = .rateLimited
@@ -534,13 +534,13 @@ public struct ProviderConnectionTester: Sendable {
         }
         if isNamedLocal(entry) {
             return .unavailable(report(providerID: entry.id, failure: .invalidConfiguration,
-                message: models.isEmpty ? localEmptyCatalogMessage : appText(
+                message: models.isEmpty ? localEmptyCatalogMessage : interfaceAppText(
                     "O servidor respondeu e listou modelos, mas o catálogo não anunciou nenhum modelo adequado à conversa local. Confirma os modelos disponíveis no Ollama ou no LM Studio.",
                     "The server responded and listed models, but the catalog did not advertise any suitable local chat model. Check the models available in Ollama or LM Studio.")))
         }
         return .unavailable(report(
             providerID: entry.id, failure: .decoding,
-            message: appText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name.")
+            message: interfaceAppText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name.")
         ))
     }
 
@@ -548,7 +548,7 @@ public struct ProviderConnectionTester: Sendable {
     /// for LM Studio, visibility depends in part on JIT loading. It is not
     /// proof that a model is absent from disk or can actually run inference.
     private static var localEmptyCatalogMessage: String {
-        appText("O servidor local respondeu, mas não anunciou nenhum modelo disponível. Confirma se tem modelos disponíveis no Ollama ou no LM Studio. Não foi enviado nenhum pedido de geração.",
+        interfaceAppText("O servidor local respondeu, mas não anunciou nenhum modelo disponível. Confirma se tem modelos disponíveis no Ollama ou no LM Studio. Não foi enviado nenhum pedido de geração.",
                 "The local server responded but advertised no available models. Check the models available in Ollama or LM Studio. No inference request was sent.")
     }
 
@@ -563,18 +563,18 @@ public struct ProviderConnectionTester: Sendable {
             && requested.split(separator: "/").last.map { !$0.contains(":") } == true
         guard let selected = models.first(where: { $0.id == requested
             || (usesDefaultTag && $0.id == requested + ":latest") }) else {
-            return report(providerID: entry.id, failure: .invalidConfiguration, message: appText(
+            return report(providerID: entry.id, failure: .invalidConfiguration, message: interfaceAppText(
                 "O servidor local respondeu, mas não anunciou o modelo escolhido. Confirma o nome, a versão e se está disponível no servidor. Não foi enviado nenhum pedido de geração.",
                 "The local server responded but did not advertise the selected model. Check its name, tag and server availability. No inference request was sent."),
                 httpStatus: status, checkedEndpoint: endpoint)
         }
         guard selected.serves(entry) else {
-            return report(providerID: entry.id, failure: .invalidConfiguration, message: appText(
+            return report(providerID: entry.id, failure: .invalidConfiguration, message: interfaceAppText(
                 "O servidor anunciou o modelo escolhido, mas o catálogo não o confirma como utilizável para conversa local. Escolhe um modelo de texto local. Não foi enviado nenhum pedido de geração.",
                 "The server advertised the selected model, but the catalog does not establish that it is suitable for local chat. Choose a local text model. No inference request was sent."),
                 httpStatus: status, checkedEndpoint: endpoint)
         }
-        return report(providerID: entry.id, isSuccess: true, message: appText(
+        return report(providerID: entry.id, isSuccess: true, message: interfaceAppText(
             "O servidor local anunciou o modelo escolhido. Foi consultada apenas a lista: esta verificação não confirma geração de texto, visão ou funcionamento offline.",
             "The local server advertised the selected model. Only the list was checked: this does not verify text generation, vision or offline operation."),
             httpStatus: status, checkedEndpoint: endpoint)
@@ -592,7 +592,7 @@ public struct ProviderConnectionTester: Sendable {
                   let local = SessionProviderPolicy.localOnly.select(catalogEntry),
                   let endpoint = modelsEndpoint(for: local) else {
                 return .unavailable(Self.report(providerID: entry.id, failure: .invalidConfiguration,
-                    message: appText("O catálogo local exige um endereço de loopback válido e não aceita chaves. Não foi enviado nenhum pedido.",
+                    message: interfaceAppText("O catálogo local exige um endereço de loopback válido e não aceita chaves. Não foi enviado nenhum pedido.",
                                      "The local catalog requires a valid loopback address and no credentials. No request was sent.")))
             }
             return await collectModels(for: local, endpoint: endpoint, secret: nil)
@@ -610,21 +610,21 @@ public struct ProviderConnectionTester: Sendable {
         if entry.type == .jev, entry.sharedKeyService == nil {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .noFreeEndpoint,
-                message: appText("Este provedor não tem lista gratuita de modelos. Digite o nome do modelo.", "This provider has no free model list. Enter the model name."),
+                message: interfaceAppText("Este provedor não tem lista gratuita de modelos. Digite o nome do modelo.", "This provider has no free model list. Enter the model name."),
                 mayCostMoney: true
             ))
         }
         if entry.type == .geminiDecision {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .endpointNotFound,
-                message: appText("Este provedor não oferece lista automática de modelos. Digite o nome do modelo.", "This provider doesn't offer an automatic model list. Enter the model name.")
+                message: interfaceAppText("Este provedor não oferece lista automática de modelos. Digite o nome do modelo.", "This provider doesn't offer an automatic model list. Enter the model name.")
             ))
         }
 
         guard let endpoint = modelsEndpoint(for: entry) else {
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .invalidConfiguration,
-                message: appText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered.")
+                message: interfaceAppText("Endereço do provedor inválido. Confira o endereço digitado.", "Invalid provider address. Check the address you entered.")
             ))
         }
 
@@ -679,6 +679,7 @@ public struct ProviderConnectionTester: Sendable {
         var currentEndpoint = endpoint
         var lastStatus: Int?
         var triedOllamaFallback = false
+        var sawFilteredOutModels = false
         let localCatalog = Self.isNamedLocal(entry)
         func read(_ result: ModelListResult) -> ModelCatalogRead {
             ModelCatalogRead(result: result, checkedEndpoint: currentEndpoint.path, httpStatus: lastStatus)
@@ -708,7 +709,7 @@ public struct ProviderConnectionTester: Sendable {
                     if !collected.isEmpty { return read(.loaded(Self.normalized(collected, keepingOrder: entry.type == .chatGPTSubscription))) }
                     return read(.unavailable(Self.report(
                         providerID: entry.id, failure: .decoding,
-                        message: localCatalog ? appText(
+                        message: localCatalog ? interfaceAppText(
                             "O endereço local respondeu, mas não devolveu uma lista de modelos reconhecível. Confirma o endereço da API. Não foi possível verificar o modelo.",
                             "The local address responded but did not return a recognisable model list. Check the API address. The model could not be verified.")
                             : Self.unexpectedBodyMessage(for: response.body),
@@ -717,25 +718,35 @@ public struct ProviderConnectionTester: Sendable {
                     )))
                 }
                 collected.append(contentsOf: page.models)
+                if page.sawFilteredOutModels { sawFilteredOutModels = true }
                 guard let next = page.nextCursor, !next.isEmpty, seenCursors.insert(next).inserted else {
-                    return read(finish(collected, entry: entry, endpoint: currentEndpoint, status: lastStatus))
+                    return read(finish(collected, entry: entry, endpoint: currentEndpoint, status: lastStatus, sawFilteredOutModels: sawFilteredOutModels))
                 }
                 cursor = next
             }
         }
-        return read(finish(collected, entry: entry, endpoint: currentEndpoint, status: lastStatus))
+        return read(finish(collected, entry: entry, endpoint: currentEndpoint, status: lastStatus, sawFilteredOutModels: sawFilteredOutModels))
     }
 
     private func finish(
-        _ models: [ProviderModelInfo], entry: ConfiguredProvider, endpoint: URL, status: Int?
+        _ models: [ProviderModelInfo], entry: ConfiguredProvider, endpoint: URL, status: Int?,
+        sawFilteredOutModels: Bool = false
     ) -> ModelListResult {
         let result = Self.normalized(models, keepingOrder: entry.type == .chatGPTSubscription)
         if result.isEmpty {
             // Everything can be turned off in the account, and the person needs to hear that.
             if entry.openCodePlan == .go || Self.isNamedLocal(entry) { return .loaded([]) }
+            if sawFilteredOutModels {
+                return .unavailable(Self.report(
+                    providerID: entry.id, failure: .decoding,
+                    message: interfaceAppText("A lista deste provedor não tem nenhum modelo que sirva aqui. Digite o nome do modelo.", "This provider's list has no models that work here. Enter the model name."),
+                    httpStatus: status,
+                    checkedEndpoint: endpoint.path
+                ))
+            }
             return .unavailable(Self.report(
                 providerID: entry.id, failure: .decoding,
-                message: appText("O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.", "The provider responded but listed no models for this key. Enter the model name."),
+                message: interfaceAppText("O provedor respondeu, mas não listou nenhum modelo para esta chave. Digite o nome do modelo.", "The provider responded but listed no models for this key. Enter the model name."),
                 httpStatus: status,
                 checkedEndpoint: endpoint.path
             ))
@@ -794,12 +805,12 @@ public struct ProviderConnectionTester: Sendable {
 
     private static func unexpectedBodyMessage(for body: Data) -> String {
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
-            return appText("O endereço respondeu, mas não parece ser uma API de modelos (veio uma página ou texto). Confira o endereço do provedor ou digite o nome do modelo.", "The address responded, but it doesn't look like a model API (it returned a page or text). Check the provider address or enter the model name.")
+            return interfaceAppText("O endereço respondeu, mas não parece ser uma API de modelos (veio uma página ou texto). Confira o endereço do provedor ou digite o nome do modelo.", "The address responded, but it doesn't look like a model API (it returned a page or text). Check the provider address or enter the model name.")
         }
         if object["error"] != nil {
-            return appText("O provedor respondeu com um erro no lugar da lista de modelos. Digite o nome do modelo.", "The provider responded with an error instead of the model list. Enter the model name.")
+            return interfaceAppText("O provedor respondeu com um erro no lugar da lista de modelos. Digite o nome do modelo.", "The provider responded with an error instead of the model list. Enter the model name.")
         }
-        return appText("O servidor respondeu, mas a lista de modelos veio em formato inesperado. Digite o nome do modelo.", "The server responded, but the model list came in an unexpected format. Enter the model name.")
+        return interfaceAppText("O servidor respondeu, mas a lista de modelos veio em formato inesperado. Digite o nome do modelo.", "The server responded, but the model list came in an unexpected format. Enter the model name.")
     }
 
     // MARK: - Endpoint construction
@@ -889,7 +900,7 @@ public struct ProviderConnectionTester: Sendable {
             if requiresSecretWithoutRef(entry) {
                 return .failure(Self.report(
                     providerID: entry.id, failure: .missingSecret,
-                    message: appText("Falta adicionar a chave deste provedor.", "This provider's key hasn't been added yet.")
+                    message: interfaceAppText("Falta adicionar a chave deste provedor.", "This provider's key hasn't been added yet.")
                 ))
             }
             return .success(nil)
@@ -901,19 +912,19 @@ public struct ProviderConnectionTester: Sendable {
             }
             return .failure(Self.report(
                 providerID: entry.id, failure: .missingSecret,
-                message: appText("Falta adicionar a chave deste provedor.", "This provider's key hasn't been added yet.")
+                message: interfaceAppText("Falta adicionar a chave deste provedor.", "This provider's key hasn't been added yet.")
             ))
         } catch {
             if error is CancellationError || Task.isCancelled {
                 return .failure(Self.report(
                     providerID: entry.id, failure: .cancelled,
-                    message: appText("O teste foi cancelado.", "The test was canceled.")
+                    message: interfaceAppText("O teste foi cancelado.", "The test was canceled.")
                 ))
             }
             return .failure(Self.report(
                 providerID: entry.id, failure: .secretStoreError,
                 message: SecretAccessProblem(error: error)?.messagePtBR
-                    ?? appText("Não foi possível ler a chave salva. Tente salvar a chave de novo.", "The saved key couldn't be read. Try saving the key again.")
+                    ?? interfaceAppText("Não foi possível ler a chave salva. Tente salvar a chave de novo.", "The saved key couldn't be read. Try saving the key again.")
             ))
         }
     }
@@ -943,7 +954,7 @@ public struct ProviderConnectionTester: Sendable {
         } catch {
             guard !Task.isCancelled, let error = error as? ChatGPTSubscriptionError else {
                 return .failure(Self.report(
-                    providerID: entry.id, failure: .cancelled, message: appText("O teste foi cancelado.", "The test was canceled.")
+                    providerID: entry.id, failure: .cancelled, message: interfaceAppText("O teste foi cancelado.", "The test was canceled.")
                 ))
             }
             return .failure(Self.report(
@@ -967,7 +978,7 @@ public struct ProviderConnectionTester: Sendable {
         guard isInvalid else { return nil }
         return Self.report(
             providerID: entry.id, failure: .invalidConfiguration,
-            message: appText("Endereço do provedor inválido. Confira o endereço digitado. Nenhuma chamada foi enviada.", "Invalid provider address. Check the address you entered. No call was sent."),
+            message: interfaceAppText("Endereço do provedor inválido. Confira o endereço digitado. Nenhuma chamada foi enviada.", "Invalid provider address. Check the address you entered. No call was sent."),
             mayCostMoney: mayCostMoney
         )
     }
@@ -1037,40 +1048,40 @@ public struct ProviderConnectionTester: Sendable {
             switch status {
             case 401:
                 failure = .invalidConfiguration
-                message = appText("O servidor local devolveu 401 (autenticação exigida ou recusada). O modo local não envia chaves.",
+                message = interfaceAppText("O servidor local devolveu 401 (autenticação exigida ou recusada). O modo local não envia chaves.",
                                   "The local server returned 401 (authentication required or refused). Local mode does not send keys.")
             case 403:
                 failure = .invalidConfiguration
-                message = appText("O servidor local não autorizou o pedido (403). Confirma a configuração de acesso local. O modo local não envia chaves.",
+                message = interfaceAppText("O servidor local não autorizou o pedido (403). Confirma a configuração de acesso local. O modo local não envia chaves.",
                                   "The local server did not authorise the request (403). Check its local access settings. Local mode does not send keys.")
             case 402:
                 failure = .requestRejected
-                message = appText("O servidor local recusou o pedido (402). Confirma que está a servir modelos instalados localmente.",
+                message = interfaceAppText("O servidor local recusou o pedido (402). Confirma que está a servir modelos instalados localmente.",
                                   "The local server refused the request (402). Check that it is serving installed local models.")
             case 404, 405:
                 failure = .endpointNotFound
-                message = appText("O servidor local não encontrou este endereço (\(status)). Confirma o endereço da API no Ollama ou no LM Studio.",
-                                  "The local server did not find this endpoint (\(status)). Check the API address in Ollama or LM Studio.")
+                message = interfaceAppText(#"O servidor local não encontrou este endereço (\(status)). Confirma o endereço da API no Ollama ou no LM Studio."#,
+                                  #"The local server did not find this endpoint (\(status)). Check the API address in Ollama or LM Studio."#, arguments: [#"\(status)"#: String(status)])
             case 408:
                 failure = .timeout
-                message = appText("O servidor local devolveu um erro de tempo limite (408). Não foi possível verificar o modelo.",
+                message = interfaceAppText("O servidor local devolveu um erro de tempo limite (408). Não foi possível verificar o modelo.",
                                   "The local server returned a request timeout (408). The model could not be verified.")
             case 429:
                 failure = .rateLimited
-                message = appText("O servidor local pediu para esperar (429). Tenta novamente mais tarde.",
+                message = interfaceAppText("O servidor local pediu para esperar (429). Tenta novamente mais tarde.",
                                   "The local server asked to wait (429). Try again later.")
             case 503:
                 failure = .serverError
-                message = appText("O servidor local respondeu, mas está temporariamente indisponível (503). Tenta novamente mais tarde.",
+                message = interfaceAppText("O servidor local respondeu, mas está temporariamente indisponível (503). Tenta novamente mais tarde.",
                                   "The local server responded but is temporarily unavailable (503). Try again later.")
             case 400...499:
                 failure = .requestRejected
-                message = appText("O servidor local recusou o pedido (\(status)). Confirma a configuração do modelo.",
-                                  "The local server refused the request (\(status)). Check the model settings.")
+                message = interfaceAppText(#"O servidor local recusou o pedido (\(status)). Confirma a configuração do modelo."#,
+                                  #"The local server refused the request (\(status)). Check the model settings."#, arguments: [#"\(status)"#: String(status)])
             default:
                 failure = .serverError
-                message = appText("O servidor local devolveu um erro (\(status)). Não foi possível verificar o modelo.",
-                                  "The local server returned an error (\(status)). The model could not be verified.")
+                message = interfaceAppText(#"O servidor local devolveu um erro (\(status)). Não foi possível verificar o modelo."#,
+                                  #"The local server returned an error (\(status)). The model could not be verified."#, arguments: [#"\(status)"#: String(status)])
             }
             return .failure(Self.report(providerID: providerID, failure: failure, message: message,
                 httpStatus: status, checkedEndpoint: checkedEndpoint))
@@ -1083,27 +1094,27 @@ public struct ProviderConnectionTester: Sendable {
         switch status {
         case 401, 403:
             failure = .rejectedKey
-            message = appText("A chave foi recusada (\(status)). Confira se ela está certa e ativa.", "The key was rejected (\(status)). Check that it's correct and active.")
+            message = interfaceAppText(#"A chave foi recusada (\(status)). Confira se ela está certa e ativa."#, #"The key was rejected (\(status)). Check that it's correct and active."#, arguments: [#"\(status)"#: String(status)])
         case 402:
             failure = .insufficientBalance
-            message = appText("Sem saldo para esta chave (402). Adicione crédito no provedor e tente de novo.", "No balance for this key (402). Add credit with the provider and try again.")
+            message = interfaceAppText("Sem saldo para esta chave (402). Adicione crédito no provedor e tente de novo.", "No balance for this key (402). Add credit with the provider and try again.")
         case 404, 405:
             failure = .endpointNotFound
-            message = appText("O servidor não encontrou este endereço (\(status)). Confira o endereço do provedor.", "The server couldn't find this address (\(status)). Check the provider address.")
+            message = interfaceAppText(#"O servidor não encontrou este endereço (\(status)). Confira o endereço do provedor."#, #"The server couldn't find this address (\(status)). Check the provider address."#, arguments: [#"\(status)"#: String(status)])
         case 429:
             failure = .rateLimited
-            message = appText("O provedor pediu para esperar (429). Tente de novo em instantes.", "The provider asked to wait (429). Try again in a moment.")
+            message = interfaceAppText("O provedor pediu para esperar (429). Tente de novo em instantes.", "The provider asked to wait (429). Try again in a moment.")
         case 408, 500...599:
             failure = .serverError
-            message = appText("O servidor do provedor falhou (\(status)). Tente de novo em instantes.", "The provider's server failed (\(status)). Try again in a moment.")
+            message = interfaceAppText(#"O servidor do provedor falhou (\(status)). Tente de novo em instantes."#, #"The provider's server failed (\(status)). Try again in a moment."#, arguments: [#"\(status)"#: String(status)])
         case 400...499:
             // Not transient: the provider refused this exact request, so retrying cannot help.
             failure = .requestRejected
             let reason = Self.serverReason(from: response.body, secret: secret)
-            message = appText("O provedor recusou o pedido de teste (\(status))", "The provider rejected the test request (\(status))") + (reason.map { ": \($0)" } ?? ".")
+            message = interfaceAppText(#"O provedor recusou o pedido de teste (\(status))"#, #"The provider rejected the test request (\(status))"#, arguments: [#"\(status)"#: String(status)]) + (reason.map { ": \($0)" } ?? ".")
         default:
             failure = .serverError
-            message = appText("O servidor respondeu de um jeito inesperado (\(status)). Tente de novo em instantes.", "The server responded in an unexpected way (\(status)). Try again in a moment.")
+            message = interfaceAppText(#"O servidor respondeu de um jeito inesperado (\(status)). Tente de novo em instantes."#, #"The server responded in an unexpected way (\(status)). Try again in a moment."#, arguments: [#"\(status)"#: String(status)])
         }
         return .failure(Self.report(
             providerID: providerID, failure: failure,
@@ -1115,14 +1126,14 @@ public struct ProviderConnectionTester: Sendable {
                           localCatalog: Bool = false) -> ProviderConnectionReport {
         if LocalModelProxyPolicy.rejected(error) {
             return Self.report(providerID: providerID, failure: .invalidConfiguration,
-                message: appText("O pedido local foi bloqueado antes de sair: existe um proxy no ambiente do Lumière.",
+                message: interfaceAppText("O pedido local foi bloqueado antes de sair: existe um proxy no ambiente do Lumière.",
                                  "The local request was blocked before transmission: Lumière has a proxy in its environment."),
                 checkedEndpoint: checkedEndpoint)
         }
         if Task.isCancelled || error is CancellationError {
             return Self.report(
                 providerID: providerID, failure: .cancelled,
-                message: appText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
+                message: interfaceAppText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
             )
         }
         if let lumiereError = error as? LumiereError {
@@ -1138,21 +1149,21 @@ public struct ProviderConnectionTester: Sendable {
                 if case let .failure(report) = mapped { return report }
                 return Self.report(
                     providerID: providerID, failure: .serverError,
-                    message: appText("O servidor do provedor falhou (\(status)). Tente de novo em instantes.", "The provider's server failed (\(status)). Try again in a moment."),
+                    message: interfaceAppText(#"O servidor do provedor falhou (\(status)). Tente de novo em instantes."#, #"The provider's server failed (\(status)). Try again in a moment."#, arguments: [#"\(status)"#: String(status)]),
                     httpStatus: status, checkedEndpoint: checkedEndpoint
                 )
             case .cancelled:
                 return Self.report(
                     providerID: providerID, failure: .cancelled,
-                    message: appText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
+                    message: interfaceAppText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
                 )
             case .decoding:
                 return Self.report(
                     providerID: providerID, failure: .decoding,
-                    message: localCatalog ? appText(
+                    message: localCatalog ? interfaceAppText(
                         "O endereço local não devolveu uma lista de modelos reconhecível. Não foi possível verificar o modelo.",
                         "The local address did not return a recognisable model list. The model could not be verified.")
-                        : appText("O provedor respondeu, mas num formato que o Lumiere não entende. Confira o modelo e o endereço.", "The provider responded, but in a format Lumiere doesn't understand. Check the model and the address."),
+                        : interfaceAppText("O provedor respondeu, mas num formato que o Lumiere não entende. Confira o modelo e o endereço.", "The provider responded, but in a format Lumiere doesn't understand. Check the model and the address."),
                     checkedEndpoint: checkedEndpoint
                 )
             default:
@@ -1166,7 +1177,7 @@ public struct ProviderConnectionTester: Sendable {
             case .cancelled:
                 return Self.report(
                     providerID: providerID, failure: .cancelled,
-                    message: appText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
+                    message: interfaceAppText("O teste foi cancelado.", "The test was canceled."), checkedEndpoint: checkedEndpoint
                 )
             default:
                 break
@@ -1175,13 +1186,13 @@ public struct ProviderConnectionTester: Sendable {
         // Fixed text only: transport error details can embed URLs, so never echo them.
         if localCatalog {
             return Self.report(providerID: providerID, failure: .unreachable,
-                message: appText("Não foi possível contactar o servidor local. Confirma que o Ollama ou o LM Studio está a correr e que o endereço está correto. Este teste dirige-se ao endereço local configurado.",
+                message: interfaceAppText("Não foi possível contactar o servidor local. Confirma que o Ollama ou o LM Studio está a correr e que o endereço está correto. Este teste dirige-se ao endereço local configurado.",
                                  "Could not reach the local server. Check that Ollama or LM Studio is running and the address is correct. This check targets the configured local address."),
                 checkedEndpoint: checkedEndpoint)
         }
         return Self.report(
             providerID: providerID, failure: .unreachable,
-            message: appText("Não conseguiu falar com o servidor. Confira o endereço do provedor e sua internet.", "Couldn't reach the server. Check the provider address and your internet connection."),
+            message: interfaceAppText("Não conseguiu falar com o servidor. Confira o endereço do provedor e sua internet.", "Couldn't reach the server. Check the provider address and your internet connection."),
             checkedEndpoint: checkedEndpoint
         )
     }
@@ -1190,13 +1201,13 @@ public struct ProviderConnectionTester: Sendable {
                                localCatalog: Bool) -> ProviderConnectionReport {
         if localCatalog {
             return Self.report(providerID: providerID, failure: .timeout,
-                message: appText("O servidor local demorou demasiado a responder. Confirma se está a correr e tenta novamente.",
+                message: interfaceAppText("O servidor local demorou demasiado a responder. Confirma se está a correr e tenta novamente.",
                                  "The local server took too long to respond. Check that it is running and try again."),
                 checkedEndpoint: checkedEndpoint)
         }
         return Self.report(
             providerID: providerID, failure: .timeout,
-            message: appText("O servidor demorou demais para responder. Tente de novo em instantes.", "The server took too long to respond. Try again in a moment."),
+            message: interfaceAppText("O servidor demorou demais para responder. Tente de novo em instantes.", "The server took too long to respond. Try again in a moment."),
             checkedEndpoint: checkedEndpoint
         )
     }
@@ -1289,6 +1300,7 @@ public struct ProviderConnectionTester: Sendable {
     struct ModelPage {
         var models: [ProviderModelInfo]
         var nextCursor: String?
+        var sawFilteredOutModels: Bool = false
     }
 
     /// Decodes a page and its pagination cursor for the provider `type`.
@@ -1311,7 +1323,16 @@ public struct ProviderConnectionTester: Sendable {
         default:
             break
         }
-        return ModelPage(models: models, nextCursor: cursor)
+        var sawFilteredOutModels = false
+        if type == .gemini, models.isEmpty,
+           let entries = object["models"] as? [[String: Any]],
+           entries.contains(where: { $0["supportedGenerationMethods"] is [String] }) {
+            sawFilteredOutModels = entries.contains { entry in
+                guard let rawID = (entry["id"] as? String) ?? (entry["name"] as? String) else { return false }
+                return !rawID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return ModelPage(models: models, nextCursor: cursor, sawFilteredOutModels: sawFilteredOutModels)
     }
 
     /// Parses OpenAI-style (`data`), Anthropic-style (`data`), Gemini-style (`models`)

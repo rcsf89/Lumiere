@@ -54,7 +54,7 @@ struct NewDocumentRetestLoopTests {
 
         #expect(run.executedVerbs.isEmpty)
         #expect(textEdit.openDocument == FakeTextEdit.ownersText)
-        #expect(run.shownErrors == [SpokenMessages.newItemNotCreated()])
+        #expect(run.shownErrors == [runtimeExpected(.newItemMissing, legacy: SpokenMessages.newItemNotCreated())])
         #expect(model.account.calls == 2)
         print("NEWDOC-TRACE \(#function) calls=\(model.account.calls) errors=\(run.shownErrors.count)")
     }
@@ -71,7 +71,7 @@ struct NewDocumentRetestLoopTests {
 
         #expect(run.executedVerbs == ["press"])
         #expect(textEdit.openDocument == FakeTextEdit.ownersText)
-        #expect(run.shownErrors == [SpokenMessages.newItemNotCreated()])
+        #expect(run.shownErrors == [runtimeExpected(.newItemMissing, legacy: SpokenMessages.newItemNotCreated())])
         print("NEWDOC-TRACE \(#function) verbs=\(run.executedVerbs)")
     }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "lumiere_interface_catalog.h"
 #include <cstdint>
 #include <string>
 
@@ -45,15 +46,15 @@ struct LumiereObjectiveProgress {
 
     const wchar_t* caption(int pillState) const {
         if (turn.empty()) return nullptr;
-        if (pillState == 8 && permitsCompletion()) return L"A\u00e7\u00e3o local conclu\u00edda";
+        if (pillState == 8 && permitsCompletion()) return lumiere_interface::text("0be593cb641650ec");
         if (sealed) return nullptr; // never relabel an unrelated later error/notice
         if (blocked && (pillState == 2 || pillState == 3 || pillState == 6 || pillState == 7))
-            return applied ? L"A\u00e7\u00e3o bloqueada; houve efeito local" : L"A\u00e7\u00e3o bloqueada";
+            return applied ? lumiere_interface::text("65a759c540e442b1") : lumiere_interface::text("36b87045db9f96ec");
         if (pillState == 2 || pillState == 3) {
-            if (incomplete) return L"Pedido em curso; a\u00e7\u00e3o por verificar";
-            if (applied) return pillState == 2 ? L"A pensar \u00b7 a\u00e7\u00e3o local aplicada"
-                                               : L"A trabalhar \u00b7 a\u00e7\u00e3o local aplicada";
-            return pillState == 2 ? L"A pensar \u00b7 pedido pendente" : L"A trabalhar \u00b7 pedido em curso";
+            if (incomplete) return lumiere_interface::text("0693a782e0617c83");
+            if (applied) return pillState == 2 ? lumiere_interface::text("06702ecf798bc476")
+                                               : lumiere_interface::text("d75d509fc0d755a1");
+            return pillState == 2 ? lumiere_interface::text("282c649df6c10917") : lumiere_interface::text("d4b365b9282f0afe");
         }
         return nullptr;
     }

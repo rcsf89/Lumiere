@@ -85,7 +85,7 @@ struct PlannerCannotTests {
 
         #expect(await harness.executor.executedSteps.isEmpty)
         let shown = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
-        #expect(shown == [SpokenMessages.plannerGaveNoAction()])
+        #expect(shown == [runtimeExpected(.plannerNoAction, legacy: SpokenMessages.plannerGaveNoAction())])
         #expect(!shown.contains("Não fiz nada dessa vez."))
         await harness.coordinator.stop()
     }

@@ -64,7 +64,7 @@ public extension ConfiguredProvider {
 /// Rules of the `chatGPTSubscription` type shared by the validator and the connection tester.
 enum ChatGPTSubscriptionSupport {
     static var signInMessagePtBR: String {
-        appText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider.")
+        interfaceAppText("Entre com o ChatGPT para usar este provedor.", "Sign in with ChatGPT to use this provider.")
     }
 
     /// The session may only go to OpenAI, and only this provider type may reference it: any other
@@ -96,6 +96,14 @@ enum ChatGPTSubscriptionSupport {
     }
 
     /// Replaces the generic "key" wording when the ChatGPT account was refused.
+    static func displayMessage(_ error: ChatGPTSubscriptionError) -> String {
+        #if os(Windows)
+        return error.interfaceMessage()
+        #else
+        return error.messagePtBR
+        #endif
+    }
+
     static func explaining(_ report: ProviderConnectionReport) -> ProviderConnectionReport {
         let error: ChatGPTSubscriptionError
         switch report.httpStatus {
@@ -106,7 +114,7 @@ enum ChatGPTSubscriptionSupport {
         }
         var explained = report
         explained.failure = failure(for: error)
-        explained.messagePtBR = error.messagePtBR
+        explained.messagePtBR = displayMessage(error)
         return explained
     }
 

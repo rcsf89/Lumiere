@@ -7,9 +7,13 @@ $assembly = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'Sourc
 $tester = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift')
 $guide = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'docs/lumiere/fornecedores-e-modelos.md')
 function Expect([bool]$Condition, [string]$Reason) { if (!$Condition) { throw $Reason } }
-$notice = [regex]::Match($native, 'e->settingsStatusText=ok \? "([^"]+)"')
+$catalog = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $root 'Sources/CWinNative/lumiere_interface_catalog.h')
+$notice = [regex]::Match($native, 'e->settingsStatusText=ok \? uiTextUtf8\("([^"]+)"\)')
 Expect $notice.Success 'The native success label, not the discarded callback message, must state the limits.'
-$label = $notice.Groups[1].Value
+$noticeId = $notice.Groups[1].Value
+$catMatch = [regex]::Match($catalog, '\{"' + [regex]::Escape($noticeId) + '",\s*\{L"([^"]+)"')
+Expect $catMatch.Success 'The native success catalog entry must exist with its PT-PT default.'
+$label = [regex]::Unescape($catMatch.Groups[1].Value)
 Expect ($label -match 'cat\u00e1logo' -and $label -match 'n\u00e3o valida subscri\u00e7\u00e3o, quota nem custos' -and $label -match 'Testa a liga\u00e7\u00e3o') 'Listing is not a successful Go entitlement or billing check.'
 Expect ($assembly.Contains($label)) 'The provider callback must communicate the same limits.'
 Expect ($tester -match 'Go verificado agora, sem gera\u00e7\u00e3o\. Custo zero n\u00e3o garantido; desliga \u00abUse balance\u00bb') 'Successful Go connection checks must not imply a guarantee of inference or future cost.'

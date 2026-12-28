@@ -274,4 +274,38 @@ int lumiere_win_session_connect_state(void) {
     }
 }
 
+// Use borrowed handles only: never open, switch to or request rights on a secure desktop.
+int lumiere_win_interactive_desktop(void) {
+    DWORD sessionId = 0;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &sessionId)) return 0;
+    LPWSTR buffer = nullptr;
+    DWORD size = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSSessionInfoEx,
+                                     &buffer, &size) || !buffer || size < sizeof(WTSINFOEXW)) {
+        if (buffer) WTSFreeMemory(buffer);
+        return 0;
+    }
+    const auto* info = reinterpret_cast<const WTSINFOEXW*>(buffer);
+    const bool live = info->Level == 1
+        && info->Data.WTSInfoExLevel1.SessionId == sessionId
+        && info->Data.WTSInfoExLevel1.SessionState == WTSActive
+        && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK;
+    WTSFreeMemory(buffer);
+    if (!live) return 0;
+
+    const auto named = [](HANDLE object, const wchar_t* expected) {
+        wchar_t name[32] = {};
+        DWORD used = 0;
+        return object && GetUserObjectInformationW(object, UOI_NAME, name, sizeof(name), &used)
+            && used >= sizeof(wchar_t) && used <= sizeof(name) && used % sizeof(wchar_t) == 0
+            && name[used / sizeof(wchar_t) - 1] == L'\0' && lstrcmpiW(name, expected) == 0;
+    };
+    HDESK desktop = GetThreadDesktop(GetCurrentThreadId());
+    if (!named(GetProcessWindowStation(), L"WinSta0") || !named(desktop, L"Default")) return 0;
+    BOOL receivesInput = FALSE;
+    DWORD used = 0;
+    return GetUserObjectInformationW(desktop, UOI_IO, &receivesInput, sizeof(receivesInput), &used)
+        && used == sizeof(receivesInput) && receivesInput != FALSE ? 1 : 0;
+}
+
 } // extern "C"

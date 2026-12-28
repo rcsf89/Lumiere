@@ -569,6 +569,11 @@ public struct OnboardingStateStore: Sendable {
     }
 
     public func save(_ state: OnboardingState) throws {
+        try save(state, observeWrite: { _ in })
+    }
+
+    // QA can observe the last write stage; do not retry, mask, or log private state.
+    func save(_ state: OnboardingState, observeWrite: (SecureFileStorage.WriteStage) -> Void) throws {
         try OnboardingStateValidator.validate(state)
 
         let encoder = JSONEncoder()
@@ -578,7 +583,8 @@ public struct OnboardingStateStore: Sendable {
         // Defense in depth: verify encoded bytes pass strict decoding and secret heuristics before touching disk.
         _ = try Self.decode(data)
 
-        try SecureFileStorage.writeAtomically(data, to: fileURL, errorLabel: "onboarding state")
+        try SecureFileStorage.writeAtomically(data, to: fileURL, errorLabel: "onboarding state",
+                                              observeStage: observeWrite)
     }
 }
 

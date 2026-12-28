@@ -166,7 +166,7 @@ struct ContinuousLoopCoordinatorTests {
         let status = await harness.coordinator.continuousRun
         #expect(status?.detail == SpokenMessages.continuousScrolling())
         #expect(status?.listeningForStop == true)
-        #expect(await harness.overlay.states.contains { $0.0 == .acting && $0.1 == SpokenMessages.continuousScrolling() })
+        #expect(await harness.overlay.states.contains { $0.0 == .acting && $0.1 == runtimeExpected(.scroll, legacy: SpokenMessages.continuousScrolling()) })
         // The request microphone is not left open while the stop-only one listens.
         #expect(await harness.voice.stopListeningCount >= 1)
 
@@ -221,7 +221,7 @@ struct ContinuousLoopCoordinatorTests {
         await harness.listener.loseListening()
         #expect(await harness.runUntilDone(turn))
         #expect(await harness.overlay.states.contains {
-            $0.0 == .error && $0.1 == SpokenMessages.continuousListeningLost()
+            $0.0 == .error && $0.1 == runtimeExpected(.lostListening, legacy: SpokenMessages.continuousListeningLost())
         })
         #expect(await !harness.listener.isOpen)
         #expect(await harness.runCleared())

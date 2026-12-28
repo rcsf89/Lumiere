@@ -23,6 +23,20 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
     /// Claude Code refused this request (an unknown model, for example); repeating it cannot help.
     case requestRejected
 
+    /// Windows interface presentation only; never used to classify provider responses.
+    public func interfaceMessage(language: InterfaceLanguage = .current()) -> String {
+        return switch self {
+        case .riskNotAccepted: InterfaceText.localized("Para usares a subscrição do Claude, confirma primeiro o aviso nas Definições › Fornecedores.", language: language)
+        case .notInstalled: InterfaceText.localized("O Claude Code não está instalado. Consulta as instruções oficiais em claude.com/claude-code antes de o instalares; tenta depois novamente.", language: language)
+        case .signInRequired: InterfaceText.localized("O Claude Code não tem sessão iniciada. Abre o Terminal, executa claude e inicia sessão na tua conta.", language: language)
+        case .usageLimitReached: InterfaceText.localized("Atingiste o limite de utilização do plano Claude. Espera que o limite seja reposto ou escolhe outro fornecedor.", language: language)
+        case .temporarilyUnavailable: InterfaceText.localized("O Claude está indisponível. Tenta novamente daqui a pouco.", language: language)
+        case .processEnded: InterfaceText.localized("O Claude Code terminou antes de concluir a resposta. Tenta novamente.", language: language)
+        case .incompleteResponse: InterfaceText.localized("O Claude interrompeu a resposta antes do fim. Tenta novamente.", language: language)
+        case .requestRejected: InterfaceText.localized("O Claude Code recusou o pedido. Confirma o modelo escolhido em Definições › Fornecedores.", language: language)
+        }
+    }
+
     /// Message for the pill and the settings, in the system language (Portuguese or English).
     public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         let pt = preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
@@ -82,5 +96,11 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
 extension ClaudeCodeError: LocalizedError, CustomStringConvertible {
     /// The session loop shows errors it does not know through `String(describing:)`.
     public var description: String { message() }
-    public var errorDescription: String? { message() }
+    public var errorDescription: String? {
+        #if os(Windows)
+        interfaceMessage()
+        #else
+        message()
+        #endif
+    }
 }

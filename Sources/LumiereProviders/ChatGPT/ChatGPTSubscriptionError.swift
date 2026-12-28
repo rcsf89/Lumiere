@@ -35,6 +35,31 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
     // Invariant: static compile-time URL literal.
     public static let eligibilityURL = URL(string: "https://help.openai.com/articles/20001542")!
 
+    /// Windows interface presentation only; never used to classify provider responses.
+    public func interfaceMessage(language: InterfaceLanguage = .current()) -> String {
+        switch self {
+        case .signInRequired:
+            return InterfaceText.localized("Sign in with ChatGPT again.", language: language)
+        case .planUseNotGranted:
+            return InterfaceText.localized("You signed in, but you didn't allow the use of your ChatGPT plan. Sign in again and accept that permission.", language: language)
+        case .planNotEligible:
+            return InterfaceText.localized("ChatGPT doesn't allow plan use for this account. Check your plan, workspace, and region, or use an API key.", language: language)
+        case .usageLimitReached:
+            return InterfaceText.localized("You've reached your ChatGPT usage limit. Check the limits for your plan and for this app in ChatGPT's usage settings.", language: language)
+        case .temporarilyUnavailable:
+            return InterfaceText.localized("ChatGPT is unavailable right now. Try again in a moment.", language: language)
+        case .incompleteResponse, .cutResponse:
+            return InterfaceText.localized("ChatGPT stopped the answer before the end. Try again.", language: language)
+        case let .requestRejected(status, reason):
+            if let reason {
+                return InterfaceText.formatted(#"ChatGPT rejected the request (\(status)): \(reason)"#, arguments: [#"\(status)"#: String(status), #"\(reason)"#: reason], language: language)
+            }
+            return InterfaceText.formatted(#"ChatGPT rejected the request (\(status)). Check the selected model."#, arguments: [#"\(status)"#: String(status)], language: language)
+        case .storageFailed:
+            return InterfaceText.localized("Não foi possível aceder à sessão guardada. Tenta novamente.", language: language)
+        }
+    }
+
     /// Ready-to-show message in the person's language.
     public var messagePtBR: String {
         switch self {
@@ -141,5 +166,11 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
 extension ChatGPTSubscriptionError: LocalizedError, CustomStringConvertible {
     /// The session loop shows errors it does not know through `String(describing:)`.
     public var description: String { messagePtBR }
-    public var errorDescription: String? { messagePtBR }
+    public var errorDescription: String? {
+        #if os(Windows)
+        interfaceMessage()
+        #else
+        messagePtBR
+        #endif
+    }
 }

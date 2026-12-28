@@ -21,6 +21,23 @@ struct SubscriptionConsentAndCredentialTests {
         #expect(ConfirmationQuestion.cut(text, limit: 6) == "••••")
     }
 
+    @Test func localizedPaidNoticeAndTermsRemainSeparate() throws {
+        let title = "Subscribe · £4.99/month"
+        let button = ScreenElement(id: ElementID(rawValue: "example"), role: .button, rawRole: "AXButton", label: title, app: app)
+        let context = SafetyContext(target: TargetContext(app: app, element: button), now: Date())
+        let action = Action.click(target: .element(button.id), button: .left, count: 1)
+        let step = ActionStep(id: UUID(), action: action, origin: .fastPath)
+        let before = SafetyGate().evaluate(step: step, context: context, taint: .clean, asksBefore: [], requestText: "Segue o canal")
+        for lang in InterfaceLanguage.allCases {
+            let shown = ConfirmationQuestion.interfaceText(for: action, context: context, language: lang)
+            #expect(shown.hasPrefix(InterfaceText.localized("This subscription may incur a charge. ", language: lang)))
+            #expect(shown.contains(title))
+        }
+        let after = SafetyGate().evaluate(step: step, context: context, taint: .clean, asksBefore: [], requestText: "Segue o canal")
+        #expect(before == after)
+        #expect(after.verdict == .confirm && !after.voiceConfirmationAllowed && !after.sessionRememberAllowed)
+    }
+
     @Test func ordinaryTextSurvives() {
         #expect(ConfirmationQuestion.cut("Alterar a palavra-passe", limit: 30) == "Alterar a palavra-passe")
     }

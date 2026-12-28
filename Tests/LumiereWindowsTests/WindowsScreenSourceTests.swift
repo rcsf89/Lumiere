@@ -19,6 +19,29 @@ struct WindowsScreenSourceTests {
         )
     }
 
+    @Test("An interrupted or stale encoded candidate is never returned, even on the last attempt")
+    func staleEncodedCandidateIsDiscardedOnEveryAttempt() throws {
+        for _ in 1...3 {
+            var authorised = true
+            var encoded = 0
+            let verify = { if !authorised { throw InputDispatchRefusal.windowChanged } }
+            #expect(throws: InputDispatchRefusal.windowChanged) {
+                try WindowsScopeSelection.encoded({
+                    encoded += 1
+                    authorised = false
+                    return Data([0xA1])
+                }, verify: verify)
+            }
+            #expect(encoded == 1)
+        }
+        var encoded = false
+        #expect(throws: InputDispatchRefusal.hostUnavailable) {
+            try WindowsScopeSelection.encoded({ encoded = true }, verify: { throw InputDispatchRefusal.hostUnavailable })
+        }
+        #expect(!encoded)
+        #expect(try WindowsScopeSelection.encoded({ 42 }, verify: {}) == 42)
+    }
+
     @Test("displays returns at least one positive-size display with a main")
     func displays() async throws {
         let displays = try await WindowsScreenSource().displays()

@@ -65,50 +65,107 @@ struct WindowsReadOnlyGuideTests {
         #expect(WindowsReadOnlyGuide.resolve(request, in: tree(nodes + nodes), scope: scope) == .unavailable)
     }
 
-    private final class FakeProvider: @unchecked Sendable {
+    // Virtual monotonic time controls the deadline, not the host scheduler.
+    // The test waits asynchronously for explicit worker events. Only the fake
+    // native provider blocks, on a dedicated test thread, as a COM call might.
+    private final class Fixture: @unchecked Sendable {
+        typealias Job = WindowsSnapshotReadLane.Job
         private let lock = NSLock()
-        private var _calls = 0
-        let release = DispatchSemaphore(value: 0)
-        var calls: Int { lock.withLock { _calls } }
-        func blocked() -> Int {
-            lock.withLock { _calls += 1 }
-            _ = release.wait(timeout: .now() + .seconds(8))
-            return 91  // a late result, not for the cancelled/timed-out caller
+        private var calls = 0
+        private var time = DispatchTime(uptimeNanoseconds: 1_000)
+        private var alarm: (DispatchTime, Job)?
+        private let gate = DispatchSemaphore(value: 0)
+        let started = AsyncStream<Void>.makeStream()
+        let returned = AsyncStream<Void>.makeStream()
+        var count: Int { lock.withLock { calls } }
+
+        func lane(beforeWorker: @escaping Job = {}) -> WindowsSnapshotReadLane {
+            WindowsSnapshotReadLane(runtime: .init(now: { [self] in lock.withLock { time } },
+                arm: { [self] target, fire in lock.withLock { alarm = (target, fire) } },
+                enqueue: { [self] job in
+                    Thread.detachNewThread { [self] in beforeWorker(); job(); returned.continuation.yield(()) }
+                }))
         }
-        func waitForStart() async throws {
-            let end = ContinuousClock.now.advanced(by: .seconds(3))
-            while calls == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-            try #require(calls == 1)
+        func blocked() -> Int {
+            lock.withLock { calls += 1 }
+            started.continuation.yield(())
+            gate.wait()
+            return 91 // must never reach the caller after Stop or deadline
+        }
+        func unexpectedRead() -> Int { lock.withLock { calls += 1 }; return 0 }
+        func release() { gate.signal() }
+        func reachDeadline(deliverAlarm: Bool) throws {
+            let fire: Job? = lock.withLock {
+                guard let (deadline, action) = alarm else { return nil }
+                time = deadline
+                alarm = nil
+                return action
+            }
+            let action = try #require(fire)
+            if deliverAlarm { action() }
+        }
+        func wait(_ stream: AsyncStream<Void>) async throws {
+            var iterator = stream.makeAsyncIterator()
+            let event: Void? = await iterator.next()
+            try #require(event != nil)
         }
     }
 
-    @Test func stopDoesNotWaitForANonCooperativeProviderOrQueueAnotherRead() async throws {
-        let lane = WindowsSnapshotReadLane(), provider = FakeProvider()
-        defer { provider.release.signal() }
-        let pending = Task { try await lane.read(within: .seconds(5)) { provider.blocked() } }
-        try await provider.waitForStart()
+    @Test(.timeLimit(.minutes(1))) func stopDoesNotWaitForANonCooperativeProviderOrQueueAnotherRead() async throws {
+        let fixture = Fixture(), lane = fixture.lane()
+        defer { fixture.release() }
+        let pending = Task { try await lane.read { fixture.blocked() } }
+        defer { pending.cancel() }
+        try await fixture.wait(fixture.started.stream)
         pending.cancel()
         await #expect(throws: CancellationError.self) { _ = try await pending.value }
-        await #expect(throws: WindowsSnapshotReadLane.Failure.occupied) { _ = try await lane.read { provider.blocked() } }
-        #expect(provider.calls == 1)
+        await #expect(throws: WindowsSnapshotReadLane.Failure.occupied) { _ = try await lane.read { fixture.unexpectedRead() } }
+        #expect(fixture.count == 1)
     }
 
-    @Test func timeoutDoesNotRecycleLaneUntilActualNativeReadReturns() async throws {
-        let lane = WindowsSnapshotReadLane(), provider = FakeProvider()
-        defer { provider.release.signal() }
-        let pending = Task { try await lane.read(within: .milliseconds(600)) { provider.blocked() } }
-        try await provider.waitForStart()
+    @Test(.timeLimit(.minutes(1))) func timeoutDoesNotRecycleLaneUntilActualNativeReadReturns() async throws {
+        let fixture = Fixture(), lane = fixture.lane()
+        defer { fixture.release() }
+        let pending = Task { try await lane.read { fixture.blocked() } }
+        defer { pending.cancel() }
+        try await fixture.wait(fixture.started.stream)
+        try fixture.reachDeadline(deliverAlarm: true)
         await #expect(throws: WindowsSnapshotReadLane.Failure.deadline) { _ = try await pending.value }
-        await #expect(throws: WindowsSnapshotReadLane.Failure.occupied) { _ = try await lane.read { provider.blocked() } }
-        #expect(provider.calls == 1)
-        provider.release.signal()
-        var result: Int?
-        let end = ContinuousClock.now.advanced(by: .seconds(3))
-        repeat {
-            do { result = try await lane.read { 29 } } catch WindowsSnapshotReadLane.Failure.occupied {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-        } while result == nil && ContinuousClock.now < end
-        #expect(result == 29)
+        await #expect(throws: WindowsSnapshotReadLane.Failure.occupied) { _ = try await lane.read { fixture.unexpectedRead() } }
+        #expect(fixture.count == 1)
+        fixture.release()
+        try await fixture.wait(fixture.returned.stream)
+        let next = try await lane.read { 29 }
+        #expect(next == 29)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func expiryBeforeWorkerAdmissionSkipsNativeRead() async throws {
+        let fixture = Fixture(), canProceed = DispatchSemaphore(value: 0)
+        let scheduled = AsyncStream<Void>.makeStream()
+        let lane = fixture.lane(beforeWorker: {
+            scheduled.continuation.yield(())
+            canProceed.wait()
+        })
+        defer { canProceed.signal() }
+        let pending = Task { try await lane.read { fixture.unexpectedRead() } }
+        defer { pending.cancel() }
+        try await fixture.wait(scheduled.stream)
+        try fixture.reachDeadline(deliverAlarm: true)
+        await #expect(throws: WindowsSnapshotReadLane.Failure.deadline) { _ = try await pending.value }
+        canProceed.signal()
+        try await fixture.wait(fixture.returned.stream)
+        #expect(fixture.count == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func staleNativeResultIsRejectedEvenWhenTimerDeliveryIsLate() async throws {
+        let fixture = Fixture(), lane = fixture.lane()
+        defer { fixture.release() }
+        let pending = Task { try await lane.read { fixture.blocked() } }
+        defer { pending.cancel() }
+        try await fixture.wait(fixture.started.stream)
+        try fixture.reachDeadline(deliverAlarm: false)
+        fixture.release()
+        await #expect(throws: WindowsSnapshotReadLane.Failure.deadline) { _ = try await pending.value }
+        #expect(fixture.count == 1)
     }
 }

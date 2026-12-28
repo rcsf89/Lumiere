@@ -53,7 +53,7 @@ struct TextModelRetryLoopTests {
         #expect(calls.lines.last?.contains("provider=gemini") == true)
         #expect(calls.lines.last?.contains("outcome=finished") == true)
         let thinking = await harness.overlay.states.filter { $0.0 == .thinking }.compactMap(\.1)
-        #expect(thinking.contains(TextModelRetry.retryingMessage()))
+        #expect(thinking.contains(runtimeExpected(.retrying, legacy: TextModelRetry.retryingMessage())))
         #expect(await harness.overlay.states.filter { $0.0 == .error }.isEmpty)
         #expect(log.lines.contains { $0.contains("first text late attempt=1; new try attempt=2 kind=timeout-firstText") })
         #expect(!(log.lines + calls.lines).contains { $0.contains("documento") || $0.contains("TextEdit") })
@@ -135,7 +135,7 @@ struct TextModelRetryLoopTests {
         #expect(await executor.executedSteps.map(\.id) == [step.id])
         #expect(log.lines.contains { $0.contains("late after 1 step(s) of this answer; no new try") })
         let thinking = await harness.overlay.states.filter { $0.0 == .thinking }.compactMap(\.1)
-        #expect(!thinking.contains(TextModelRetry.retryingMessage()))
+        #expect(!thinking.contains(runtimeExpected(.retrying, legacy: TextModelRetry.retryingMessage())))
         await harness.coordinator.stop()
     }
 
@@ -165,7 +165,7 @@ struct TextModelRetryLoopTests {
         #expect(quebraGalho.writingCount == 1)
         #expect(gemini.writingCount == 1)
         #expect(run.lines.contains { $0.contains("direct write late attempt=1; new try attempt=2") })
-        #expect(run.details.contains(TextModelRetry.retryingMessage()))
+        #expect(run.details.contains(runtimeExpected(.retrying, legacy: TextModelRetry.retryingMessage())))
         #expect(run.errors.isEmpty)
     }
 

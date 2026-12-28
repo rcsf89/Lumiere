@@ -63,22 +63,22 @@ struct ProviderGroupsTests {
         #expect(sections.map(\.group) == [.decision, .text, .voice])
 
         let decision = sections[0]
-        #expect(decision.title == appText("Decisão", "Decision"))
+        #expect(decision.title == runtimeExpected(.decision, legacy: appText("Decisão", "Decision")))
         #expect(decision.isRequired == true)
-        #expect(decision.explanation.contains(appText("torna o app funcional", "makes the app work")))
+        #expect(decision.explanation.contains(runtimeExpected(.decisionHelp, legacy: appText("torna o app funcional", "makes the app work"))))
         #expect(decision.entries.map { $0.provider.id.rawValue } == ["jev", "gemini-decision"])
         #expect(decision.entries[0].role == .primary)
         #expect(decision.entries[0].isPrimary == true)
         #expect(decision.entries[1].role == .reserve)
 
         let text = sections[1]
-        #expect(text.title == appText("Texto", "Text"))
+        #expect(text.title == runtimeExpected(.text, legacy: appText("Texto", "Text")))
         #expect(text.isRequired == false)
         #expect(text.entries.map { $0.provider.id.rawValue } == ["anthropic", "openai", "gemini", "openrouter", "ollama", "lmstudio"])
         #expect(text.entries[0].isPrimary == true)
 
         let voice = sections[2]
-        #expect(voice.title == appText("Voz", "Voice"))
+        #expect(voice.title == runtimeExpected(.voice, legacy: appText("Voz", "Voice")))
         #expect(voice.isRequired == false)
         #expect(voice.entries.map { $0.provider.id.rawValue } == ["apple-speech"])
     }
@@ -288,7 +288,7 @@ struct ProviderGroupsTests {
         try await secrets.setSecret(Secret(fakeKey), for: quebra.secretRef!)
 
         let store = ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json"))
-        try store.save(config)
+        try observeQAStorageWrite { try store.save(config, observeWrite: $0) }
 
         let written = try String(contentsOf: store.fileURL, encoding: .utf8)
         #expect(!written.contains(fakeKey))

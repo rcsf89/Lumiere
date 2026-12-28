@@ -92,7 +92,9 @@ struct WindowsInvocationComposerPolicyTests {
 
     @Test func hintAndFocusOutlineAreVisible() throws {
         let ui = try repoText("Sources/CWinNative/win_ui.cpp")
-        #expect(ui.contains(#"L"Enter envia \u00b7 Shift+Enter linha nova \u00b7 Esc fecha""#))
+        let catalog = try repoText("Sources/CWinNative/lumiere_interface_catalog.h")
+        #expect(ui.contains(#"uiText("f7fcb9b2978b3731")"#))
+        #expect(catalog.contains(#"{"f7fcb9b2978b3731", {L"Enter envia \u00b7 Shift+Enter linha nova \u00b7 Esc fecha""#))
         #expect(ui.contains("GetFocus() == eng->invocationEdit"))
         #expect(ui.contains("roundRectPath(focusPath, focusRect"))
         #expect(ui.contains("COLOR_HIGHLIGHT"))
@@ -100,13 +102,17 @@ struct WindowsInvocationComposerPolicyTests {
 
     @Test func riskBadgeShowsPortugueseLabelNotWireValue() throws {
         let ui = try repoText("Sources/CWinNative/win_ui.cpp")
-        #expect(ui.contains("std::wstring visibleRiskLabel(const std::string& wire)"))
-        #expect(ui.contains(#"return L"M\u00c9DIO";"#))
-        #expect(ui.contains(#"return L"BLOQUEADO";"#))
-        #expect(ui.contains(#"return L"N\u00c3O INDICADO";"#))
+        let catalog = try repoText("Sources/CWinNative/lumiere_interface_catalog.h")
+        #expect(ui.contains("std::wstring visibleRiskLabel(const std::string& wire, int language)"))
+        #expect(ui.contains(#"return uiTextFor("490992804788dbc0", language);"#))
+        #expect(ui.contains(#"return uiTextFor("52fc523baf24cb46", language);"#))
+        #expect(ui.contains(#"return uiTextFor("cf12bc7a386a4aec", language);"#))
+        #expect(catalog.contains(#"{"490992804788dbc0", {L"M\u00c9DIO""#))
+        #expect(catalog.contains(#"{"52fc523baf24cb46", {L"BLOQUEADO""#))
+        #expect(catalog.contains(#"{"cf12bc7a386a4aec", {L"N\u00c3O INDICADO""#))
         // Both layout measurement and badge painting use the visible label;
         // the raw wire value is never upper-cased onto the card.
-        #expect(ui.components(separatedBy: "visibleRiskLabel(e->confirmRisk)").count == 3)
+        #expect(ui.components(separatedBy: "visibleRiskLabel(e->confirmRisk, e->confirmLanguage)").count == 3)
         #expect(!ui.contains(#"risk.find(L"HIGH")"#))
         #expect(!ui.contains(#"risk.find(L"LOW")"#))
         // Confirmation policy still keys off the untouched wire value.

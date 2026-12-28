@@ -31,7 +31,7 @@ Expect ($gate.Contains('!closed && sessionAvailable && active.contains(ticket.id
 Expect ($shell.Contains('submitText(text, admission: activation, objectiveAdmission: objectiveAdmission)') -and $shell.Contains('toggleListening(admission: activation)')) 'Pass the shell ticket into text and voice entry.'
 Expect ($shell.Contains('runReal(.stop, create: false)')) 'Explicit Stop must never create a session.'
 $settings = Section $shell 'case .openSettings(let requestID, let onboarding):' 'case .quitRequested:'
-Expect (([regex]::Matches($settings,'guard activation.isCurrent else \{ return false \}')).Count -eq 6) 'Recheck at settings and confirmation closure entry, not as a transaction fence.'
+Expect (([regex]::Matches($settings,'guard activation\.isCurrent(?:, let assembly)? else \{ (?:reconcile\(\); )?return false \}')).Count -eq 6) 'Recheck at settings and confirmation closure entry, not as a transaction fence.'
 Expect ($settings -match '(?s)await assembly.settingsStateJSON\(\)\s*guard activation.isCurrent else \{ return false \}\s*host.showSettings') 'Do not present delayed settings state when its admission is stale.'
 
 $capture = Section $assembly 'private func activationEpoch(' '/// Clears the microphone'

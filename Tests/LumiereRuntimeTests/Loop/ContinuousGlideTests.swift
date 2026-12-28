@@ -179,8 +179,13 @@ struct ContinuousGlideTests {
         })
         let turn = harness.start()
         let overlay = harness.overlay
+        #if os(Windows)
+        let expectedEnded = InterfaceText.localized("Cheguei ao fim da página")
+        #else
+        let expectedEnded = SpokenMessages.continuousScrollEnded(up: false)
+        #endif
         #expect(await harness.run {
-            await overlay.states.contains { $0.0 == .acting && $0.1 == SpokenMessages.continuousScrollEnded(up: false) }
+            await overlay.states.contains { $0.0 == .acting && $0.1 == expectedEnded }
         })
         await turn.value
         #expect(harness.time.elapsed < .seconds(10))

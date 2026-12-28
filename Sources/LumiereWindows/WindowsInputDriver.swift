@@ -327,15 +327,18 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
             let keys = try pressInputs(combo, agentTag: agentTag)
             try authorize(pointer: false)
-            try send(keys)
+            let textBoundary = combo.modifiers.isEmpty && ["return", "enter", "tab"].contains(combo.key.lowercased())
+            try send(keys, text: textBoundary)
         case let .typeText(text):
+            let units = text.utf16.count
+            guard units <= Int(UInt32.max) / 2 else { throw TextInsertionError.inputRefused }
             var inputs: [INPUT] = []
-            inputs.reserveCapacity(text.utf16.count * 2)
+            inputs.reserveCapacity(units * 2)
             for unit in text.utf16 {
                 inputs.append(unicodeInput(unit, keyUp: false, agentTag: agentTag))
                 inputs.append(unicodeInput(unit, keyUp: true, agentTag: agentTag))
             }
-            if !inputs.isEmpty { try authorize(pointer: false); try send(inputs) }
+            if !inputs.isEmpty { try authorize(pointer: false); try send(inputs, text: true) }
         }
     }
 
@@ -363,12 +366,24 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         return Int32(min(max(value, -2_000_000_000), 2_000_000_000))
     }
 
-    private static func send(_ inputs: [INPUT]) throws {
+    /// These are counts of INPUT events, not Swift characters or proof that a field kept the text.
+    /// Never derive a suffix or emit synthetic recovery keys from a partial UTF-16 batch.
+    static func checkTextDispatch(requested: Int, accepted: UInt32) throws {
+        guard requested > 0 else { throw TextInsertionError.inputRefused }
+        if accepted == 0 { throw TextInsertionError.inputRefused }
+        guard UInt64(accepted) == UInt64(requested) else { throw TextInsertionError.effectUnconfirmed }
+    }
+
+    private static func send(_ inputs: [INPUT], text: Bool = false) throws {
         guard !inputs.isEmpty else { return }
         var inputs = inputs
         let count = inputs.count
         let sent = inputs.withUnsafeMutableBufferPointer { buffer in
             SendInput(UINT(count), buffer.baseAddress, Int32(MemoryLayout<INPUT>.size))
+        }
+        if text {
+            try checkTextDispatch(requested: count, accepted: sent)
+            return
         }
         guard sent == UINT(inputs.count) else {
             throw LumiereError.system(operation: "input.sendInput", code: lastWin32Error())

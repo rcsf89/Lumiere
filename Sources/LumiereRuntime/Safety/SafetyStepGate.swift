@@ -170,6 +170,17 @@ public struct SafetyStepGate: StepGate {
 
     /// Maps the loop' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
     public func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
+        await evaluate(step: step, input: Self.input(for: context))
+    }
+
+    /// The UI may request visual copy alongside the ordinary decision. Neither values
+    /// nor translated words are fed back into evaluation, voice or the journal.
+    func evaluateForInterface(step: ActionStep, context: StepGateContext, language: InterfaceLanguage) async
+        -> (decision: StepGateDecision, visualConfirmation: String?) {
+        await evaluateOnce(step: step, input: Self.input(for: context), visualLanguage: language)
+    }
+
+    private static func input(for context: StepGateContext) -> SafetyStepGateInput {
         let metadata = ObservationMetadata(
             focusedApp: context.focusedApp,
             focusedElement: context.focusedElement,
@@ -208,7 +219,7 @@ public struct SafetyStepGate: StepGate {
         )
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
         input.followsSensitiveApplication = context.followsSensitiveApplication
-        return await evaluate(step: step, input: input)
+        return input
     }
 
     /// Whether a page holds `element`; true too when nothing in the snapshot holds it, since then nobody knows.
@@ -226,6 +237,11 @@ public struct SafetyStepGate: StepGate {
 
     /// Evaluates one step against the decided raw-fact input shape.
     public func evaluate(step: ActionStep, input: SafetyStepGateInput) async -> StepGateDecision {
+        await evaluateOnce(step: step, input: input, visualLanguage: nil).decision
+    }
+
+    private func evaluateOnce(step: ActionStep, input: SafetyStepGateInput, visualLanguage: InterfaceLanguage?) async
+        -> (decision: StepGateDecision, visualConfirmation: String?) {
         // 1. Ingestion and injection evidence is recorded before the taint read, so this very
         //    evaluation already sees a poisoned screen or a prompt built from screen text.
         //    Both recordings are monotonic and idempotent.
@@ -392,24 +408,33 @@ public struct SafetyStepGate: StepGate {
         }
         switch evaluation.verdict {
         case .allow:
-            return .allow
+            return (.allow, nil)
         case .confirm:
             let request = requestFactory.makeRequest(step: step, evaluation: evaluation, now: input.now)
             let terms = input.expectedConfirmationTerms.isEmpty
                 ? Self.derivedConfirmationTerms(for: evaluation)
                 : input.expectedConfirmationTerms
-            return .confirm(
+            let decision = StepGateDecision.confirm(
                 request: redacted(request),
                 evaluation: evaluation,
                 voiceConfirmationAllowed: evaluation.voiceConfirmationAllowed,
                 expectedTerms: terms
             )
+            // Only render a second version if the gate's *entire* original question is
+            // exactly the stock template. Never drop custom warnings, terms or context.
+            guard let visualLanguage,
+                  evaluation.summary == ConfirmationQuestion.text(for: step.action, context: safetyContext)
+            else { return (decision, nil) }
+            let question = ConfirmationQuestion.interfaceText(for: step.action, context: safetyContext, language: visualLanguage)
+            let safe = redactor.redactText(question).text
+            guard !safe.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, safe != "…" else { return (decision, nil) }
+            return (decision, safe)
         case .block:
             // The person reads this (pill, voice, journal): say what happened, not the gate's technical label.
             let message = SafetyBlockMessage.message(
                 for: evaluation, step: step, applicationDisplayName: input.resolvedApplicationDisplayName,
                 preferredLanguages: SpeechLanguage.preferredReplyLanguages())
-            return .block(reason: redactor.redactText(message).text)
+            return (.block(reason: redactor.redactText(message).text), nil)
         }
     }
 

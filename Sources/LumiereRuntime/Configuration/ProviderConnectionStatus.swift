@@ -62,9 +62,9 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
     /// Short badge text in the person's language.
     public var labelPtBR: String {
         switch state {
-        case .keySaved: return appText("Chave salva", "Key saved")
-        case .verified: return appText("Testado e funcionando", "Tested and working")
-        case .failed: return appText("Falhou no último teste", "Failed the last test")
+        case .keySaved: return interfaceAppText("Chave salva", "Key saved")
+        case .verified: return interfaceAppText("Testado e funcionando", "Tested and working")
+        case .failed: return interfaceAppText("Falhou no último teste", "Failed the last test")
         }
     }
 
@@ -72,26 +72,26 @@ public struct ProviderConnectionStatus: Hashable, Sendable {
     public var detailPtBR: String? {
         switch state {
         case .keySaved:
-            return appText("A chave está guardada, mas ainda não foi testada.", "The key is saved but hasn't been tested yet.")
+            return interfaceAppText("A chave está guardada, mas ainda não foi testada.", "The key is saved but hasn't been tested yet.")
         case .verified:
             switch code {
-            case "paid_call_ok": return appText("Funcionou numa chamada real.", "It worked in a real call.")
-            case "local_only": return appText("Roda no próprio Mac.", "Runs on your Mac.")
-            default: return appText("A conexão respondeu.", "The connection responded.")
+            case "paid_call_ok": return interfaceAppText("Funcionou numa chamada real.", "It worked in a real call.")
+            case "local_only": return interfaceAppText("Roda no próprio Mac.", "Runs on your Mac.")
+            default: return interfaceAppText("A conexão respondeu.", "The connection responded.")
             }
         case .failed:
             switch code {
-            case "rejected_key": return appText("O provedor recusou a chave.", "The provider rejected the key.")
-            case "insufficient_balance": return appText("Sem saldo no provedor.", "No balance with the provider.")
-            case "request_rejected": return appText("O provedor recusou o pedido de teste.", "The provider rejected the test request.")
-            case "rate_limited": return appText("O provedor pediu para esperar. Tente de novo.", "The provider asked to wait. Try again.")
-            case "server_error": return appText("O servidor do provedor falhou. Tente de novo.", "The provider's server failed. Try again.")
-            case "timeout": return appText("O provedor demorou demais para responder.", "The provider took too long to respond.")
-            case "unreachable": return appText("Não foi possível falar com o servidor.", "Couldn't reach the server.")
-            case "endpoint_not_found": return appText("O endereço do provedor não foi encontrado.", "The provider's address wasn't found.")
-            case "invalid_configuration": return appText("A configuração do provedor está inválida.", "The provider's settings are invalid.")
-            case "missing_secret": return appText("Falta a chave.", "The key is missing.")
-            default: return appText("O teste não passou.", "The test didn't pass.")
+            case "rejected_key": return interfaceAppText("O provedor recusou a chave.", "The provider rejected the key.")
+            case "insufficient_balance": return interfaceAppText("Sem saldo no provedor.", "No balance with the provider.")
+            case "request_rejected": return interfaceAppText("O provedor recusou o pedido de teste.", "The provider rejected the test request.")
+            case "rate_limited": return interfaceAppText("O provedor pediu para esperar. Tente de novo.", "The provider asked to wait. Try again.")
+            case "server_error": return interfaceAppText("O servidor do provedor falhou. Tente de novo.", "The provider's server failed. Try again.")
+            case "timeout": return interfaceAppText("O provedor demorou demais para responder.", "The provider took too long to respond.")
+            case "unreachable": return interfaceAppText("Não foi possível falar com o servidor.", "Couldn't reach the server.")
+            case "endpoint_not_found": return interfaceAppText("O endereço do provedor não foi encontrado.", "The provider's address wasn't found.")
+            case "invalid_configuration": return interfaceAppText("A configuração do provedor está inválida.", "The provider's settings are invalid.")
+            case "missing_secret": return interfaceAppText("Falta a chave.", "The key is missing.")
+            default: return interfaceAppText("O teste não passou.", "The test didn't pass.")
             }
         }
     }
@@ -104,10 +104,10 @@ public extension ProviderConnectionStatus {
     /// Other providers keep `labelPtBR`.
     func labelPtBR(for entry: ConfiguredProvider, account: ChatGPTAccountState) -> String {
         guard entry.type == .chatGPTSubscription else { return labelPtBR }
-        if case .signedOut = account { return appText("Entre com o ChatGPT", "Sign In with ChatGPT") }
+        if case .signedOut = account { return interfaceAppText("Entre com o ChatGPT", "Sign In with ChatGPT") }
         guard state != .failed else { return labelPtBR }
         if case let .connected(email) = account {
-            return email.map { appText("Conectado como \($0)", "Connected as \($0)") } ?? appText("Conectado ao ChatGPT", "Connected to ChatGPT")
+            return email.map { interfaceAppText(#"Conectado como \($0)"#, #"Connected as \($0)"#, arguments: [#"\($0)"#: $0]) } ?? interfaceAppText("Conectado ao ChatGPT", "Connected to ChatGPT")
         }
         return labelPtBR
     }
@@ -116,12 +116,12 @@ public extension ProviderConnectionStatus {
     func detailPtBR(for entry: ConfiguredProvider) -> String? {
         guard entry.type == .chatGPTSubscription else { return detailPtBR }
         switch (state, code) {
-        case (.keySaved, _): return appText("Login feito, mas a conexão ainda não foi testada.", "You're signed in, but the connection hasn't been tested yet.")
-        case (.failed, "rejected_key"): return ChatGPTSubscriptionError.signInRequired.messagePtBR
+        case (.keySaved, _): return interfaceAppText("Login feito, mas a conexão ainda não foi testada.", "You're signed in, but the connection hasn't been tested yet.")
+        case (.failed, "rejected_key"): return ChatGPTSubscriptionSupport.displayMessage(.signInRequired)
         case (.failed, "missing_secret"): return ChatGPTSubscriptionSupport.signInMessagePtBR
         case (.failed, "request_rejected"):
-            return appText("O ChatGPT recusou o pedido. Confira o modelo, o seu plano e a região.", "ChatGPT rejected the request. Check the model, your plan, and your region.")
-        case (.failed, "rate_limited"): return ChatGPTSubscriptionError.usageLimitReached.messagePtBR
+            return interfaceAppText("O ChatGPT recusou o pedido. Confira o modelo, o seu plano e a região.", "ChatGPT rejected the request. Check the model, your plan, and your region.")
+        case (.failed, "rate_limited"): return ChatGPTSubscriptionSupport.displayMessage(.usageLimitReached)
         default: return detailPtBR
         }
     }

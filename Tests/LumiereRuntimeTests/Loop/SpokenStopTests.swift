@@ -111,8 +111,13 @@ struct SpokenStopTests {
         try #require(await ContinuousTestTime.pump(scroll.time) { await scroll.coordinator.state == .idle })
         await scroll.turn.value
         #expect(await scroll.count() < before + 10)
+        #if os(Windows)
+        let expectedLost = InterfaceText.localized("Parei de deslocar a página porque deixei de te ouvir.")
+        #else
+        let expectedLost = SpokenMessages.continuousListeningLost()
+        #endif
         #expect(await scroll.overlay.states.contains {
-            $0.0 == .error && $0.1 == SpokenMessages.continuousListeningLost()
+            $0.0 == .error && $0.1 == expectedLost
         })
     }
 
@@ -125,7 +130,12 @@ struct SpokenStopTests {
         let run = await scroll.coordinator.continuousRun
         #expect(run?.listeningForStop == false)
         #expect(run?.detail == SpokenMessages.continuousScrollingUnheard())
-        #expect(await scroll.overlay.states.contains { $0.1 == SpokenMessages.continuousScrollingUnheard() })
+        #if os(Windows)
+        let expectedUnheard = InterfaceText.localized("A deslocar a página. Prime Esc para parar.")
+        #else
+        let expectedUnheard = SpokenMessages.continuousScrollingUnheard()
+        #endif
+        #expect(await scroll.overlay.states.contains { $0.1 == expectedUnheard })
         #expect(await !scroll.overlay.states.contains { $0.1 == SpokenMessages.continuousScrolling() })
 
         await scroll.coordinator.handleUserInputEvent(.escapePressed(Date()))

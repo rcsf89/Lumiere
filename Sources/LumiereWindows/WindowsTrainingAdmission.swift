@@ -1,4 +1,5 @@
 import Foundation
+import LumiereCore
 import LumiereRuntime
 
 /// A reservation is made synchronously in the native callback, before the real
@@ -212,8 +213,12 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
 /// Fixed GUI output only. No caller-supplied payload, path or session is accepted;
 /// this type has no reference to the real coordinator, its dependencies or its history.
 public enum WindowsTrainingPresentation {
-    public static let busy = "Treino indisponível: termina o pedido atual ou escolhe Parar agente para fechar a escuta. A sessão ficou como estava."
-    public static let failed = "MODO DE TREINO — SIMULAÇÃO. Não foi possível preparar o exercício. Nada foi executado."
+    public static var busy: String { InterfaceText.localized("Treino indisponível: termina o pedido atual ou escolhe Parar agente para fechar a escuta. A sessão ficou como estava.") }
+    public static var failed: String { failureText(language: .current()) }
+
+    private static func failureText(language: InterfaceLanguage) -> String {
+        InterfaceText.localized("MODO DE TREINO — SIMULAÇÃO. Não foi possível preparar o exercício. Nada foi executado.", language: language)
+    }
 
     /// Native transport accepts only the canonical decimal request identifier.
     public static func requestID(_ payload: String) -> UInt64? {
@@ -237,9 +242,9 @@ public enum WindowsTrainingPresentation {
         return Request(id: id, scenario: scenario)
     }
 
-    public static func exampleText(scenario: TrainingScenario = .text) -> String {
-        do { return try TrainingPlanPreview.make(scenario).localText }
-        catch { return failed }
+    public static func exampleText(scenario: TrainingScenario = .text, language: InterfaceLanguage = .current()) -> String {
+        do { return try TrainingPlanPreview.make(scenario).localizedText(language: language) }
+        catch { return failureText(language: language) }
     }
 }
 

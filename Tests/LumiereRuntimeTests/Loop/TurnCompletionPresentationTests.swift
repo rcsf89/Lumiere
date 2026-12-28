@@ -158,6 +158,63 @@ struct TurnCompletionPresentationTests {
         await harness.coordinator.stop()
     }
 
+    @Test("An unmatched or no-effect receipt cannot release a dependent step or a completion")
+    func dependentStepRequiresItsOwnReceipt() async {
+        let first = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let next = LoopTestFixtures.step(.openApplication(name: "Mail"), origin: .fastPath)
+        for scenario in 0..<3 {
+            let router = FakeTurnRouter { _, _ in .local(steps: [first, next]) }
+            let executor = FakeStepExecutor(customHandler: { step in
+                var receipt = step
+                if scenario == 0 { receipt.id = next.id }
+                if scenario == 1 { receipt.action = next.action }
+                return ActionExecutionResult(step: receipt, outcome: .success, duration: .zero, effectApplied: scenario != 2)
+            })
+            let h = LoopTestHarness(router: router, executor: executor)
+            var typed = LoopTestFixtures.transcript("abre as aplicações")
+            typed.origin = .typed
+            await h.coordinator.runTurn(transcript: typed, objectiveAdmission: 26)
+            #expect(await executor.executedSteps.map(\.id) == [first.id])
+            #expect(h.overlay.objective.events.contains { $0.0 == .incomplete })
+            #expect(!h.overlay.objective.events.contains { $0.0 == .appliedLocally || $0.0 == .completedLocally })
+            #expect(await h.overlay.completionCount == 0)
+            await h.coordinator.stop()
+        }
+    }
+
+    private actor DelayedPlayback: MediaPlaybackProbing {
+        let gate = LoopLatch()
+        var first = true
+        func isAudioPlaying() async -> Bool? {
+            if first { first = false; await gate.enterAndWait() }
+            return true
+        }
+        func isAnySoundPlaying() async -> Bool? { false }
+    }
+
+    @Test("A voice final already waiting for context cannot overtake the keyboard correction")
+    func textSupersedesInFlightVoice() async {
+        let sound = DelayedPlayback()
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let router = FakeTurnRouter { _, _ in .local(steps: [open]) }
+        let h = LoopTestHarness(router: router, mediaPlayback: sound)
+        await h.coordinator.beginListening()
+        let old = Task {
+            var spoken = LoopTestFixtures.transcript("pausa")
+            spoken.origin = .shortcut
+            await h.coordinator.handleVoiceEvent(.transcript(spoken))
+        }
+        #expect(await sound.gate.waitUntilEntered())
+        var correction = LoopTestFixtures.transcript("abre o Notas")
+        correction.origin = .typed
+        await h.coordinator.runTurn(transcript: correction, objectiveAdmission: 27)
+        await sound.gate.open()
+        await old.value
+        #expect(await router.routedTranscripts.map(\.text) == [correction.text])
+        #expect(await h.executor.executedSteps.map(\.id) == [open.id])
+        await h.coordinator.stop()
+    }
+
     @Test("Waiting alone is not evidence that the requested job was done")
     func waitIsNotAnEffect() async {
         let step = LoopTestFixtures.step(.wait(milliseconds: 1), origin: .fastPath)

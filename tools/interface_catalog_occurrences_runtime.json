@@ -1,0 +1,698 @@
+[
+  {
+    "id": "05883b12c54d0b3a",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:198 provider/settings display only"
+  },
+  {
+    "id": "0af4f0e2d1338709",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1064 provider/settings display only"
+  },
+  {
+    "id": "0b8a65226106896a",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:87 provider/settings display only"
+  },
+  {
+    "id": "0cacdbd39072f0c4",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:466 provider/settings display only"
+  },
+  {
+    "id": "0da214000ac9253c",
+    "occurrence": "Sources/LumiereRuntime/Configuration/PillThemeSettings.swift:24 provider/settings display only"
+  },
+  {
+    "id": "10824e24db02ed29",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ChatGPTSubscriptionSupport.swift:67 provider/settings display only"
+  },
+  {
+    "id": "12806167c70f3f61",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:88 provider/settings display only"
+  },
+  {
+    "id": "141d4463a28537f0",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:140 literal in preview display call"
+  },
+  {
+    "id": "14d815010719a96d",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:91 provider/settings display only"
+  },
+  {
+    "id": "16c79c7b73349afc",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:411 provider/settings display only"
+  },
+  {
+    "id": "17cec4e951265d13",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:66 provider/settings display only"
+  },
+  {
+    "id": "198b90965c1f323b",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:72 fixed simulation presentation only"
+  },
+  {
+    "id": "1ab8983332af9277",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:77 fixed simulation presentation only"
+  },
+  {
+    "id": "1c18de3164f30fce",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:566 provider/settings display only"
+  },
+  {
+    "id": "1f4434d99dd229e8",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:711 provider/settings display only"
+  },
+  {
+    "id": "206ab35780079cb3",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:245 provider/settings display only"
+  },
+  {
+    "id": "2246294985cbf83c",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:23 fixed simulation presentation only"
+  },
+  {
+    "id": "243a423d9b6b4523",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:90 provider/settings display only"
+  },
+  {
+    "id": "243bcb01df2bb7b7",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1072 provider/settings display only"
+  },
+  {
+    "id": "2442c38d6780c587",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:613 provider/settings display only"
+  },
+  {
+    "id": "275dce3a696b7e2b",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:21 fixed simulation presentation only"
+  },
+  {
+    "id": "2c3230b5ba58ca27",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderGroups.swift:29 provider/settings display only"
+  },
+  {
+    "id": "2d26731b3e1f7302",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1068 provider/settings display only"
+  },
+  {
+    "id": "2f3e8dcc24649850",
+    "occurrence": "Sources/LumiereRuntime/Configuration/PillThemeSettings.swift:17 provider/settings display only"
+  },
+  {
+    "id": "2f79d39bdc68a485",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1040 provider/settings display only"
+  },
+  {
+    "id": "336b5e2c2972aada",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1095 provider/settings display only"
+  },
+  {
+    "id": "339e910ff2d31ada",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:119 fixed simulation presentation only"
+  },
+  {
+    "id": "33d19ccedddf28ba",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:85 provider/settings display only"
+  },
+  {
+    "id": "3445c3b7f3c04712",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:543 provider/settings display only"
+  },
+  {
+    "id": "36b5b4f768fb692e",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:88 fixed simulation presentation only"
+  },
+  {
+    "id": "388cea9dfcc769a4",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:123 provider/settings display only"
+  },
+  {
+    "id": "3a48b59eb471f0e6",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:118 fixed simulation presentation only"
+  },
+  {
+    "id": "424fbba29f79c657",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:802 provider/settings display only"
+  },
+  {
+    "id": "430e5cecc33f6ea0",
+    "occurrence": "Sources/LumiereRuntime/Configuration/PillThemeSettings.swift:25 provider/settings display only"
+  },
+  {
+    "id": "43b38ec5642c0167",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:595 provider/settings display only"
+  },
+  {
+    "id": "4442813ea2d4caec",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:429 provider/settings display only"
+  },
+  {
+    "id": "489ba098197b78c4",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:79 provider/settings display only"
+  },
+  {
+    "id": "48a7def06208b399",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1178 provider/settings display only"
+  },
+  {
+    "id": "4915ccda603a9af8",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:620 provider/settings display only"
+  },
+  {
+    "id": "49469853f714c341",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1056 provider/settings display only"
+  },
+  {
+    "id": "499c29da8ad8cc0f",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:93 provider/settings display only"
+  },
+  {
+    "id": "4a503dc12a4de6e8",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:577 provider/settings display only"
+  },
+  {
+    "id": "4b54b7a59983c6d9",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:464 provider/settings display only"
+  },
+  {
+    "id": "4b631b02990f521f",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1044 provider/settings display only"
+  },
+  {
+    "id": "4c2de6fbc80ac554",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:465 provider/settings display only"
+  },
+  {
+    "id": "4e4fbf9d5c3797ab",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:404 provider/settings display only"
+  },
+  {
+    "id": "50e81a87b09ba010",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:89 provider/settings display only"
+  },
+  {
+    "id": "528f90bb868150a9",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1089 provider/settings display only"
+  },
+  {
+    "id": "54f627f66acee932",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:494 provider/settings display only"
+  },
+  {
+    "id": "591eecfe4d9af9ff",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:192 provider/settings display only"
+  },
+  {
+    "id": "596d3b8be9457971",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:572 provider/settings display only"
+  },
+  {
+    "id": "5abbdfb660424a98",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1106 provider/settings display only"
+  },
+  {
+    "id": "5b03674f070f5a6b",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:551 provider/settings display only"
+  },
+  {
+    "id": "5c97158cf7242a05",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:142 literal in preview display call"
+  },
+  {
+    "id": "5d9376a5cefbd523",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderGroups.swift:17 provider/settings display only"
+  },
+  {
+    "id": "5f0ddf4a73117718",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:61 fixed simulation presentation only"
+  },
+  {
+    "id": "5f6816deddb8dc6b",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1052 provider/settings display only"
+  },
+  {
+    "id": "608ad3789f4d8643",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:235 provider/settings display only"
+  },
+  {
+    "id": "60ce861be4e96dcf",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:111 fixed simulation presentation only"
+  },
+  {
+    "id": "61207883032cb3d3",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1098 provider/settings display only"
+  },
+  {
+    "id": "6836b1c77c5dc7b6",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:150 provider/settings display only"
+  },
+  {
+    "id": "6c68d6a810af5858",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1048 provider/settings display only"
+  },
+  {
+    "id": "6db2170829c930d4",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7234 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "6de2c4ef26729a1c",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:266 provider/settings display only"
+  },
+  {
+    "id": "6df3d6661c095ce7",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderGroups.swift:18 provider/settings display only"
+  },
+  {
+    "id": "6f41d7c2dab1aeea",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:63 fixed simulation presentation only"
+  },
+  {
+    "id": "79a84ba3432b5170",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:11 fixed simulation presentation only"
+  },
+  {
+    "id": "79c1da07251f3e21",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:84 provider/settings display only"
+  },
+  {
+    "id": "7bd6be0acc11f75e",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:12 fixed simulation presentation only"
+  },
+  {
+    "id": "7c74363049d715fa",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:314 provider/settings display only"
+  },
+  {
+    "id": "7f2b8c7319ea45e6",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:174 provider/settings display only"
+  },
+  {
+    "id": "81c88b974a5eb4ff",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:147 literal in preview display call"
+  },
+  {
+    "id": "824efc804e91e5bd",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7238 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "84de8dbd509d7376",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:283 provider/settings display only"
+  },
+  {
+    "id": "89b5809b7891741d",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:420 provider/settings display only"
+  },
+  {
+    "id": "8af1f6cbb43690f9",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:160 provider/settings display only"
+  },
+  {
+    "id": "8b7631d36a3b63cc",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1103 provider/settings display only"
+  },
+  {
+    "id": "8c41be1dcf0fe933",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:119 provider/settings display only"
+  },
+  {
+    "id": "8d4e598405060571",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:467 provider/settings display only"
+  },
+  {
+    "id": "8e921c2f47908447",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:19 fixed simulation presentation only"
+  },
+  {
+    "id": "8f42aff982ac2c82",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:110 fixed simulation presentation only"
+  },
+  {
+    "id": "909f6cf8a20439d9",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ClaudeCodeSubscriptionSupport.swift:138 provider/settings display only"
+  },
+  {
+    "id": "91cb4c93bb2860b5",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:170 literal in preview display call"
+  },
+  {
+    "id": "943caa957d9dd142",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:222 provider/settings display only"
+  },
+  {
+    "id": "94b9a3a3f40a944d",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:910 provider/settings display only"
+  },
+  {
+    "id": "9cd79c5718a66b48",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7232 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "9e72083a01fa8ced",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:107 provider/settings display only"
+  },
+  {
+    "id": "9fe475b68473030a",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:82 fixed simulation presentation only"
+  },
+  {
+    "id": "a0c401b3e4dc68b0",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:80 provider/settings display only"
+  },
+  {
+    "id": "a39513f42558f52a",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:169 literal in preview display call"
+  },
+  {
+    "id": "a3c1098e442581f0",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:110 provider/settings display only"
+  },
+  {
+    "id": "a6cd430ea3426b65",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:75 fixed simulation presentation only"
+  },
+  {
+    "id": "a6efb1e9168c4c4c",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:85 fixed simulation presentation only"
+  },
+  {
+    "id": "a743bfce7b56d474",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:313 provider/settings display only"
+  },
+  {
+    "id": "a801c486379cac36",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:537 provider/settings display only"
+  },
+  {
+    "id": "a899bc9a7c3d69bf",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1184 provider/settings display only"
+  },
+  {
+    "id": "ac75d632d1a98139",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:1189 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "afa0cbcf1a291171",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:892 provider/settings display only"
+  },
+  {
+    "id": "afb67dab9ac6a253",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1092 provider/settings display only"
+  },
+  {
+    "id": "b2276e37edcb7b16",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:440 provider/settings display only"
+  },
+  {
+    "id": "b34c8eb44c15a60c",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:92 provider/settings display only"
+  },
+  {
+    "id": "b50fe8b37333de39",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1199 provider/settings display only"
+  },
+  {
+    "id": "b61d9c0fa1cbe2ef",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:65 fixed simulation presentation only"
+  },
+  {
+    "id": "c0de95220efb3249",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:10 fixed simulation presentation only"
+  },
+  {
+    "id": "c0dfa0102e458346",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1060 provider/settings display only"
+  },
+  {
+    "id": "c2473ad4dd665ab7",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:916 provider/settings display only"
+  },
+  {
+    "id": "c33d9184ee1d26a0",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderGroups.swift:31 provider/settings display only"
+  },
+  {
+    "id": "c3a4999c7a50b40d",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:86 provider/settings display only"
+  },
+  {
+    "id": "c9566ca43bdcc78f",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderGroups.swift:19 provider/settings display only"
+  },
+  {
+    "id": "c96bd3d3d9e202af",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderGroups.swift:27 provider/settings display only"
+  },
+  {
+    "id": "cc29cd51cbb8ea8b",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:110 provider/settings display only"
+  },
+  {
+    "id": "ce3f2936bb942376",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7235 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "ceb627507a37df09",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:800 provider/settings display only"
+  },
+  {
+    "id": "cfa6ad1187ca04db",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:253 provider/settings display only"
+  },
+  {
+    "id": "d856887d606e27ab",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:218 provider/settings display only"
+  },
+  {
+    "id": "d9352b0a62512599",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:65 provider/settings display only"
+  },
+  {
+    "id": "dd5c53249b8831b6",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:75 provider/settings display only"
+  },
+  {
+    "id": "dfea99790586c18c",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:78 provider/settings display only"
+  },
+  {
+    "id": "e0a17df35dca1370",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1152 provider/settings display only"
+  },
+  {
+    "id": "e18ad0cf308c6ef8",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:496 provider/settings display only"
+  },
+  {
+    "id": "e1a83913217e0f28",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:738 provider/settings display only"
+  },
+  {
+    "id": "e582f0d2f08a95f6",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1155 provider/settings display only"
+  },
+  {
+    "id": "e6239caad9425419",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1086 provider/settings display only"
+  },
+  {
+    "id": "e6c26eaf1c57bd75",
+    "occurrence": "Sources/LumiereRuntime/Training/TrainingScenario.swift:109 fixed simulation presentation only"
+  },
+  {
+    "id": "eea11af879927833",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1193 provider/settings display only"
+  },
+  {
+    "id": "eec69fc4d79f341a",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:970 provider/settings display only"
+  },
+  {
+    "id": "ef6b6b7eaa6a962a",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7236 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "f1fa3c6dea0732f1",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7233 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "f33bddf61e06dace",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:1118 provider/settings display only"
+  },
+  {
+    "id": "f5decfc2ce75e1ee",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:94 provider/settings display only"
+  },
+  {
+    "id": "f88e40072944085d",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionTester.swift:797 provider/settings display only"
+  },
+  {
+    "id": "fda045c881119ae2",
+    "occurrence": "Sources/LumiereRuntime/Configuration/PillThemeSettings.swift:26 provider/settings display only"
+  },
+  {
+    "id": "fde8bb83362a212b",
+    "occurrence": "Sources/LumiereRuntime/Configuration/PillThemeSettings.swift:16 provider/settings display only"
+  },
+  {
+    "id": "fe174e5dfcb82db0",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift:7231 visible interrupt/shortcut status only"
+  },
+  {
+    "id": "fea15dfd94c7d74b",
+    "occurrence": "Sources/LumiereRuntime/Configuration/ProviderConnectionStatus.swift:67 provider/settings display only"
+  },
+  {
+    "id": "00a33d945afd3ece",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed OpenCode error display"
+  },
+  {
+    "id": "05e2120f34955415",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed OpenCode error display"
+  },
+  {
+    "id": "13464307668b21ca",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: display"
+  },
+  {
+    "id": "16d46faf9a120678",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "194dc15ef14c7df6",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: bounded media title template"
+  },
+  {
+    "id": "26e924a8cb2f7181",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "2d6b24434bc2deca",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "32dda8730e2b5aaf",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: explicit presentation-only limit"
+  },
+  {
+    "id": "35851c071e171c9f",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "3e1a578d0a523543",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "4ab09f183e4831ad",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "54c9fe93860bff92",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: known fixed spoken status rendered independently"
+  },
+  {
+    "id": "5a058296630395ff",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "5bf1980fed3e4169",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: explicit presentation-only failure pair"
+  },
+  {
+    "id": "5d59b0a88caa9480",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: continuous scroll Portuguese grammar example"
+  },
+  {
+    "id": "64804aff78bedaf6",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: continuous scroll English grammar example"
+  },
+  {
+    "id": "65cc934a27f95daa",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: known fixed spoken status rendered independently"
+  },
+  {
+    "id": "7aee3be1fefb7d77",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "7bab26c3f0569cb5",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: known fixed spoken status rendered independently"
+  },
+  {
+    "id": "7f4f7f52653d9915",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "7f8f8c9e973591bb",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: publishFailure explicit UI-only detail"
+  },
+  {
+    "id": "819ae7b220ea8c5b",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "81c970c1af912ae7",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed OpenCode error display"
+  },
+  {
+    "id": "825d706bccef4a29",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: explicit presentation-only limit"
+  },
+  {
+    "id": "8aa21f209cb46bd9",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed LumiereError display"
+  },
+  {
+    "id": "8bef9fa9ea15b1a3",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: publishFailure explicit UI-only detail"
+  },
+  {
+    "id": "92338537b513997c",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: progress call"
+  },
+  {
+    "id": "93eb161930bfa31a",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: progress call"
+  },
+  {
+    "id": "961abe83ca8f9695",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: known fixed spoken status rendered independently"
+  },
+  {
+    "id": "9f85c9faa157b499",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: explicit presentation-only failure pair"
+  },
+  {
+    "id": "a7fb6a074c10fd51",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: continuous scroll physical fallback"
+  },
+  {
+    "id": "c2785cec08766a28",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: display"
+  },
+  {
+    "id": "c6230126a2e8a350",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: typed OpenCode error display"
+  },
+  {
+    "id": "cac87e73402ee0fd",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: known fixed spoken status rendered independently"
+  },
+  {
+    "id": "d2a1347f573cdb01",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: declined display"
+  },
+  {
+    "id": "e77d398cb17eabbe",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: explicit presentation-only failure pair"
+  },
+  {
+    "id": "e8868cb1246b49b3",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: voice unavailable visual only"
+  },
+  {
+    "id": "f27a181135662144",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: publishFailure explicit UI-only detail"
+  },
+  {
+    "id": "fb91b961db7fe0d1",
+    "occurrence": "Sources/LumiereRuntime/Loop/SessionCoordinator.swift: publishFailure explicit UI-only detail"
+  }
+]

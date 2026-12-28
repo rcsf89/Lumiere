@@ -23,13 +23,41 @@ bool pttUnmodified() {
         if (GetKeyState(vk)&0x8000) return false;
     return true;
 }
+void refreshPttFont(UiEngine* e) {
+    if (!e || !e->pttWindow) return;
+    HFONT next = makeFont(e->pttWindow, 13, FW_NORMAL);
+    if (!next) return;
+    for (HWND child : {e->pttStatus, e->pttButton, e->pttDraft})
+        if (child) SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
+    if (e->pttFont) DeleteObject(e->pttFont);
+    e->pttFont = next;
+}
 void layoutPtt(UiEngine* e) {
     RECT rc{}; if (!e->pttWindow || !GetClientRect(e->pttWindow,&rc)) return;
     auto s=[&](int n){return S(e->pttWindow,n);};
     int w=(std::max)(1,static_cast<int>(rc.right)-2*s(12));
-    auto move=[&](HWND h,int y,int height){if(h) MoveWindow(h,s(12),s(y),w,height,TRUE);};
-    move(e->pttStatus,10,s(45)); move(e->pttButton,56,s(32));
-    move(e->pttDraft,97,(std::max)(1,static_cast<int>(rc.bottom)-s(108)));
+    // Status wraps: measure it with the drawing font instead of clipping.
+    int statusH=s(45);
+    if (e->pttStatus) {
+        const int length=GetWindowTextLengthW(e->pttStatus);
+        std::wstring text(static_cast<size_t>(length)+1,L'\0');
+        if (length>0) GetWindowTextW(e->pttStatus,text.data(),length+1);
+        text.resize(static_cast<size_t>(length));
+        HDC dc=GetDC(e->pttWindow);
+        if (dc) {
+            HGDIOBJ old=e->pttFont ? SelectObject(dc,e->pttFont) : nullptr;
+            RECT measure{0,0,w,0};
+            DrawTextW(dc,text.c_str(),-1,&measure,DT_LEFT|DT_WORDBREAK|DT_CALCRECT|DT_NOPREFIX);
+            if (old) SelectObject(dc,old);
+            ReleaseDC(e->pttWindow,dc);
+            statusH=(std::max)(s(24), static_cast<int>(measure.bottom-measure.top)+s(2));
+        }
+    }
+    auto move=[&](HWND h,int y,int height){if(h) MoveWindow(h,s(12),y,w,height,TRUE);};
+    int y=s(10);
+    move(e->pttStatus,y,statusH); y+=statusH+s(6);
+    move(e->pttButton,y,s(32)); y+=s(32)+s(9);
+    move(e->pttDraft,y,(std::max)(1,static_cast<int>(rc.bottom)-y-s(11)));
 }
 void pttPress(UiEngine* e,HWND button,lumiere::HoldToTalk::Key key) {
     if (e->pttJob || !key.hardware || !key.unmodified || key.repeat || !e->sessionAvailable ||
@@ -45,9 +73,9 @@ void pttPress(UiEngine* e,HWND button,lumiere::HoldToTalk::Key key) {
     auto job=std::make_shared<lumiere::PttSession>(epoch,key,GetTickCount64(),admissible);
     e->pttJob=job;
     if (!SetTimer(window,pttTimer,60,nullptr) || !lumiereStartPttCapture(job,endpoint,model)) {
-        cancelPtt(e,false); SetWindowTextW(e->pttStatus,L"Ditado local indispon\u00edvel. Podes escrever."); return;
+        cancelPtt(e,false); SetWindowTextW(e->pttStatus,uiText("81488673e5ea7455")); return;
     }
-    SetWindowTextW(e->pttStatus,L"Mant\u00e9m Espa\u00e7o premido. Ao largar, s\u00f3 aparece um rascunho local.");
+    SetWindowTextW(e->pttStatus,uiText("3678075bc4bb3ba3"));
 }
 LRESULT CALLBACK pttKeyProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR subclass,DWORD_PTR ref) {
     auto* e=reinterpret_cast<UiEngine*>(ref);
@@ -77,7 +105,7 @@ LRESULT CALLBACK pttKeyProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR subc
         const bool exact=e->pttKey.up(static_cast<std::uintptr_t>(lp),approvalMessageSourceAllowed(false),unmodified);
         if (job && job->state()==lumiere::PttSession::State::held) {
             const bool delivered=job->release({true,exact,unmodified,false},GetTickCount64());
-            SetWindowTextW(e->pttStatus,delivered?L"A transcrever apenas neste computador.":L"Ditado descartado.");
+            SetWindowTextW(e->pttStatus,delivered?uiText("c0d30a906bdaa5da"):uiText("150e8d3f5935dc97"));
         }
         return 0;
     }
@@ -97,13 +125,14 @@ LRESULT CALLBACK pttWindowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_CLOSE) { DestroyWindow(hwnd); return 0; }
     if (msg==WM_NCDESTROY) {
         cancelPtt(e,true); e->pttButton=e->pttStatus=e->pttDraft=e->pttWindow=nullptr;
+        if (e->pttFont) { DeleteObject(e->pttFont); e->pttFont=nullptr; }
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
     }
     if (msg==WM_SIZE) layoutPtt(e);
     if (msg==WM_DPICHANGED && lp) {
         auto* r=reinterpret_cast<RECT*>(lp);
         SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOACTIVATE|SWP_NOZORDER);
-        layoutPtt(e); return 0;
+        refreshPttFont(e); layoutPtt(e); return 0;
     }
     if (msg==WM_TIMER && wp==pttTimer && e->pttDraftEpoch && !e->micGate->permits(e->pttDraftEpoch)) {
         cancelPtt(e,true); return 0;
@@ -128,9 +157,9 @@ LRESULT CALLBACK pttWindowProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                 if (!e->micGate->permits(job->epoch())) { cancelPtt(e,true); shown=false; }
             }
             Job::wipe(wide); Job::wipe(draft);
-            SetWindowTextW(e->pttStatus,shown?L"Rascunho local. Nada foi enviado. Mudar de janela apaga o rascunho.":L"Ditado descartado.");
+            SetWindowTextW(e->pttStatus,shown?uiText("1eb4a3a079195454"):uiText("150e8d3f5935dc97"));
         } else if (job->state()==Job::State::cancelled) {
-            cancelPtt(e,false); SetWindowTextW(e->pttStatus,L"Ditado descartado. Nada foi enviado.");
+            cancelPtt(e,false); SetWindowTextW(e->pttStatus,uiText("b9de254e5b53477c"));
         }
         return 0;
     }
@@ -143,22 +172,23 @@ void openPttWindow(UiEngine* e) {
     wc.hInstance=inst; wc.lpfnWndProc=pttWindowProc; wc.lpszClassName=L"LumiereLocalPttDraft";
     wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)); wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     if (!RegisterClassExW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
-    auto window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"Lumi\u00e8re: ditado local",
+    auto window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,uiText("69858d8e9b001ce3"),
         WS_OVERLAPPED|WS_SYSMENU|WS_CAPTION,CW_USEDEFAULT,CW_USEDEFAULT,S(e->hostHwnd,465),S(e->hostHwnd,270),
         e->hostHwnd,nullptr,inst,e);
     if (!window) return;
     if (!SetWindowDisplayAffinity(window,WDA_EXCLUDEFROMCAPTURE)) { DestroyWindow(window); return; }
+    refreshPttFont(e);
     auto item=[&](const wchar_t* klass,const wchar_t* label,DWORD style) {
         auto child=CreateWindowExW(0,klass,label,WS_CHILD|WS_VISIBLE|style,0,0,1,1,window,nullptr,inst,nullptr);
-        if (child) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),0);
+        if (e->pttFont) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(e->pttFont),0);
         return child; };
     int model; bool endpoint;
     { std::lock_guard<std::mutex> l(e->pttConfigMutex); model=e->pttModel; endpoint=!e->pttEndpoint.empty(); }
     const bool ready=endpoint && lumiere::PttSession::modelQualified(model) && lumiere_stt_static_available();
     e->pttStatus=item(L"STATIC",ready ?
-        L"No bot\u00e3o, mant\u00e9m Espa\u00e7o premido at\u00e9 10 s. O rascunho \u00e9 apagado se mudares de janela." :
-        L"Ditado indispon\u00edvel: requer um modelo local validado para portugu\u00eas de Portugal e um microfone escolhido. Podes usar a barra de texto.",SS_LEFT);
-    e->pttButton=item(L"BUTTON",L"Manter Espa\u00e7o premido para ditar",WS_TABSTOP|BS_PUSHBUTTON);
+        uiText("c4ade68a26e221de") :
+        uiText("1bb4f60323f2877d"),SS_LEFT);
+    e->pttButton=item(L"BUTTON",uiText("a9f39842bb4bb098"),WS_TABSTOP|BS_PUSHBUTTON);
     e->pttDraft=item(L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_MULTILINE|ES_WANTRETURN|ES_AUTOVSCROLL|WS_VSCROLL);
     if (!e->pttButton || !e->pttDraft || !e->pttStatus ||
         !SetWindowSubclass(e->pttButton,pttKeyProc,1,reinterpret_cast<DWORD_PTR>(e))) { DestroyWindow(window); return; }

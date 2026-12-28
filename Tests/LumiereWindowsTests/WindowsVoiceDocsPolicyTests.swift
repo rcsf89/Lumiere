@@ -44,23 +44,33 @@ struct WindowsVoiceDocsPolicyTests {
 
     @Test func settingsUiHidesUnsupportedWhisperControlsAndShowsPrecedence() throws {
         let ui = try repoText("Sources/CWinNative/win_ui.cpp")
+        let catalog = try repoText("Sources/CWinNative/lumiere_interface_catalog.h")
         #expect(ui.contains("ShowWindow(control, SW_HIDE)"))
         #expect(!ui.contains("whisperModelProfile\\\":"))
-        #expect(ui.contains("Prioridade sobre a voz local PT-PT"))
-        #expect(ui.contains("Prioridade sobre o ditado do fornecedor"))
+        #expect(ui.contains(#"uiText("ce2d54f3e547ce0c")"#))
+        #expect(ui.contains(#"uiText("f8ca0c5439a334c9")"#))
+        #expect(catalog.contains(#"{"ce2d54f3e547ce0c", {L"Prioridade sobre a voz local PT-PT.""#))
+        #expect(catalog.contains(#"{"f8ca0c5439a334c9", {L"Prioridade sobre o ditado do fornecedor.""#))
     }
 
     @Test func settingsUiExplainsUnavailableEnginesAndEligibility() throws {
         let ui = try repoText("Sources/CWinNative/win_ui.cpp")
+        let catalog = try repoText("Sources/CWinNative/lumiere_interface_catalog.h")
         // Test the fallback for both an unknown stored engine and a known
         // engine whose runtime/model is unavailable, rather than a removed label.
-        #expect(ui.contains(#"localEngine<0 ? L"Motor guardado indispon\u00edvel. Escolhe um motor ou escreve.""#))
-        #expect(ui.contains(#"!localEngineAvailable ? L"Motor selecionado indispon\u00edvel. Podes escrever.""#))
-        #expect(ui.contains("Whisper (modelo inclu"))
-        #expect(ui.contains("(runtime eleg"))
-        #expect(ui.contains("Runtime eleg"))
-        #expect(ui.contains("modelo verificado ao ditar, ainda n"))
-        #expect(ui.contains("Ditado local exige modo local; modelo verificado ao ditar."))
+        #expect(ui.contains(#"localEngine<0 ? uiText("2a1451c143e29b40") :"#))
+        #expect(ui.contains(#"!localEngineAvailable ? uiText("b8bb23f6fc1cb325") :"#))
+        #expect(ui.contains(#"uiText("5da3c52b6f929036")"#))
+        #expect(ui.contains(#"uiText("7c05fccb568c6f3f")"#))
+        #expect(ui.contains(#"uiText("b972bd4a909d4db1")"#))
+        #expect(ui.contains(#"uiText("6d20430a36b1a415")"#))
+        #expect(ui.contains(#"uiText("a25ce54385fabf05")"#))
+        #expect(catalog.contains(#"{"2a1451c143e29b40", {L"Motor guardado indispon\u00edvel. Escolhe um motor ou escreve.""#))
+        #expect(catalog.contains(#"{"b8bb23f6fc1cb325", {L"Motor selecionado indispon\u00edvel. Podes escrever.""#))
+        #expect(catalog.contains(#"{"5da3c52b6f929036", {L"Whisper (modelo inclu\u00eddo)""#))
+        #expect(catalog.contains(#"{"7c05fccb568c6f3f", {L"Parakeet V3 (runtime eleg\u00edvel)""#))
+        #expect(catalog.contains(#"{"6d20430a36b1a415", {L"Runtime eleg\u00edvel; modelo verificado ao ditar, ainda n\u00e3o pronto.""#))
+        #expect(catalog.contains(#"{"a25ce54385fabf05", {L"Ditado local exige modo local; modelo verificado ao ditar.""#))
         #expect(!ui.contains("Outro motor selecionado."))
         #expect(!ui.contains("Sem ditado local nesta vers"))
     }

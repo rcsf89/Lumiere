@@ -312,7 +312,11 @@ import LumiereTestSupport
         }
         defer { server.stop() }
         let entry = ConfiguredProvider.ollama(baseURL: server.baseURL)
-        let models = loaded(try await tester(for: entry, key: nil, transport: URLSessionTransport()).listModels(for: entry))
+        let result = try await tester(for: entry, key: nil, transport: URLSessionTransport()).listModels(for: entry)
+        guard case let .loaded(models) = result else {
+            Issue.record("Expected loaded Ollama fallback, got \(result); \(server.diagnostics)")
+            return
+        }
         #expect(models.map(\.id) == ["llama4:latest", "qwen3:8b"])
         #expect(models.allSatisfy { $0.displayName == nil })
     }
@@ -482,12 +486,12 @@ import LumiereTestSupport
         let endpoint = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
         let entry = ConfiguredProvider.lmStudio(model: "local-chat")
         let cases: [(String, ProviderConnectionFailure?, String)] = [
-            (#"{"data":[]}"#, .invalidConfiguration, appText("não anunciou nenhum modelo disponível", "advertised no available models")),
-            (#"{"data":[{"id":"other-local"}]}"#, .invalidConfiguration, appText("não anunciou o modelo escolhido", "did not advertise the selected model")),
+            (#"{"data":[]}"#, .invalidConfiguration, runtimeExpected(.localEmpty, legacy: appText("não anunciou nenhum modelo disponível", "advertised no available models"))),
+            (#"{"data":[{"id":"other-local"}]}"#, .invalidConfiguration, runtimeExpected(.localMissing, legacy: appText("não anunciou o modelo escolhido", "did not advertise the selected model"))),
             (#"{"data":[{"id":"local-chat","remote_host":"https://synthetic.invalid"}]}"#, .invalidConfiguration,
-             appText("não o confirma como utilizável para conversa local", "does not establish that it is suitable for local chat")),
-            (#"{"data":[{"id":"local-chat"}]}"#, nil, appText("não confirma geração de texto, visão ou funcionamento offline", "does not verify text generation, vision or offline operation")),
-            ("<html>not an API</html>", .decoding, appText("não devolveu uma lista de modelos reconhecível", "did not return a recognisable model list")),
+             runtimeExpected(.localIneligible, legacy: appText("não o confirma como utilizável para conversa local", "does not establish that it is suitable for local chat"))),
+            (#"{"data":[{"id":"local-chat"}]}"#, nil, runtimeExpected(.localSupported, legacy: appText("não confirma geração de texto, visão ou funcionamento offline", "does not verify text generation, vision or offline operation"))),
+            ("<html>not an API</html>", .decoding, runtimeExpected(.localBadBody, legacy: appText("não devolveu uma lista de modelos reconhecível", "did not return a recognisable model list"))),
         ]
         for (body, failure, fragment) in cases {
             let transport = MockHTTPTransport()
@@ -509,7 +513,7 @@ import LumiereTestSupport
         emptyTransport.addResponse(json(#"{"data":[]}"#), for: endpoint)
         let emptyProbe = try await tester(for: entry, key: nil, transport: emptyTransport)
         let missing = unavailable(await emptyProbe.listModels(for: entry))
-        #expect(missing?.messagePtBR.contains(appText("não anunciou nenhum modelo disponível", "advertised no available models")) == true)
+        #expect(missing?.messagePtBR.contains(runtimeExpected(.localEmpty, legacy: appText("não anunciou nenhum modelo disponível", "advertised no available models"))) == true)
     }
 
     @Test func renamedLocalPresetKeepsLocalStatusMessagesWithoutExposingErrorBody() async throws {
@@ -517,13 +521,13 @@ import LumiereTestSupport
         entry.id = ProviderID(rawValue: "local-studio-alias")
         let endpoint = try #require(URL(string: "http://127.0.0.1:1234/v1/models"))
         let cases: [(Int, ProviderConnectionFailure, String)] = [
-            (401, .invalidConfiguration, appText("não envia chaves", "does not send keys")),
-            (402, .requestRejected, appText("servidor local recusou", "local server refused")),
-            (403, .invalidConfiguration, appText("não autorizou o pedido", "did not authorise the request")),
-            (404, .endpointNotFound, appText("não encontrou este endereço", "did not find this endpoint")),
-            (408, .timeout, appText("erro de tempo limite", "request timeout")),
-            (422, .requestRejected, appText("servidor local recusou", "local server refused")),
-            (503, .serverError, appText("temporariamente indisponível", "temporarily unavailable")),
+            (401, .invalidConfiguration, runtimeExpected(.local401, legacy: appText("não envia chaves", "does not send keys"))),
+            (402, .requestRejected, runtimeExpected(.local402, legacy: appText("servidor local recusou", "local server refused"))),
+            (403, .invalidConfiguration, runtimeExpected(.local403, legacy: appText("não autorizou o pedido", "did not authorise the request"))),
+            (404, .endpointNotFound, runtimeExpected(.local404, legacy: appText("não encontrou este endereço", "did not find this endpoint")).replacingOccurrences(of: #"\(status)"#, with: "404")),
+            (408, .timeout, runtimeExpected(.local408, legacy: appText("erro de tempo limite", "request timeout"))),
+            (422, .requestRejected, runtimeExpected(.local422, legacy: appText("servidor local recusou", "local server refused")).replacingOccurrences(of: #"\(status)"#, with: "422")),
+            (503, .serverError, runtimeExpected(.local503, legacy: appText("temporariamente indisponível", "temporarily unavailable"))),
         ]
         for (status, failure, fragment) in cases {
             let transport = MockHTTPTransport()
@@ -546,10 +550,10 @@ import LumiereTestSupport
         entry.id = ProviderID(rawValue: "local-ollama-alias")
         let endpoint = try #require(URL(string: "http://127.0.0.1:11434/v1/models"))
         let cases: [(LumiereError, ProviderConnectionFailure, String)] = [
-            (.network("synthetic private URL"), .unreachable, appText("contactar o servidor local", "reach the local server")),
-            (.timeout, .timeout, appText("demorou demasiado a responder", "took too long to respond")),
-            (.decoding("synthetic private body"), .decoding, appText("lista de modelos reconhecível", "recognisable model list")),
-            (.http(status: 402, bodyPreview: "synthetic private body"), .requestRejected, appText("servidor local recusou", "local server refused")),
+            (.network("synthetic private URL"), .unreachable, runtimeExpected(.localNetwork, legacy: appText("contactar o servidor local", "reach the local server"))),
+            (.timeout, .timeout, runtimeExpected(.localTimeout, legacy: appText("demorou demasiado a responder", "took too long to respond"))),
+            (.decoding("synthetic private body"), .decoding, runtimeExpected(.localDecode, legacy: appText("lista de modelos reconhecível", "recognisable model list"))),
+            (.http(status: 402, bodyPreview: "synthetic private body"), .requestRejected, runtimeExpected(.local402, legacy: appText("servidor local recusou", "local server refused"))),
         ]
         for (error, failure, fragment) in cases {
             let transport = MockHTTPTransport(routes: [MockHTTPRoute(url: endpoint, error: error)])
@@ -558,7 +562,9 @@ import LumiereTestSupport
             #expect(report.failure == failure && !report.isSuccess)
             #expect(report.messagePtBR.contains(fragment))
             #expect(!report.messagePtBR.contains("synthetic private"))
-            #expect(!report.messagePtBR.contains(appText("não anunciou", "did not advertise")))
+            #expect(!report.messagePtBR.contains(runtimeExpected(.absenceFragment, legacy: appText("não anunciou", "did not advertise"))))
+            #expect(!report.messagePtBR.contains(runtimeExpected(.localEmpty, legacy: appText("não anunciou nenhum modelo disponível", "advertised no available models"))))
+            #expect(!report.messagePtBR.contains(runtimeExpected(.localMissing, legacy: appText("não anunciou o modelo escolhido", "did not advertise the selected model"))))
             #expect(transport.recordedRequests().count == 1)
         }
     }
@@ -621,7 +627,7 @@ import LumiereTestSupport
             let entry = ConfiguredProvider.quebraGalho()
             let report = unavailable(try await tester(for: entry, transport: transport).listModels(for: entry))
             #expect(report?.failure == .decoding, "body: \(body)")
-            #expect(report?.messagePtBR.contains(appText("nenhum modelo", "no models")) == true, "body: \(body)")
+            #expect(report?.messagePtBR.contains(runtimeExpected(.modelsEmpty, legacy: appText("nenhum modelo", "no models"))) == true, "body: \(body)")
         }
     }
 
@@ -632,7 +638,7 @@ import LumiereTestSupport
         let transport = StubTransport { [self] _ in json(body) }
         let entry = ConfiguredProvider.gemini()
         let report = unavailable(try await tester(for: entry, transport: transport).listModels(for: entry))
-        #expect(report?.messagePtBR.contains(appText("nenhum modelo", "no models")) == true)
+        #expect(report?.messagePtBR.contains(runtimeExpected(.modelsIneligible, legacy: appText("nenhum modelo", "no models"))) == true)
     }
 
     @Test func htmlBodyAndErrorBodyGetDistinctMessages() async throws {
@@ -640,11 +646,11 @@ import LumiereTestSupport
         let html = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("<html><body>Welcome</body></html>".utf8)) }
         let htmlReport = unavailable(try await tester(for: entry, transport: html).listModels(for: entry))
         #expect(htmlReport?.failure == .decoding)
-        #expect(htmlReport?.messagePtBR.contains(appText("página ou texto", "page or text")) == true)
+        #expect(htmlReport?.messagePtBR.contains(runtimeExpected(.modelsBadBody, legacy: appText("página ou texto", "page or text"))) == true)
 
         let errorBody = StubTransport { _ in HTTPResponse(statusCode: 200, body: Data("{\"error\":{\"message\":\"x\"}}".utf8)) }
         let errorReport = unavailable(try await tester(for: entry, transport: errorBody).listModels(for: entry))
-        #expect(errorReport?.messagePtBR.contains("erro") == true)
+        #expect(errorReport?.messagePtBR.contains(runtimeExpected(.modelsError, legacy: "erro")) == true)
     }
 
     @Test func httpFailuresAllBecomeUnavailableWithPortugueseMessages() async throws {

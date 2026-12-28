@@ -531,11 +531,14 @@ struct SessionCoordinatorCorrectionTests {
         #expect(await harness.coordinator.state == .idle)
     }
 
-    @Test("Reobserve failure aborts the batch and feeds planner replanning")
-    func reobserveFailureAbortsAndReplans() async {
+    @Test("A failed read may replan only when the previous action did not take effect", arguments: [false, true])
+    func reobserveFailureRespectsReceipt(applied: Bool) async {
         let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
         let observer = FailingReobserveObserver()
-        let executor = FakeStepExecutor()
+        let executor = FakeStepExecutor(customHandler: { step in
+            ActionExecutionResult(step: step, outcome: applied ? .success : .failed(reason: "untouched"),
+                                  duration: .zero, effectApplied: applied)
+        })
         let router = FakeTurnRouter(
             routeHandler: { _, _ in .planner(stream: makePlannedStream([.action(step)])) },
             continueHandler: { _, _ in makePlannedStream([.control(.done)]) }
@@ -550,8 +553,9 @@ struct SessionCoordinatorCorrectionTests {
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tenta"))
 
         #expect(await executor.executedSteps.count == 1)
-        #expect(await router.continuationContexts.count == 1)
-        #expect(await router.continuationContexts.first?.replanReason?.contains("Reobservation failed") == true)
+        let contexts = await router.continuationContexts
+        #expect(contexts.count == (applied ? 0 : 1))
+        if !applied { #expect(contexts.first?.replanReason?.contains("Reobservation failed") == true) }
     }
 
     // MARK: the observation layer metadata + generation validation

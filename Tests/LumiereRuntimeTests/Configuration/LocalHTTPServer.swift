@@ -1,4 +1,7 @@
 import Foundation
+import Dispatch
+import Testing
+import LumiereTestSupport
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -89,7 +92,11 @@ final class LocalHTTPServer: @unchecked Sendable {
     private let listenSocket: SocketFD
     private let lock = NSLock()
     private var stopping = false
-    private var acceptThread: Thread?
+    private var activeClient: SocketFD?
+    private var counters = LoopbackFixtureCounters()
+    var diagnostics: String { locked { counters.description } }
+    private let acceptFinished = DispatchGroup()
+    private let stopDelay = DispatchSemaphore(value: 0)
     private let handler: @Sendable (String) -> StubResponse
     let port: UInt16
 
@@ -105,10 +112,14 @@ final class LocalHTTPServer: @unchecked Sendable {
 
         var yes: Int32 = 1
         #if os(Windows)
-        _ = withUnsafePointer(to: &yes) { pointer in
+        // This is a private ephemeral endpoint, never a shared/listener-takeover port.
+        guard withUnsafePointer(to: &yes, { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<Int32>.size) { rebound in
-                setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, rebound, socklen_t(MemoryLayout<Int32>.size))
+                setsockopt(socketFD, SOL_SOCKET, ~SO_REUSEADDR, rebound, socklen_t(MemoryLayout<Int32>.size))
             }
+        }) == 0 else {
+            close(socketFD)
+            throw SocketError(description: "setting SO_EXCLUSIVEADDRUSE failed")
         }
         #else
         _ = setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -144,7 +155,7 @@ final class LocalHTTPServer: @unchecked Sendable {
         port = UInt16(bigEndian: boundAddress.sin_port)
 
         let thread = Thread { [self] in self.acceptLoop() }
-        acceptThread = thread
+        acceptFinished.enter()
         thread.start()
     }
 
@@ -161,17 +172,22 @@ final class LocalHTTPServer: @unchecked Sendable {
         let alreadyStopping = locked { () -> Bool in
             let current = stopping
             stopping = true
+            // Shutdown wakes a blocked receive; close remains the accept thread's responsibility.
+            if let client = activeClient {
+                #if os(Windows)
+                _ = shutdown(client, SD_BOTH)
+                #else
+                _ = shutdown(client, Int32(SHUT_RDWR))
+                #endif
+            }
             return current
         }
-        guard !alreadyStopping else { return }
-        wakeListener()
-        acceptThread?.cancel()
-        if let thread = acceptThread {
-            for _ in 0..<100 where thread.isExecuting {
-                Thread.sleep(forTimeInterval: 0.001)
-            }
+        if !alreadyStopping { stopDelay.signal(); wakeListener() }
+        // The socket owner closes before signaling. A slow worker can never cause a
+        // close from another thread or a recycled handle to be used. Surface any stuck fixture.
+        if acceptFinished.wait(timeout: .now() + .seconds(10)) == .timedOut {
+            Issue.record("Loopback fixture did not stop; \(diagnostics)")
         }
-        close(listenSocket)
     }
 
     private func wakeListener() {
@@ -195,22 +211,36 @@ final class LocalHTTPServer: @unchecked Sendable {
     private func isStopping() -> Bool { locked { stopping } }
 
     private func acceptLoop() {
+        defer { close(listenSocket); acceptFinished.leave() }
         while !isStopping() {
             var clientAddress = sockaddr()
             var clientLength = socklen_t(MemoryLayout<sockaddr>.size)
             let client = accept(listenSocket, &clientAddress, &clientLength)
             guard client != Self.invalidFD else {
+                // Capture immediately: locks or another Winsock call may change the thread-local code.
+                #if os(Windows)
+                let code = WSAGetLastError()
+                let retry = LoopbackFixtureWire.retryWindowsAccept(code)
+                #else
+                let code = errno
+                let retry = code == EINTR || code == ECONNABORTED || code == ECONNRESET
+                #endif
                 if isStopping() { break }
-#if os(Windows)
-                // A persistent accept failure must not spin this loop at
-                // 100% CPU; only EINTR/EWOULDBLOCK are transient retries.
-                let wsaError = WSAGetLastError()
-                if wsaError != 10004 && wsaError != 10035 { break }
-#endif
-                continue
+                locked { counters.acceptFailures += 1; counters.lastAcceptCode = code }
+                if retry { continue }
+                break
             }
-            handle(client)
-            close(client)
+            let admitted = locked { () -> Bool in
+                guard !stopping else { return false }
+                activeClient = client
+                counters.accepted += 1
+                return true
+            }
+            if admitted { handle(client) }
+            locked {
+                activeClient = nil
+                close(client)
+            }
         }
     }
 
@@ -220,13 +250,15 @@ final class LocalHTTPServer: @unchecked Sendable {
         _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
         #endif
         guard let request = receiveRequest(from: client),
-              let firstLine = request.components(separatedBy: "\r\n").first else { return }
+              let firstLine = request.components(separatedBy: "\r\n").first else {
+            locked { counters.readFailures += 1 }
+            return
+        }
+        locked { counters.framed += 1 }
         let parts = firstLine.split(separator: " ")
         let path = parts.count >= 2 ? String(parts[1]) : "/"
         let stub = handler(path)
-        if stub.delaySeconds > 0 {
-            Thread.sleep(forTimeInterval: stub.delaySeconds)
-        }
+        if stub.delaySeconds > 0, stopDelay.wait(timeout: .now() + stub.delaySeconds) == .success { return }
         guard !isStopping() else { return }
         let reason = switch stub.status {
         case 200: "OK"
@@ -237,13 +269,14 @@ final class LocalHTTPServer: @unchecked Sendable {
         default: "Error"
         }
         let response = "HTTP/1.1 \(stub.status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(stub.body.utf8.count)\r\nConnection: close\r\n\r\n\(stub.body)"
-        _ = sendAll(Data(response.utf8), to: client)
+        let sent = sendAll(Data(response.utf8), to: client)
+        locked { if sent { counters.replies += 1 } else { counters.writeFailures += 1 } }
     }
 
     private func receiveRequest(from client: SocketFD) -> String? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while data.count < 65_536 {
+        while data.count < LoopbackFixtureWire.limit {
             #if os(Windows)
             let received = recvBytes(client, &buffer, buffer.count)
             #else
@@ -251,11 +284,13 @@ final class LocalHTTPServer: @unchecked Sendable {
             #endif
             guard received > 0 else { return nil }
             data.append(contentsOf: buffer[..<received])
-            if String(data: data, encoding: .utf8)?.contains("\r\n\r\n") == true {
-                break
+            switch LoopbackFixtureWire.frame(data) {
+            case .complete(let header): return header
+            case .more: continue
+            case .invalid: return nil
             }
         }
-        return String(data: data, encoding: .utf8)
+        return nil
     }
 
     private func sendAll(_ data: Data, to client: SocketFD) -> Bool {

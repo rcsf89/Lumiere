@@ -110,7 +110,7 @@ public extension ApplicationController {
     }
 }
 
-/// Why a ``TextInserter`` did nothing.
+/// Outcomes which prevent or interrupt a text insertion.
 public enum TextInsertionError: Error, Hashable, Sendable {
     /// Nothing was inserted and nothing changed on screen, so the caller may write the text another way
     /// without risking it appearing twice. Any other error leaves that unknown.
@@ -119,6 +119,11 @@ public enum TextInsertionError: Error, Hashable, Sendable {
     /// Nothing was inserted, but unlike ``notApplied(_:)`` this is no reason to write the text another way:
     /// keystrokes would follow the same focus to the wrong field.
     case focusChanged
+    /// The native write was not dispatched. Stop: do not switch methods or replan.
+    case inputRefused
+    /// Some events were accepted, or a dispatched value write returned an ambiguous result.
+    /// Full insertion was not established. Never type the text (or its inferred suffix) again.
+    case effectUnconfirmed
 }
 
 /// Inserts a whole piece of text at the keyboard focus in one step, without keystrokes and without

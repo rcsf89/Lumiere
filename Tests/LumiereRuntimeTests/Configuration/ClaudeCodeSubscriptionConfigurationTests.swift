@@ -283,7 +283,7 @@ struct ClaudeCodeSubscriptionConfigurationTests {
         let refused = await tester(false, true).test(.claudeCodeSubscription())
         #expect(!refused.isSuccess && refused.failure == .invalidConfiguration)
         let missing = await tester(true, false).test(.claudeCodeSubscription())
-        #expect(!missing.isSuccess && missing.messagePtBR.contains(appText("não está instalado", "not installed")))
+        #expect(!missing.isSuccess && missing.messagePtBR.contains(runtimeExpected(.claudeMissing, legacy: appText("não está instalado", "not installed"))))
         let ready = await tester(true, true).test(.claudeCodeSubscription())
         #expect(ready.isSuccess)
         #expect(claude.launches == 0, "the free check never starts a generation")

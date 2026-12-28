@@ -3,18 +3,59 @@ import WinSDK
 import LumiereCore
 import LumierePlatform
 
-/// Secret storage backed by the Windows Credential Manager (`wincred`).
-///
-/// Each `SecretRef` maps to a generic credential named
-/// `"<service>/<ref.name>"`; the blob holds the UTF-8 secret. Secret values
-/// never appear in errors or descriptions.
+// Synchronous by design: WinCred pointers cannot escape the owning buffer.
+// The public initializer always uses native WinCred; the internal seam is for tests.
+protocol WindowsCredentialCalls: Sendable {
+    func read(_ target: [WCHAR], decode: (CREDENTIALW) -> Secret?) throws -> Secret?
+    func write(_ record: inout CREDENTIALW) throws
+    func delete(_ target: [WCHAR]) throws
+}
+
+private struct SystemWindowsCredentialCalls: WindowsCredentialCalls {
+    func read(_ target: [WCHAR], decode: (CREDENTIALW) -> Secret?) throws -> Secret? {
+        var credential: UnsafeMutablePointer<CREDENTIALW>?
+        let failure: DWORD? = target.withUnsafeBufferPointer {
+            CredReadW($0.baseAddress, DWORD(CRED_TYPE_GENERIC), 0, &credential) ? nil : GetLastError()
+        }
+        if let code = failure {
+            if code == DWORD(ERROR_NOT_FOUND) { return nil }
+            throw LumiereError.system(operation: "credential.read", code: Int32(bitPattern: code))
+        }
+        guard let credential else { throw LumiereError.system(operation: "credential.read", code: 0) }
+        defer { CredFree(credential) }
+        return decode(credential.pointee)
+    }
+
+    func write(_ record: inout CREDENTIALW) throws {
+        // Capture GetLastError on the same thread, immediately on failure.
+        guard CredWriteW(&record, 0) else {
+            throw LumiereError.system(operation: "credential.write", code: Int32(bitPattern: GetLastError()))
+        }
+    }
+
+    func delete(_ target: [WCHAR]) throws {
+        let failure: DWORD? = target.withUnsafeBufferPointer {
+            CredDeleteW($0.baseAddress, DWORD(CRED_TYPE_GENERIC), 0) ? nil : GetLastError()
+        }
+        if let code = failure, code != DWORD(ERROR_NOT_FOUND) {
+            throw LumiereError.system(operation: "credential.delete", code: Int32(bitPattern: code))
+        }
+    }
+}
+
+/// Secret storage backed by Windows Credential Manager (WinCred).
+/// Targets use "<service>/<ref.name>"; payloads are UTF-8. Never log them.
 public struct WindowsCredentialStore: SecretStore, Sendable {
-    /// Credential target prefix; keeps Lumiere secrets grouped and
-    /// distinguishable from other Credential Manager entries.
     public let service: String
+    private let calls: any WindowsCredentialCalls
 
     public init(service: String = "dev.lumiere.secrets") {
+        self.init(service: service, calls: SystemWindowsCredentialCalls())
+    }
+
+    init(service: String, calls: any WindowsCredentialCalls) {
         self.service = service
+        self.calls = calls
     }
 
     private func targetName(for ref: SecretRef) -> String {
@@ -22,22 +63,12 @@ public struct WindowsCredentialStore: SecretStore, Sendable {
     }
 
     public func secret(for ref: SecretRef) async throws -> Secret? {
-        var target = wideString(targetName(for: ref))
-        var credential: UnsafeMutablePointer<CREDENTIALW>?
-        let found = target.withUnsafeMutableBufferPointer { buffer in
-            CredReadW(buffer.baseAddress, DWORD(CRED_TYPE_GENERIC), 0, &credential)
+        try calls.read(wideString(targetName(for: ref))) { record in
+            guard record.CredentialBlobSize > 0, let blob = record.CredentialBlob else { return nil }
+            let bytes = UnsafeBufferPointer(start: blob, count: Int(record.CredentialBlobSize))
+            guard let text = String(bytes: bytes, encoding: .utf8), !text.isEmpty else { return nil }
+            return Secret(text)
         }
-        guard found, let credential else {
-            let code = GetLastError()
-            if code == DWORD(ERROR_NOT_FOUND) { return nil }
-            throw LumiereError.system(operation: "credential.read", code: Int32(code))
-        }
-        defer { CredFree(credential) }
-        let record = credential.pointee
-        guard record.CredentialBlobSize > 0, let blob = record.CredentialBlob else { return nil }
-        let bytes = UnsafeBufferPointer(start: blob, count: Int(record.CredentialBlobSize))
-        guard let text = String(bytes: bytes, encoding: .utf8), !text.isEmpty else { return nil }
-        return Secret(text)
     }
 
     public func setSecret(_ secret: Secret, for ref: SecretRef) async throws {
@@ -54,25 +85,13 @@ public struct WindowsCredentialStore: SecretStore, Sendable {
                     record.UserName = userBuffer.baseAddress
                     record.CredentialBlobSize = DWORD(blobBuffer.count)
                     record.CredentialBlob = UnsafeMutablePointer<BYTE>(mutating: blobBuffer.baseAddress)
-                    let written = withUnsafeMutablePointer(to: &record) { CredWriteW($0, 0) }
-                    guard written else {
-                        throw LumiereError.system(operation: "credential.write", code: Int32(GetLastError()))
-                    }
+                    try calls.write(&record)
                 }
             }
         }
     }
 
     public func removeSecret(for ref: SecretRef) async throws {
-        var target = wideString(targetName(for: ref))
-        let deleted = target.withUnsafeMutableBufferPointer { buffer in
-            CredDeleteW(buffer.baseAddress, DWORD(CRED_TYPE_GENERIC), 0)
-        }
-        if !deleted {
-            let code = GetLastError()
-            if code != DWORD(ERROR_NOT_FOUND) {
-                throw LumiereError.system(operation: "credential.delete", code: Int32(code))
-            }
-        }
+        try calls.delete(wideString(targetName(for: ref)))
     }
 }

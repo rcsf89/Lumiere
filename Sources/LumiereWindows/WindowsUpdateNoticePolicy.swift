@@ -1,4 +1,5 @@
 import Foundation
+import LumiereCore
 
 /// Local-only presentation policy used by WindowsUpdateEngine. A validated
 /// manifest is not a verified installer. This type has no I/O, timer or install action.
@@ -8,17 +9,17 @@ struct WindowsUpdateNoticePolicy<Candidate: Equatable & Sendable>: Sendable {
         case available, recovery
         var title: String {
             switch self {
-            case .available: return "Está disponível uma atualização."
-            case .recovery: return "Não foi possível concluir a transferência."
+            case .available: return InterfaceText.localized("Está disponível uma atualização.")
+            case .recovery: return InterfaceText.localized("Não foi possível concluir a transferência.")
             }
         }
         var review: String {
             switch self {
-            case .available: return "Ver detalhes"
-            case .recovery: return "Rever opções"
+            case .available: return InterfaceText.localized("Ver detalhes")
+            case .recovery: return InterfaceText.localized("Rever opções")
             }
         }
-        var later: String { "Mais tarde" }
+        var later: String { InterfaceText.localized("Mais tarde") }
     }
     struct Activity: Equatable, Sendable {
         var dictating: Bool

@@ -1,4 +1,7 @@
 import Foundation
+import Dispatch
+import Testing
+import LumiereTestSupport
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -91,11 +94,13 @@ final class LocalHTTPServer: @unchecked Sendable {
     private let listenSocket: SocketFD
     private let lock = NSLock()
     private var stopping = false
+    private var activeClient: SocketFD?
+    private var counters = LoopbackFixtureCounters()
+    var diagnostics: String { locked { counters.description } }
     private var requestLog: [RecordedRequest] = []
     private var redirectLocationValue: String?
     private var cannedResponses: [String: CannedResponse] = [:]
-    private var writeFailureCount = 0
-    private var acceptThread: Thread?
+    private let acceptFinished = DispatchGroup()
     let port: UInt16
 
     init() throws {
@@ -109,10 +114,14 @@ final class LocalHTTPServer: @unchecked Sendable {
 
         var yes: Int32 = 1
         #if os(Windows)
-        _ = withUnsafePointer(to: &yes) { pointer in
+        // This is a private ephemeral endpoint, never a shared/listener-takeover port.
+        guard withUnsafePointer(to: &yes, { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<Int32>.size) { rebound in
-                setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, rebound, socklen_t(MemoryLayout<Int32>.size))
+                setsockopt(socketFD, SOL_SOCKET, ~SO_REUSEADDR, rebound, socklen_t(MemoryLayout<Int32>.size))
             }
+        }) == 0 else {
+            close(socketFD)
+            throw SocketError(description: "setting SO_EXCLUSIVEADDRUSE failed")
         }
         #else
         _ = setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -150,7 +159,7 @@ final class LocalHTTPServer: @unchecked Sendable {
         let thread = Thread { [self] in
             self.acceptLoop()
         }
-        acceptThread = thread
+        acceptFinished.enter()
         thread.start()
     }
 
@@ -163,7 +172,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     }
 
     var observedWriteFailures: Int {
-        locked { writeFailureCount }
+        locked { counters.writeFailures }
     }
 
     var recordedRequests: [RecordedRequest] {
@@ -190,18 +199,23 @@ final class LocalHTTPServer: @unchecked Sendable {
         let alreadyStopping = locked { () -> Bool in
             let current = stopping
             stopping = true
+            // Shutdown wakes a blocked receive; close remains the accept thread's responsibility.
+            if let client = activeClient {
+                #if os(Windows)
+                _ = shutdown(client, SD_BOTH)
+                #else
+                _ = shutdown(client, Int32(SHUT_RDWR))
+                #endif
+            }
             return current
         }
-        guard !alreadyStopping else { return }
+        if !alreadyStopping { wakeListener() }
 
-        wakeListener()
-        acceptThread?.cancel()
-        if let thread = acceptThread {
-            for _ in 0..<100 where thread.isExecuting {
-                Thread.sleep(forTimeInterval: 0.001)
-            }
+        // The socket owner closes before signaling. A slow worker can never cause a
+        // close from another thread or a recycled handle to be used. Surface any stuck fixture.
+        if acceptFinished.wait(timeout: .now() + .seconds(10)) == .timedOut {
+            Issue.record("Loopback fixture did not stop; \(diagnostics)")
         }
-        close(listenSocket)
     }
 
 
@@ -229,26 +243,40 @@ final class LocalHTTPServer: @unchecked Sendable {
     }
 
     private func recordWriteFailure() {
-        locked { writeFailureCount += 1 }
+        locked { counters.writeFailures += 1 }
     }
 
     private func acceptLoop() {
+        defer { close(listenSocket); acceptFinished.leave() }
         while !isStopping() {
             var clientAddress = sockaddr()
             var clientLength = socklen_t(MemoryLayout<sockaddr>.size)
             let client = accept(listenSocket, &clientAddress, &clientLength)
             guard client != Self.invalidFD else {
+                // Capture immediately: locks or another Winsock call may change the thread-local code.
+                #if os(Windows)
+                let code = WSAGetLastError()
+                let retry = LoopbackFixtureWire.retryWindowsAccept(code)
+                #else
+                let code = errno
+                let retry = code == EINTR || code == ECONNABORTED || code == ECONNRESET
+                #endif
                 if isStopping() { break }
-#if os(Windows)
-                // A persistent accept failure must not spin this loop at
-                // 100% CPU; only EINTR/EWOULDBLOCK are transient retries.
-                let wsaError = WSAGetLastError()
-                if wsaError != 10004 && wsaError != 10035 { break }
-#endif
-                continue
+                locked { counters.acceptFailures += 1; counters.lastAcceptCode = code }
+                if retry { continue }
+                break
             }
-            handle(client)
-            close(client)
+            let admitted = locked { () -> Bool in
+                guard !stopping else { return false }
+                activeClient = client
+                counters.accepted += 1
+                return true
+            }
+            if admitted { handle(client) }
+            locked {
+                activeClient = nil
+                close(client)
+            }
         }
     }
 
@@ -258,7 +286,11 @@ final class LocalHTTPServer: @unchecked Sendable {
         _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
         #endif
         guard let request = receiveRequest(from: client),
-              let firstLine = request.components(separatedBy: "\r\n").first else { return }
+              let firstLine = request.components(separatedBy: "\r\n").first else {
+            locked { counters.readFailures += 1 }
+            return
+        }
+        locked { counters.framed += 1 }
         let parts = firstLine.split(separator: " ")
         let path = parts.count >= 2 ? String(parts[1]) : "/"
         record(path: path, headers: Self.parseHeaders(request))
@@ -289,7 +321,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     private func receiveRequest(from client: SocketFD) -> String? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while data.count < 65_536 {
+        while data.count < LoopbackFixtureWire.limit {
             #if os(Windows)
             let received = recvBytes(client, &buffer, buffer.count)
             #else
@@ -297,14 +329,13 @@ final class LocalHTTPServer: @unchecked Sendable {
             #endif
             guard received > 0 else { return nil }
             data.append(contentsOf: buffer[..<received])
-            // Drain the body too: closing with unread bytes resets the connection.
-            if let end = data.range(of: Data("\r\n\r\n".utf8)) {
-                let head = String(data: data[..<end.lowerBound], encoding: .utf8) ?? ""
-                let length = Int(Self.parseHeaders(head)["content-length"] ?? "") ?? 0
-                if data.count - end.upperBound >= length { break }
+            switch LoopbackFixtureWire.frame(data) {
+            case .complete(let header): return header
+            case .more: continue
+            case .invalid: return nil
             }
         }
-        return String(data: data, encoding: .utf8)
+        return nil
     }
 
     private static func parseHeaders(_ request: String) -> [String: String] {
@@ -331,7 +362,8 @@ final class LocalHTTPServer: @unchecked Sendable {
     private func sendFixedResponse(status: Int, reason: String, body: String, contentType: String = "text/plain", headers: [String: String] = [:], to client: SocketFD) {
         let extraHeaders = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
         let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        _ = sendAll(Data(response.utf8), to: client)
+        let sent = sendAll(Data(response.utf8), to: client)
+        locked { if sent { counters.replies += 1 } else { counters.writeFailures += 1 } }
     }
 
     private func sendFiniteStream(to client: SocketFD) {
@@ -342,7 +374,8 @@ final class LocalHTTPServer: @unchecked Sendable {
                 return
             }
         }
-        _ = sendAll(Data("0\r\n\r\n".utf8), to: client)
+        let sent = sendAll(Data("0\r\n\r\n".utf8), to: client)
+        locked { if sent { counters.replies += 1 } else { counters.writeFailures += 1 } }
     }
 
     private func sendEndlessStream(to client: SocketFD) {

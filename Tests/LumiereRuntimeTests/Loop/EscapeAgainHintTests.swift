@@ -50,7 +50,7 @@ struct EscapeAgainHintTests {
 
         await coordinator.handleUserInputEvent(.escapePressed(Date()))
 
-        let hint = SpokenMessages.pressEscapeAgainToStop()
+        let hint = runtimeExpected(.escapeHint, legacy: SpokenMessages.pressEscapeAgainToStop())
         let last = await overlay.states.last
         #expect(last?.0 == .thinking)
         #expect(last?.1 == hint)
@@ -93,7 +93,7 @@ struct EscapeAgainHintTests {
         let time = ManualTimeSource()
         let coordinator = makeCoordinator(router: FakeTurnRouter { _, _ in .ignore }, overlay: overlay, time: time)
         await coordinator.handleUserInputEvent(.escapePressed(Date()))
-        #expect(await overlay.states.allSatisfy { $0.1 != SpokenMessages.pressEscapeAgainToStop() })
+        #expect(await overlay.states.allSatisfy { $0.1 != runtimeExpected(.escapeHint, legacy: SpokenMessages.pressEscapeAgainToStop()) })
         await coordinator.stop()
     }
 

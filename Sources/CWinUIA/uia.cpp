@@ -1256,9 +1256,17 @@ int lumiere_uia_set_value_checked(const char* runtime_id, const char* value_utf8
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return 1;
         BSTR value = bstrFromUtf8(value_utf8 ? value_utf8 : "");
         int result = 2;
+        // Only a live, non-password target may receive a value write. Query
+        // metadata, never its current text; refuse on error as well as password.
+        // Perform this after pattern resolution and before the final session
+        // callback so a slow provider cannot bypass a concurrent Stop.
+        auto plainTarget = [&] {
+            BOOL password = TRUE;
+            return SUCCEEDED(element->get_CurrentIsPassword(&password)) && password == FALSE;
+        };
         ComPtr<IUIAutomationValuePattern> pattern;
         if (SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern), reinterpret_cast<void**>(pattern.out()))) && pattern) {
-            result = checkedMutation(check, context, [&] { return pattern->SetValue(value); });
+            result = plainTarget() ? checkedMutation(check, context, [&] { return pattern->SetValue(value); }) : 2;
         } else {
             ComPtr<IUIAutomationRangeValuePattern> range;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_RangeValuePatternId, __uuidof(IUIAutomationRangeValuePattern), reinterpret_cast<void**>(range.out()))) && range) {
@@ -1266,7 +1274,7 @@ int lumiere_uia_set_value_checked(const char* runtime_id, const char* value_utf8
                 char* endPtr = nullptr;
                 double parsed = std::strtod(text, &endPtr);
                 // Unparseable input must not silently set the range to 0.
-                result = endPtr == text ? 2 : (checkedMutation(check, context, [&] { return range->SetValue(parsed); }));
+                result = endPtr == text || !plainTarget() ? 2 : checkedMutation(check, context, [&] { return range->SetValue(parsed); });
             }
             // No WM_SETTEXT fallback: NativeWindowHandle is often the
             // top-level/container HWND, so writing to it could rename the

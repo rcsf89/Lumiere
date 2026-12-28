@@ -1,5 +1,5 @@
 // Synthetic key proof, epochs, samples, times and recogniser; no Win32 or device.
-#include "../../Sources/CWinNative/lumiere_ptt_session.h"
+#include "../../Sources/CWinNative/lumiere_ptt_capture.h"
 #include <cstdio>
 using Job=lumiere::PttSession;
 using Key=Job::Key;
@@ -46,5 +46,42 @@ int main() {
     longText.decode([](auto*,auto){return std::string(16385,'x');});CHECK(!longText.takeDraft(draft));
     Job nul(3,key,1,gate); CHECK(nul.packet(2,data,3)); CHECK(nul.release(key,4));
     nul.decode([](auto*,auto){return std::string("abc\0def",7);}); CHECK(!nul.takeDraft(draft));
+    // Release, focus/consent revocation, explicit Stop and physical key-up
+    // observed before its queued WM_KEYUP. Each can race any driver stage.
+    for (int reason=0;reason<4;++reason) for (int boundary=0;boundary<=4;++boundary) {
+        bool focus=true, physical=true; unsigned stages=0,stops=0,reads=0,decodes=0;
+        Job pending(3,key,1,[&]{return focus;});
+        auto revoke=[&] {
+            if (reason==0) (void)pending.release(key,3);
+            if (reason==1) focus=false;
+            if (reason==2) pending.cancel();
+            if (reason==3) physical=false;
+        };
+        auto heldNow=[&]{return pending.live(3) && physical;};
+        auto stage=[&]{if (++stages==static_cast<unsigned>(boundary)) revoke();return true;};
+        if (!boundary) revoke();
+        const bool ran=lumiere::withHeldPttCapture(heldNow,stage,stage,stage,stage,
+            [&]{++stops;},[&]{++reads;(void)pending.packet(4,data,3);});
+        CHECK(!ran); CHECK(stages==static_cast<unsigned>(boundary)); CHECK(reads==0);
+        CHECK(stops==(boundary==4?1u:0u)); // late Start is stopped exactly once
+        pending.cancel(); focus=true; physical=true; // a new gesture cannot rearm this job
+        CHECK(!pending.release(key,5));
+        pending.decode([&](auto*,auto){++decodes;return "stale";});
+        CHECK(decodes==0); CHECK(!pending.takeDraft(draft));
+    }
+    {
+        bool running=false; int reads=0,stops=0;
+        auto yes=[] {return true;}; auto start=[&]{running=true;return true;};
+        auto stop=[&]{running=false;++stops;};
+        CHECK(lumiere::withHeldPttCapture(yes,yes,yes,yes,start,stop,[&]{if(running) ++reads;}));
+        CHECK(reads==1 && stops==1 && !running);
+        CHECK(!lumiere::withHeldPttCapture(yes,yes,yes,yes,[]{return false;},stop,[&]{++reads;}));
+        CHECK(reads==1 && stops==1 && !running);
+        try {
+            lumiere::withHeldPttCapture(yes,yes,yes,yes,start,stop,[]{throw 1;});
+            CHECK(false);
+        } catch (int) { CHECK(stops==2 && !running); }
+    }
     std::printf("local PTT: %d synthetic checks passed; zero devices, network or real model\n",passed);
+    return 0;
 }

@@ -1,0 +1,65 @@
+{
+  "Ponteiro": {
+    "pt-PT": "Ponteiro",
+    "en": "Pointer",
+    "es-ES": "Puntero",
+    "fr-FR": "Pointeur",
+    "de-DE": "Zeiger",
+    "ja-JP": "ポインター",
+    "zh-CN": "指针"
+  },
+  "Teclado": {
+    "pt-PT": "Teclado",
+    "en": "Keyboard",
+    "es-ES": "Teclado",
+    "fr-FR": "Clavier",
+    "de-DE": "Tastatur",
+    "ja-JP": "キーボード",
+    "zh-CN": "键盘"
+  },
+  "Escrita": {
+    "pt-PT": "Escrita",
+    "en": "Text entry",
+    "es-ES": "Introducción de texto",
+    "fr-FR": "Saisie de texte",
+    "de-DE": "Texteingabe",
+    "ja-JP": "テキスト入力",
+    "zh-CN": "文本输入"
+  },
+  "Controlo": {
+    "pt-PT": "Controlo",
+    "en": "Control",
+    "es-ES": "Control",
+    "fr-FR": "Commande",
+    "de-DE": "Steuerelement",
+    "ja-JP": "コントロール",
+    "zh-CN": "控件"
+  },
+  "Espera": {
+    "pt-PT": "Espera",
+    "en": "Wait",
+    "es-ES": "Espera",
+    "fr-FR": "Attente",
+    "de-DE": "Warten",
+    "ja-JP": "待機",
+    "zh-CN": "等待"
+  },
+  "Falhas": {
+    "pt-PT": "Falhas",
+    "en": "Failures",
+    "es-ES": "Fallos",
+    "fr-FR": "Échecs",
+    "de-DE": "Fehler",
+    "ja-JP": "失敗",
+    "zh-CN": "失败"
+  },
+  "Não foi possível aceder à sessão guardada. Tenta novamente.": {
+    "pt-PT": "Não foi possível aceder à sessão guardada. Tenta novamente.",
+    "en": "Couldn’t access the saved sign-in. Try again.",
+    "es-ES": "No se ha podido acceder a la sesión guardada. Inténtalo de nuevo.",
+    "fr-FR": "Impossible d’accéder à la session enregistrée. Réessayez.",
+    "de-DE": "Auf die gespeicherte Anmeldung konnte nicht zugegriffen werden. Versuche es erneut.",
+    "ja-JP": "保存されたログイン情報にアクセスできませんでした。もう一度お試しください。",
+    "zh-CN": "无法访问已保存的登录信息。请重试。"
+  }
+}

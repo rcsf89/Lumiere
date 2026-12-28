@@ -115,10 +115,13 @@ enum ClaudeCodeSubscriptionSupport {
     }
 
     static func report(_ entry: ConfiguredProvider, error: ClaudeCodeError) -> ProviderConnectionReport {
-        ProviderConnectionReport(
-            providerID: entry.id, isSuccess: false, failure: failure(for: error),
-            messagePtBR: error.message()
-        )
+        #if os(Windows)
+        let display = error.interfaceMessage()
+        #else
+        let display = error.message()
+        #endif
+        return ProviderConnectionReport(
+            providerID: entry.id, isSuccess: false, failure: failure(for: error), messagePtBR: display)
     }
 
     /// The free check: risk accepted, program found, and `claude auth status` says signed in. Nothing is generated.
@@ -132,7 +135,7 @@ enum ClaudeCodeSubscriptionSupport {
         case .ready:
             return ProviderConnectionReport(
                 providerID: entry.id, isSuccess: true,
-                messagePtBR: appText("O Claude Code está instalado e conectado.", "Claude Code is installed and connected.")
+                messagePtBR: interfaceAppText("O Claude Code está instalado e conectado.", "Claude Code is installed and connected.")
             )
         }
     }

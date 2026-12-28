@@ -210,7 +210,7 @@ struct DraftWithPlannerRulesTests {
         #expect(writer.requests.count == calls)
         #expect(await session.executor.executedSteps.isEmpty)
         if calls == 1 {
-            #expect(await session.overlay.states.contains { $0.1 == appText("Ok, não fiz isso.", "OK, I didn't do that.") })
+            #expect(await session.overlay.states.contains { $0.1 == runtimeExpected(.declined, legacy: appText("Ok, não fiz isso.", "OK, I didn't do that.")) })
         }
         await session.coordinator.stop()
     }

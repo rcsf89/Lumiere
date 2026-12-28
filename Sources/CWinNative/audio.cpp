@@ -111,7 +111,8 @@ struct CaptureLease {
 
 // The Windows shared-mode engine keeps resampler state across packets.
 // Rounding and independently interpolating each chunk duplicated seams.
-HRESULT openPcmClient(IMMDevice* device, int rate, int channels, ComPtr<IAudioClient>& client) {
+template<class Allowed>
+HRESULT openPcmClient(IMMDevice* device, int rate, int channels, ComPtr<IAudioClient>& client, Allowed allowed) {
     if (!device || rate < 8000 || rate > 192000 || channels < 1 || channels > 8) return E_INVALIDARG;
     WAVEFORMATEXTENSIBLE fmt{};
     auto& w = fmt.Format;
@@ -131,9 +132,14 @@ HRESULT openPcmClient(IMMDevice* device, int rate, int channels, ComPtr<IAudioCl
     }
     const HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ppv(client));
     if (FAILED(hr) || !client) return FAILED(hr) ? hr : E_NOINTERFACE;
+    if (!allowed()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     return client->Initialize(AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
         2'000'000, 0, &w, nullptr); // 200 ms, REFERENCE_TIME units.
+}
+
+HRESULT openPcmClient(IMMDevice* device, int rate, int channels, ComPtr<IAudioClient>& client) {
+    return openPcmClient(device,rate,channels,client,[] { return true; });
 }
 
 float rmsLevel(const std::vector<int16_t>& samples) {
@@ -372,26 +378,31 @@ bool lumiereStartPttCapture(const std::shared_ptr<lumiere::PttSession>& job,
                 {
                     CaptureLease lease; AudioApartment apartment; ComPtr<IMMDevice> device;
                     ComPtr<IAudioClient> client; ComPtr<IAudioCaptureClient> capture;
-                    if (!lease.acquired || !apartment.usable() || !live() || !selectedMicrophone(device,id) ||
-                        !live() || FAILED(openPcmClient(device.get(),16000,1,client)) ||
-                        FAILED(client->GetService(__uuidof(IAudioCaptureClient),ppv(capture))) || !capture ||
-                        !live() || !physicallyHeld() || FAILED(client->Start())) { job->cancel(); return; }
-                    bool previous=false;
-                    while (live() && physicallyHeld()) {
-                        BYTE* data=nullptr; UINT32 frames=0; DWORD flags=0;
-                        const HRESULT hr=capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
-                        if (FAILED(hr)) { job->cancel(); break; }
-                        if (hr==AUDCLNT_S_BUFFER_EMPTY) { Sleep(4); continue; }
-                        bool invalid=frames>16000 || (frames && capturePacketInvalid(previous,data!=nullptr,flags));
-                        if (!invalid && frames && live() && physicallyHeld()) {
-                            static const std::int16_t zeros[16000]{};
-                            job->packet(GetTickCount64(),(flags&AUDCLNT_BUFFERFLAGS_SILENT) ?
-                                zeros : reinterpret_cast<const std::int16_t*>(data),frames);
-                        }
-                        if (FAILED(capture->ReleaseBuffer(frames)) || invalid) { job->cancel(); break; }
-                        if (frames) previous=true; else Sleep(4);
-                    }
-                    client->Stop();
+                    auto held=[&]{ return live() && physicallyHeld(); };
+                    if (!lease.acquired || !apartment.usable()) { job->cancel(); return; }
+                    const bool entered=lumiere::withHeldPttCapture(held,
+                        [&]{ return selectedMicrophone(device,id); },
+                        [&]{ return SUCCEEDED(openPcmClient(device.get(),16000,1,client,held)); },
+                        [&]{ return SUCCEEDED(client->GetService(__uuidof(IAudioCaptureClient),ppv(capture))) && capture.get(); },
+                        [&]{ return SUCCEEDED(client->Start()); }, [&]() noexcept { client->Stop(); },
+                        [&]{
+                            bool previous=false;
+                            while (live() && physicallyHeld()) {
+                                BYTE* data=nullptr; UINT32 frames=0; DWORD flags=0;
+                                const HRESULT hr=capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
+                                if (FAILED(hr)) { job->cancel(); break; }
+                                if (hr==AUDCLNT_S_BUFFER_EMPTY) { Sleep(4); continue; }
+                                bool invalid=frames>16000 || (frames && capturePacketInvalid(previous,data!=nullptr,flags));
+                                if (!invalid && frames && live() && physicallyHeld()) {
+                                    static const std::int16_t zeros[16000]{};
+                                    job->packet(GetTickCount64(),(flags&AUDCLNT_BUFFERFLAGS_SILENT) ?
+                                        zeros : reinterpret_cast<const std::int16_t*>(data),frames);
+                                }
+                                if (FAILED(capture->ReleaseBuffer(frames)) || invalid) { job->cancel(); break; }
+                                if (frames) previous=true; else Sleep(4);
+                            }
+                    });
+                    if (!entered) { job->cancel(); return; }
                 } // Release capture/device lease before inference, even if the driver returns late.
                 // OS key state may advance before the owner's real key-up message. Do
                 // not capture more data, and never synthesize an authorising release.

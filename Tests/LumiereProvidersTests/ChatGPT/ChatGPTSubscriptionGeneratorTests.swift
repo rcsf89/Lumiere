@@ -55,6 +55,19 @@ struct ChatGPTSubscriptionGeneratorTests {
         } catch { return error as? ChatGPTSubscriptionError }
     }
 
+    @Test func interfaceErrorsDoNotTranslateServerDataOrChangeCategories() {
+        let marker = #"fixture-\(status)"#
+        let error = ChatGPTSubscriptionError.requestRejected(status: 403, reason: marker)
+        let localized = Set(InterfaceLanguage.allCases.map { language -> String in
+            let shown = error.interfaceMessage(language: language)
+            #expect(shown.contains("403") && shown.contains(marker))
+            #expect(!ChatGPTSubscriptionError.storageFailed.interfaceMessage(language: language).lowercased().contains("mac"))
+            return shown
+        })
+        #expect(localized.count == 7)
+        #expect(error == .requestRejected(status: 403, reason: marker))
+    }
+
     @Test func readsCachedInputTokens() async throws {
         // The Responses API reports cache hits in `usage.input_tokens_details.cached_tokens`.
         let stream = """

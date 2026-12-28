@@ -19,6 +19,21 @@ public enum ChatGPTSignInError: Error, Hashable, Sendable {
     /// No local port could be opened for the browser to come back to.
     case callbackUnavailable
 
+    /// Windows interface presentation only; never used to classify provider responses.
+    public func interfaceMessage(language: InterfaceLanguage = .current()) -> String {
+        switch self {
+        case .cancelled: return InterfaceText.localized("Sign-in canceled.", language: language)
+        case .timedOut: return InterfaceText.localized("Sign-in took longer than 5 minutes and was ended. Try again.", language: language)
+        case .declined: return InterfaceText.localized("Access wasn't authorized in ChatGPT.", language: language)
+        case .planUseNotGranted: return ChatGPTSubscriptionError.planUseNotGranted.interfaceMessage(language: language)
+        case .wrongAccount: return InterfaceText.localized("You signed in with a different ChatGPT account. To switch, sign out and choose “Use Another Account”.", language: language)
+        case .invalidResponse: return InterfaceText.localized("The sign-in response didn't pass the security check. Try again.", language: language)
+        case .exchangeFailed: return InterfaceText.localized("ChatGPT didn't complete the sign-in. Check your internet connection and try again.", language: language)
+        case .browserUnavailable: return InterfaceText.localized("Couldn't open the browser.", language: language)
+        case .callbackUnavailable: return InterfaceText.localized("Couldn't prepare the return from the browser. Try again.", language: language)
+        }
+    }
+
     /// Ready-to-show message in the person's language.
     public var messagePtBR: String {
         switch self {
@@ -36,7 +51,13 @@ public enum ChatGPTSignInError: Error, Hashable, Sendable {
 }
 
 extension ChatGPTSignInError: LocalizedError {
-    public var errorDescription: String? { messagePtBR }
+    public var errorDescription: String? {
+        #if os(Windows)
+        interfaceMessage()
+        #else
+        messagePtBR
+        #endif
+    }
 }
 
 /// One-time random values of a sign-in attempt, produced by the platform.

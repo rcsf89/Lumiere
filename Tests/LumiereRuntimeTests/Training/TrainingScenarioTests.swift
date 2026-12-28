@@ -29,6 +29,36 @@ struct TrainingScenarioTests {
         #expect(navigation.localText.contains("não feita neste treino"))
     }
 
+    @Test("Windows preview presentation localizes seven languages without changing actions, decisions or CLI output")
+    func sevenDisplayLanguages() throws {
+        for scenario in TrainingScenario.allCases {
+            let plan = try TrainingPlanPreview.make(scenario)
+            let legacy = plan.localText
+            let rows = plan.rows
+            let titles = Set(InterfaceLanguage.allCases.map { plan.localizedText(language: $0) })
+            #expect(titles.count == 7)
+            for language in InterfaceLanguage.allCases {
+                let text = plan.localizedText(language: language)
+                let zero = InterfaceText.localized("Ações executadas: 0", language: language)
+                #expect(text.contains(zero))
+                #expect(text.contains(InterfaceText.localized(scenario.title, language: language)))
+                #expect(text.contains(InterfaceText.localized("Nenhum passo pode ser confirmado ou lançado a partir desta pré-visualização.", language: language)))
+                #expect(!text.contains("training.synthetic.editor") && !text.contains("example-field"))
+            }
+            #expect(plan.localText == legacy)
+            #expect(plan.rows == rows)
+            #expect(plan.localizedText(language: .portuguese) == legacy)
+        }
+        let sensitive = try TrainingPlanPreview.make(.sensitive)
+        let examples: [(InterfaceLanguage, String)] = [(.english, "protected field"), (.spanish, "campo protegido"),
+            (.french, "champ protégé"), (.german, "geschütztes Feld"), (.japanese, "保護された入力欄"),
+            (.chinese, "受保护的输入框")]
+        for (language, sample) in examples {
+            #expect(sensitive.localizedText(language: language).contains(sample))
+        }
+        #expect(sensitive.rows.allSatisfy { $0.verdict == .block && $0.risk == .blocked })
+    }
+
     @Test("Sensitive examples exercise actual absolute Core blocks, not assumed approvals")
     func sensitiveBlocks() throws {
         let plan = try TrainingPlanPreview.make(.sensitive)

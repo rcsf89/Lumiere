@@ -200,7 +200,7 @@ struct LastClickTests {
         await reading.open()
         let harness = Self.harness([LoopTestFixtures.step(Self.click)], observer)
         await run(harness)
-        #expect(await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains(appText("observar a tela", "read the screen")) == true })
+        #expect(await harness.overlay.states.contains { $0.0 == .error && $0.1?.contains(runtimeExpected(.screenNotVerified, legacy: appText("verificar o resultado", "verify the result"))) == true })
         await harness.coordinator.stop()
     }
 
@@ -219,6 +219,55 @@ struct LastClickTests {
         await stopped.value
         await turn.value
         #expect(await harness.executor.executedSteps.count == 1)
+        await harness.coordinator.stop()
+    }
+
+    @Test func passiveDeadlineReleasesTurnEvenWhenBothReadsIgnoreCancellation() async {
+        let observer = FakeObserver()
+        let read = LoopLatch(), change = LoopLatch(), returned = LoopLatch()
+        await observer.holdReobserve(on: read)
+        await observer.answerChange(.title, on: change)
+        let harness = Self.harness([LoopTestFixtures.step(Self.click)], observer)
+        let turn = Task { await run(harness); await returned.enterAndWait() }
+        #expect(await read.waitUntilEntered())
+        #expect(await change.waitUntilEntered())
+        // Neither the read nor the window-change callback cooperates with cancellation.
+        harness.time.advance(by: .seconds(2))
+        #expect(await returned.waitUntilEntered())
+        #expect(await harness.executor.executedSteps.count == 1)
+        #expect(await harness.overlay.completionCount == 0)
+        #expect(await harness.overlay.states.contains { $0.0 == .error })
+        await read.open()
+        await change.open()
+        await returned.open()
+        await turn.value
+        #expect(await harness.executor.executedSteps.count == 1)
+        await harness.coordinator.stop()
+    }
+
+    @Test func aSignDoesNotLetAnExpiredBackgroundReadBlockOrAuthorizeNextRequest() async {
+        let observer = FakeObserver()
+        let reading = LoopLatch(), change = LoopLatch(), returned = LoopLatch()
+        await observer.holdReobserve(on: reading)
+        await observer.answerChange(.title, on: change)
+        await change.open()
+        let harness = Self.harness([LoopTestFixtures.step(Self.click)], observer)
+        let first = Task { await run(harness) }
+        #expect(await reading.waitUntilEntered())
+        await first.value
+        let readsBefore = await observer.currentCount
+        let second = Task { await run(harness); await returned.enterAndWait() }
+        #expect(await waitUntil { await harness.coordinator.state == .thinking })
+        harness.time.advance(by: .seconds(2))
+        #expect(await returned.waitUntilEntered())
+        // While the old reader ignores cancellation, the second request must not
+        // issue another read, plan on the old snapshot, or send an extra click.
+        #expect(await observer.currentCount == readsBefore)
+        #expect(await observer.reobserveActions == [Self.click])
+        #expect(await harness.executor.executedSteps.count == 1)
+        await reading.open()
+        await returned.open()
+        await second.value
         await harness.coordinator.stop()
     }
 
