@@ -3,6 +3,7 @@ rem Build Lumiere on Windows (MSVC target).
 rem vcvars64 sets INCLUDE/LIB for MSVC + Windows SDK; SDKROOT points Swift at
 rem its bundled Windows SDK overlay. Both are session-local to this script.
 setlocal
+if /i "%~1"=="reviewed-whisper" goto :reviewed_whisper
 set "VCVARS="
 if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not defined VCVARS if exist "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
@@ -77,3 +78,27 @@ swift %*
 set RC=%ERRORLEVEL%
 popd
 endlocal & exit /b %RC%
+
+:reviewed_whisper
+set "SCRIPT_DIR=%~dp0"
+set "MANIFEST_SHA=%~2"
+if not defined MANIFEST_SHA goto :whisper_bad_sha
+powershell.exe -NoProfile -NonInteractive -Command "if ($env:MANIFEST_SHA -cnotmatch '^[0-9a-f]{64}$' -or $env:MANIFEST_SHA -match '^0+$') { exit 1 }"
+if errorlevel 1 goto :whisper_bad_sha
+shift
+shift
+set "WHISPER_ARGS="
+:whisper_arg_loop
+if "%~1"=="" goto :whisper_arg_done
+set "WHISPER_ARGS=%WHISPER_ARGS% %1"
+shift
+goto :whisper_arg_loop
+:whisper_arg_done
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%SCRIPT_DIR%build-reviewed-whisper-windows.ps1" -ExpectedManifestSHA256 "%MANIFEST_SHA%"%WHISPER_ARGS%
+set RC=%ERRORLEVEL%
+endlocal & exit /b %RC%
+
+:whisper_bad_sha
+echo ERROR: Invalid or missing reviewed Whisper approval manifest SHA-256 (expected 64 lowercase non-zero hex characters).
+echo Usage: scripts\build-windows.cmd reviewed-whisper ^<64-hex-sha256^> -Bundle ^<path^> -ReviewedManifest ^<path^> -ExpectedCommit ^<40-hex-sha^> [-Build]
+endlocal & exit /b 2
