@@ -150,3 +150,23 @@ struct WindowsOfficeAliasTests {
             .evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil).actions
     }
 }
+
+@Suite("Windows Opera exact browser name")
+struct WindowsOperaBrowserAliasTests {
+    @Test func explicitInstalledBrowserNameRoutesLocally() {
+        let path = #"C:\Users\user\AppData\Local\Programs\Opera\opera.exe"#
+        let opera = WindowsApplicationController.ResolvedApplication(path: path, displayName: "Opera", isShortcut: false)
+        let fixture = ["opera.exe": opera]
+        let apps = WindowsApplicationController.installedApplications(in: fixture)
+        let catalog = InstalledAppsCatalog(initialApps: apps, aliases: WindowsApplicationController.catalogAliases)
+        #expect(catalog.resolveExactApplication(named: "Navegador Opera")?.displayName == "Opera")
+        #expect(WindowsApplicationController.resolveCatalogApplication("Navegador Opera", in: fixture)?.path == path)
+        #expect(WindowsApplicationController.resolveCatalogApplication("Navegador Opera", in: [:]) == nil)
+        #expect(WindowsApplicationController.resolveCatalogApplication("Navegador Opera GX", in: fixture) == nil)
+        let heard = Transcript(id: UUID(), text: "Abre o navegador Opera. Por favor.", isFinal: true, locale: "pt-PT",
+            startedAt: .now, updatedAt: .now, providerID: FastPathEngine.typedProviderID)
+        let decision = FastPathEngine(config: .default, appResolver: catalog)
+            .evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        #expect(decision.actions == [.openApplication(name: "Opera")])
+    }
+}

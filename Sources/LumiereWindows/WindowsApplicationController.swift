@@ -123,11 +123,23 @@ public final class WindowsApplicationController: ForegroundVerifiedApplicationCo
         throw InputDispatchUncertainty.effectUnconfirmed
     }
 
-    static func matchesTarget(_ target: String, image: String) -> Bool {
+    static func matchesTarget(_ target: String, image: String,
+                              systemDirectory: String? = nil,
+                              applicationUserModelID: String? = nil) -> Bool {
         let expected = target.lowercased(), actual = image.lowercased()
         guard expected.hasSuffix(".exe"), expected.contains("\\"), !expected.contains("\\..\\"),
               !actual.contains("\\..\\") else { return false }
         if expected == actual { return !expected.hasSuffix("\\launcher.exe") }
+        // Windows 11 can redirect the genuine System32 Notepad launcher to
+        // the packaged Notepad. Require the OS-reported process AUMID from
+        // the same process handle as the image, never an executable name,
+        // claimed window property, arbitrary package or guessed install path.
+        if let systemDirectory,
+           expected == systemDirectory.lowercased() + "\\notepad.exe",
+           actual.hasSuffix("\\notepad.exe"),
+           applicationUserModelID?.lowercased() == "microsoft.windowsnotepad_8wekyb3d8bbwe!app" {
+            return true
+        }
         // Opera's launcher can hand off to an existing browser. Accept only
         // opera.exe within this installation, optionally in a version directory.
         guard let separator = expected.lastIndex(of: "\\") else { return false }
@@ -144,9 +156,37 @@ public final class WindowsApplicationController: ForegroundVerifiedApplicationCo
         return version.count == 4 && version.allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }
     }
 
+    private static func trustedSystemDirectory() -> String? {
+        var buffer = [WCHAR](repeating: 0, count: 1024)
+        let size = GetSystemDirectoryW(&buffer, UINT(buffer.count))
+        guard size > 0, Int(size) < buffer.count else { return nil }
+        return String(decoding: buffer[..<Int(size)], as: UTF16.self)
+    }
+
+    private static func launchProcessIdentity(pid: Int32) -> (path: String, aumid: String?)? {
+        guard pid > 0, let handle = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(bitPattern: pid)) else {
+            return nil
+        }
+        defer { _ = CloseHandle(handle) }
+        var image = [WCHAR](repeating: 0, count: 1024)
+        var imageSize = DWORD(image.count)
+        guard QueryFullProcessImageNameW(handle, 0, &image, &imageSize), imageSize > 0,
+              Int(imageSize) < image.count else { return nil }
+        let path = String(decoding: image[..<Int(imageSize)], as: UTF16.self)
+        var identity = [WCHAR](repeating: 0, count: 512)
+        var identitySize = UINT32(identity.count)
+        let status = GetApplicationUserModelId(handle, &identitySize, &identity)
+        guard status == 0, identitySize > 1, Int(identitySize) <= identity.count else { return (path, nil) }
+        let aumid = String(decoding: identity.prefix(while: { $0 != 0 }), as: UTF16.self)
+        return (path, aumid)
+    }
+
     private static func readForeground(target: String) -> (identity: WindowCaptureIdentity, path: String)? {
         guard let window = foregroundWindow(), window.pid > 0, window.isVisible,
-              let path = processExecutablePath(pid: window.pid), matchesTarget(target, image: path) else { return nil }
+              let process = launchProcessIdentity(pid: window.pid),
+              matchesTarget(target, image: process.path, systemDirectory: trustedSystemDirectory(),
+                            applicationUserModelID: process.aumid) else { return nil }
+        let path = process.path
         let identity = WindowCaptureIdentity(pid: window.pid, token: handleValue(window.handle), frame: window.frame)
         guard isExactForegroundWindow(identity) else { return nil }
         return (identity, path)
@@ -464,7 +504,7 @@ public final class WindowsApplicationController: ForegroundVerifiedApplicationCo
         "chrome": ("Google Chrome", ["Chrome"]),
         "firefox": ("Mozilla Firefox", ["Firefox"]),
         "brave": ("Brave", ["Brave Browser"]),
-        "opera": ("Opera", []),
+        "opera": ("Opera", ["Navegador Opera", "Opera Browser", "Browser Opera"]),
         "vivaldi": ("Vivaldi", []),
         "arc": ("Arc", []),
     ]
