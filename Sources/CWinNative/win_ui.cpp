@@ -4001,6 +4001,10 @@ void applyInvocationAppearance(UiEngine* e) {
     } else {
         SetWindowRgn(hwnd, nullptr, TRUE);
     }
+    // The shaped invocation window paints its own rounded outline. Suppress the
+    // extra DWM frame outside that region, retaining the default high-contrast frame.
+    const COLORREF nativeBorder = e->contrastPill ? 0xFFFFFFFFu : 0xFFFFFFFEu;
+    DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &nativeBorder, sizeof(nativeBorder));
     RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 

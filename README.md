@@ -21,21 +21,33 @@ A reply looks for a corner of the current monitor that avoids the foreground win
 
 Contrast selection samples a small set of colors in the chosen region. It does not need to read the words behind the reply, store a desktop screenshot, or send those color samples to a provider. The Windows high-contrast setting takes precedence.
 
-## Theme gallery
+## Theme gallery — running on the desktop
 
-The nine themes are color palettes for the same native interface. Select any screenshot to inspect it at full size.
+Nine authentic captures of the corrected invocation bar, with an English draft entered but not submitted. Select a detail image to see the full desktop capture. These are native palettes, not mockups.
 
 | Liquid Glass | Instrument | Origami |
 | --- | --- | --- |
-| [![Liquid Glass theme in the Windows app](docs/screenshots/theme-01.png)](docs/screenshots/theme-01.png) | [![Instrument theme in the Windows app](docs/screenshots/theme-02.png)](docs/screenshots/theme-02.png) | [![Origami theme in the Windows app](docs/screenshots/theme-03.png)](docs/screenshots/theme-03.png) |
+| [![Liquid Glass invocation bar](docs/screenshots/runtime-theme-01-detail.png)](docs/screenshots/runtime-theme-01.png) | [![Instrument invocation bar](docs/screenshots/runtime-theme-02-detail.png)](docs/screenshots/runtime-theme-02.png) | [![Origami invocation bar](docs/screenshots/runtime-theme-03-detail.png)](docs/screenshots/runtime-theme-03.png) |
 
 | Hologram | Living Aurora | Vision |
 | --- | --- | --- |
-| [![Hologram theme in the Windows app](docs/screenshots/theme-04.png)](docs/screenshots/theme-04.png) | [![Living Aurora theme in the Windows app](docs/screenshots/theme-05.png)](docs/screenshots/theme-05.png) | [![Vision theme in the Windows app](docs/screenshots/theme-06.png)](docs/screenshots/theme-06.png) |
+| [![Hologram invocation bar](docs/screenshots/runtime-theme-04-detail.png)](docs/screenshots/runtime-theme-04.png) | [![Living Aurora invocation bar](docs/screenshots/runtime-theme-05-detail.png)](docs/screenshots/runtime-theme-05.png) | [![Vision invocation bar](docs/screenshots/runtime-theme-06-detail.png)](docs/screenshots/runtime-theme-06.png) |
 
 | Nucleus | Prism | Void |
 | --- | --- | --- |
-| [![Nucleus theme in the Windows app](docs/screenshots/theme-07.png)](docs/screenshots/theme-07.png) | [![Prism theme in the Windows app](docs/screenshots/theme-08.png)](docs/screenshots/theme-08.png) | [![Void theme in the Windows app](docs/screenshots/theme-09.png)](docs/screenshots/theme-09.png) |
+| [![Nucleus invocation bar](docs/screenshots/runtime-theme-07-detail.png)](docs/screenshots/runtime-theme-07.png) | [![Prism invocation bar](docs/screenshots/runtime-theme-08-detail.png)](docs/screenshots/runtime-theme-08.png) | [![Void invocation bar](docs/screenshots/runtime-theme-09-detail.png)](docs/screenshots/runtime-theme-09.png) |
+
+### Written replies on screen
+
+Actual native interface demonstrations with sample text, not model-generated responses. No microphone or model was used.
+
+| Adaptive panel | Text only |
+| --- | --- |
+| [![Adaptive response panel](docs/screenshots/runtime-adaptive.png)](docs/screenshots/runtime-adaptive.png) | [![Text-only response](docs/screenshots/runtime-bare.png)](docs/screenshots/runtime-bare.png) |
+
+[Settings screenshots and image provenance](docs/screenshots/README.md).
+
+
 
 ## What Lumière can do
 
