@@ -2,6 +2,12 @@ import Foundation
 import LumiereCore
 import LumierePlatform
 
+/// Conformers return only after reading back the exact foreground window.
+/// A launch that cannot be confirmed throws effectUnconfirmed.
+package protocol ForegroundVerifiedApplicationController: ApplicationController {
+    func openAndVerify(application: String) async throws -> (app: AppRef, window: WindowCaptureIdentity)
+}
+
 /// Configuration controlling how `ActionExecutor` resolves targets and handles interruption.
 public struct ActionExecutorConfiguration: Hashable, Sendable {
     /// Accessibility action preferred for a single left click when the target element supports it.
@@ -34,6 +40,12 @@ public struct ActionExecutorConfiguration: Hashable, Sendable {
     }
 }
 
+/// Terminal native-input status used only for local presentation. It is not
+/// the application effect, and carries no key, button, text or count.
+enum NativeInputReceiptStatus: Hashable, Sendable {
+    case noEventsAccepted, effectUnconfirmed
+}
+
 /// Detailed result returned by `ActionExecutor.executeStep(_:)`.
 public struct ActionExecutionResult: Hashable, Sendable {
     public var step: ActionStep
@@ -52,6 +64,44 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var effectApplied: Bool
     /// Dispatch may already have changed the target; never retry it, but do not claim a verified effect.
     public fileprivate(set) var hasUncertainEffect = false
+    /// The scoped selection was independently read and already true; no
+    /// mutation was attempted. This is not an applied-effect receipt.
+    public fileprivate(set) var goalAlreadySatisfied = false
+    /// How the expected effect was observed, if it was. Dispatch alone
+    /// is `.dispatchOnly`, never a verification (see `VerifiedOutcome`).
+    public fileprivate(set) var verificationEvidence: VerificationEvidence = .none
+
+    /// Verified-done assessment of this step: verified only on an
+    /// observed effect, uncertain (never blindly retried) when dispatch
+    /// may have acted without a receipt, failed when nothing applied.
+    public var verifiedOutcome: VerifiedOutcomeAssessment {
+        let terminal: StepTerminal = switch outcome {
+        case .success: .success
+        case .failed: .failed
+        case .skipped: .skipped
+        case .cancelled: .cancelled
+        }
+        let expectsEffect: Bool = if case .wait = step.action { false } else { true }
+        return .classify(.init(
+            terminal: terminal,
+            effectApplied: effectApplied,
+            hasUncertainEffect: hasUncertainEffect,
+            goalAlreadySatisfied: goalAlreadySatisfied,
+            evidence: writtenField != nil && verificationEvidence == .none
+                ? .readback : verificationEvidence,
+            refusedUntouched: wasRefusedUntouched,
+            expectsEffect: expectsEffect
+        ))
+    }
+    /// Exact local-folder proof, or a terminal failure. The HWND is in-memory
+    /// only; no private location is in the receipt or the action journal.
+    /// Only a twice-observed no-op on a typed Windows MenuItem: true open, false closed.
+    /// No text, action permission or external handle is exported.
+    public fileprivate(set) var menuExpansionAlreadySatisfied: Bool?
+    /// Local terminal disposition, never a successful fullscreen receipt.
+    public fileprivate(set) var localMenuNotice: LocalMenuNotice?
+    fileprivate(set) var knownFolderReceipt: KnownFolderOpenResult?
+    fileprivate(set) var nativeInputReceipt: NativeInputReceiptStatus?
     public var journalEffect: Bool? { hasUncertainEffect ? nil : effectApplied }
     /// Whether the step was refused because its target is no longer the element the safety check approved.
     /// Nothing was sent to the screen; the caller should observe again and decide again.
@@ -120,6 +170,8 @@ public extension ActionJournal {
     }
 }
 
+private enum KnownFolderStepError: Error { case terminal }
+
 private enum TargetResolutionError: Error {
     /// Another window is over the place, and there is no free one to use instead. `hidden`: the windows, when they hide
     /// all of the target, or leave only other controls of it in sight.
@@ -176,8 +228,15 @@ private struct StepExecutionMetadata: Sendable {
     var writtenField: ScreenElement?
     var openedApplication: AppRef?
     var openedApplicationWasRunning: Bool?
+    var knownFolderReceipt: KnownFolderOpenResult?
+    var nativeInputReceipt: NativeInputReceiptStatus?
     var effectApplied = false
     var hasUncertainEffect = false
+    var goalAlreadySatisfied = false
+    var verificationEvidence: VerificationEvidence = .none
+    var selectionFallbackUnverified = false
+    var menuExpansionAlreadySatisfied: Bool?
+    var localMenuNotice: LocalMenuNotice?
     var targetChanged = false
     var inputLevel: InputLevel?
     var hiddenBehind: [Rect] = []
@@ -193,6 +252,19 @@ private actor StepMetadataTracker {
 
     func setWrittenField(_ field: ScreenElement?) {
         metadata.writtenField = field
+        if field != nil { markEvidence(.readback) }
+    }
+
+    /// Records stronger effect evidence. Evidence only ever upgrades:
+    /// a later generic dispatch must not erase an observed receipt.
+    func markEvidence(_ evidence: VerificationEvidence) {
+        let rank: [VerificationEvidence: Int] = [
+            .none: 0, .dispatchOnly: 1, .screenChanged: 2,
+            .readback: 3, .typedReceipt: 4, .alreadySatisfied: 4,
+        ]
+        if (rank[evidence] ?? 0) > (rank[metadata.verificationEvidence] ?? 0) {
+            metadata.verificationEvidence = evidence
+        }
     }
 
     func setUsedAccessibilityAction(_ name: String?) {
@@ -204,11 +276,59 @@ private actor StepMetadataTracker {
         metadata.openedApplicationWasRunning = wasRunning
     }
 
+    func recordKnownFolder(_ receipt: KnownFolderOpenResult) {
+        metadata.knownFolderReceipt = receipt
+        switch receipt {
+        case .alreadyOpen:
+            markGoalAlreadySatisfied()
+        case let .confirmed(application, _):
+            metadata.openedApplication = application
+            markEffectApplied()
+            markEvidence(.typedReceipt)
+        case .unconfirmed:
+            markUncertainEffect()
+        case .notSent, .unsupported:
+            break
+        }
+    }
+
     func markEffectApplied() {
-        metadata.effectApplied = true
+        if !metadata.goalAlreadySatisfied { metadata.effectApplied = true }
+        // Accepted dispatch is not an observed effect.
+        markEvidence(.dispatchOnly)
+    }
+
+    func requireUnverifiedSelectionFallback() {
+        metadata.selectionFallbackUnverified = true
+    }
+
+    func markGoalAlreadySatisfied() {
+        metadata.goalAlreadySatisfied = true
+        metadata.effectApplied = false
+        markEvidence(.alreadySatisfied)
+    }
+
+    func localMenuResult(_ result: LocalMenuNotice) {
+        metadata.localMenuNotice = result
+        if result == .effectUnverified { markUncertainEffect() }
+    }
+
+    func markMenuAlreadySatisfied(expanded: Bool) {
+        markGoalAlreadySatisfied()
+        metadata.menuExpansionAlreadySatisfied = expanded
+    }
+
+    func markUncertainInputReceipt() {
+        metadata.nativeInputReceipt = .effectUnconfirmed
+        markUncertainEffect()
+    }
+
+    func markNoNativeEventsAccepted() {
+        metadata.nativeInputReceipt = .noEventsAccepted
     }
 
     func markUncertainEffect() {
+        metadata.goalAlreadySatisfied = false
         metadata.effectApplied = true // conservative retry fence, not a completion receipt
         metadata.hasUncertainEffect = true
     }
@@ -239,11 +359,13 @@ private actor StepMetadataTracker {
 
 private actor ExecutorInterruptState {
     private struct ActiveStep {
+        let monitor: ExecutionAdmissionLatch<Void>
         let cancel: @Sendable () -> Void
         var interruptSource: InterruptSource?
     }
 
     private var detector: ExecutionInterruptDetector
+    private var detectorMonitor: ExecutionAdmissionLatch<Void>?
     private var activeSteps: [UUID: ActiveStep] = [:]
     private var handledInputEventCount = 0
 
@@ -251,8 +373,14 @@ private actor ExecutorInterruptState {
         self.detector = detector
     }
 
-    func beginStep(id: UUID, cancel: @escaping @Sendable () -> Void) {
-        activeSteps[id] = ActiveStep(cancel: cancel, interruptSource: nil)
+    func beginStep(id: UUID, monitor: ExecutionAdmissionLatch<Void>, cancel: @escaping @Sendable () -> Void) -> Bool {
+        guard monitor.canRegister, !Task.isCancelled else { return false }
+        if detectorMonitor !== monitor {
+            detector.doubleEscapeTracker.reset()
+            detectorMonitor = monitor
+        }
+        activeSteps[id] = ActiveStep(monitor: monitor, cancel: cancel, interruptSource: nil)
+        return true
     }
 
     func endStep(id: UUID) -> InterruptSource? {
@@ -270,26 +398,31 @@ private actor ExecutorInterruptState {
         )
     }
 
-    func handle(_ event: UserInputEvent, eventBus: EventBus?) async {
+    func handle(_ event: UserInputEvent, monitor: ExecutionAdmissionLatch<Void>, eventBus: EventBus?) async {
+        // A retired monitor callback queued on this actor cannot affect the
+        // successor's detector or steps. Preserve Esc×2 within one lifecycle.
+        guard detectorMonitor === monitor, (try? monitor.requireOpen()) != nil else { return }
         handledInputEventCount += 1
-        // Always track Escape presses so Esc×2 survives across and between rapid steps.
         if case .escapePressed = event {
             guard let source = detector.consume(event) else { return }
-            await triggerInterrupt(source, eventBus: eventBus)
+            await triggerInterrupt(source, monitor: monitor, eventBus: eventBus)
             return
         }
 
-        // Mouse and non-Escape keyboard activity only interrupts while a step is actively running.
-        guard !activeSteps.isEmpty, let source = detector.consume(event) else { return }
-        await triggerInterrupt(source, eventBus: eventBus)
+        // Mouse and non-Escape keyboard activity only interrupts an active
+        // step in this exact monitor generation.
+        guard activeSteps.values.contains(where: { $0.monitor === monitor }),
+              let source = detector.consume(event) else { return }
+        await triggerInterrupt(source, monitor: monitor, eventBus: eventBus)
     }
 
-    private func triggerInterrupt(_ source: InterruptSource, eventBus: EventBus?) async {
+    private func triggerInterrupt(_ source: InterruptSource, monitor: ExecutionAdmissionLatch<Void>, eventBus: EventBus?) async {
+        guard (try? monitor.requireOpen()) != nil else { return }
         var didTrigger = false
         for id in Array(activeSteps.keys) {
-            if activeSteps[id]?.interruptSource == nil {
+            if let active = activeSteps[id], active.monitor === monitor, active.interruptSource == nil {
                 activeSteps[id]?.interruptSource = source
-                activeSteps[id]?.cancel()
+                active.cancel()
                 didTrigger = true
             }
         }
@@ -309,6 +442,7 @@ private final class InterruptSession: @unchecked Sendable {
     let state: ExecutorInterruptState
     private let lock = NSLock()
     private var monitorTask: Task<Void, Never>?
+    private var monitorAdmission: ExecutionAdmissionLatch<Void>?
     private var pendingActivityStream: AsyncStream<UserInputEvent>?
 
     init(configuration: ActionExecutorConfiguration) {
@@ -325,45 +459,61 @@ private final class InterruptSession: @unchecked Sendable {
         stopMonitoring()
     }
 
-    func prepareMonitoring(input: any InputDriver) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard monitorTask == nil, pendingActivityStream == nil else { return }
-
-        // Subscribe synchronously before returning so early user activity is not missed.
-        pendingActivityStream = input.userActivity
+    func prepareMonitoring(input: any InputDriver) -> ExecutionAdmissionLatch<Void> {
+        lock.withLock {
+            if let admission = monitorAdmission { return admission }
+            // Subscribe synchronously and retain THIS generation now. A step
+            // delayed before registration must never adopt the monitor that
+            // a later session started after stopMonitoring.
+            let admission = ExecutionAdmissionLatch<Void>()
+            monitorAdmission = admission
+            pendingActivityStream = input.userActivity
+            return admission
+        }
     }
 
-    func startMonitoring(eventBus: EventBus?) {
-        lock.lock()
-        guard monitorTask == nil, let activityStream = pendingActivityStream else {
-            lock.unlock()
-            return
-        }
-        pendingActivityStream = nil
-        let state = self.state
-        monitorTask = Task {
-            for await event in activityStream {
-                if Task.isCancelled { break }
-                await state.handle(event, eventBus: eventBus)
+    func startMonitoring(admission: ExecutionAdmissionLatch<Void>, eventBus: EventBus?) -> Bool {
+        lock.withLock {
+            guard monitorAdmission === admission else { return false }
+            if monitorTask != nil { return true }
+            guard let activityStream = pendingActivityStream else { return false }
+            pendingActivityStream = nil
+            let state = self.state
+            monitorTask = Task {
+                // A step has registered its cancellation before asking for
+                // this monitor. Signal readiness only from the actual
+                // monitor task, not when it has merely been enqueued.
+                guard !Task.isCancelled, admission.open(()) else { admission.revoke(); return }
+                for await event in activityStream {
+                    if Task.isCancelled || (try? admission.requireOpen()) == nil { break }
+                    await state.handle(event, monitor: admission, eventBus: eventBus)
+                }
             }
+            return true
         }
-        lock.unlock()
     }
 
     func stopMonitoring() {
-        lock.lock()
-        let task = monitorTask
-        monitorTask = nil
-        pendingActivityStream = nil
-        lock.unlock()
-        task?.cancel()
+        let retired = lock.withLock {
+            // Revoke synchronously at the generation handoff, before
+            // releasing the lock or constructing a successor.
+            monitorAdmission?.revoke()
+            let task = monitorTask
+            monitorTask = nil
+            monitorAdmission = nil
+            pendingActivityStream = nil
+            return task
+        }
+        retired?.cancel()
     }
 
     func snapshot() async -> ActionExecutorInterruptionSnapshot {
         await state.snapshot()
     }
 }
+
+/// Test-only checkpoints for deterministic scheduling of startup races.
+enum ActionStartupCheckpoint: Sendable { case beforeInterruptRegistration, beforeDispatch }
 
 /// Executes `ActionStep` values against `InputDriver`, `ApplicationController` and `AccessibilityReader`.
 ///
@@ -386,6 +536,8 @@ public struct ActionExecutor: Sendable {
     private let interruptSession: InterruptSession
     private let trail = PointerTrail()
     private let logSink: (any LogSink)?
+    // Injected only by internal tests. Production has no artificial startup wait.
+    var startupCheckpoint: (@Sendable (ActionStartupCheckpoint) async -> Void)? = nil
 
     /// - Parameters:
     ///   - textInserter: writes a whole text at the keyboard focus without keystrokes ("só colar o texto").
@@ -554,7 +706,7 @@ public struct ActionExecutor: Sendable {
         let start = clock.now
 
         if let eventBus {
-            await eventBus.publish(.stepProposed(step))
+            await eventBus.publish(.stepProposed(step.withoutLocalMenuPurpose))
         }
 
         if Task.isCancelled {
@@ -581,13 +733,26 @@ public struct ActionExecutor: Sendable {
             )
         }
 
-        interruptSession.prepareMonitoring(input: input)
+        let monitor = interruptSession.prepareMonitoring(input: input)
 
         let style = self.style()
         let stepID = UUID()
         let tracker = StepMetadataTracker()
         let pointer = StepPointer()
+        let startAdmission = ExecutionAdmissionLatch<ExecutionAdmissionLatch<Void>>()
         let executionTask = Task<Void, Error> {
+            // An unstructured Task may start immediately. It has no authority
+            // to perform even a local operation until cancellation is
+            // installed and its own monitor generation has become ready.
+            let monitor = try await startAdmission.wait()
+            try monitor.requireOpen()
+            try Task.checkCancellation()
+            if let purpose = step.localVisibleMenuPurpose {
+                // A sealed local semantic step cannot enter the generic focus,
+                // AXPress or seek/retry paths, including on an invalid proof.
+                try await self.performVisibleFullscreen(step, purpose: purpose, approved: approvedTarget, tracker: tracker)
+                return
+            }
             do {
                 do {
                     try await self.performAction(
@@ -600,6 +765,7 @@ public struct ActionExecutor: Sendable {
                         replacingAllowed: step.userAskedToReplaceText,
                         replacesFieldText: step.replacesFieldText,
                         readsBackText: step.rationale != ActionStep.directWriteRationale,
+                        locallyAskedSystemFolder: step.origin == .fastPath ? step.locallyAskedSystemFolder : nil,
                         style: style,
                         tracker: tracker,
                         pointer: pointer
@@ -651,13 +817,24 @@ public struct ActionExecutor: Sendable {
         var outcome: ActionOutcome
         var lostApprovedScope = false
         do {
+            defer { startAdmission.revoke(); executionTask.cancel() }
             try await withTaskCancellationHandler {
-                await interruptSession.state.beginStep(id: stepID) {
+                if let startupCheckpoint { await startupCheckpoint(.beforeInterruptRegistration) }
+                try Task.checkCancellation()
+                let registered = await interruptSession.state.beginStep(id: stepID, monitor: monitor) {
+                    startAdmission.revoke()
                     executionTask.cancel()
                 }
-                interruptSession.startMonitoring(eventBus: eventBus)
+                guard registered else { throw CancellationError() }
+                guard interruptSession.startMonitoring(admission: monitor, eventBus: eventBus) else { throw CancellationError() }
+                try await monitor.wait()
+                if let startupCheckpoint { await startupCheckpoint(.beforeDispatch) }
+                try Task.checkCancellation()
+                try monitor.requireOpen()
+                guard startAdmission.open(monitor) else { throw CancellationError() }
                 try await executionTask.value
             } onCancel: {
+                startAdmission.revoke()
                 executionTask.cancel()
             }
             outcome = Task.isCancelled ? .cancelled : .success
@@ -665,26 +842,55 @@ public struct ActionExecutor: Sendable {
             outcome = .cancelled
         } catch LumiereError.cancelled {
             outcome = .cancelled
+        } catch KnownFolderStepError.terminal {
+            lostApprovedScope = true
+            let receipt = await tracker.snapshot().knownFolderReceipt
+            let reason = switch receipt {
+            case .unconfirmed: "The requested folder location could not be verified after dispatch; no retry"
+            case .unsupported: "The requested virtual folder has no verified filesystem route; no action sent"
+            default: "The requested folder could not be verified or was not an explicit local request; no action sent"
+            }
+            outcome = Task.isCancelled ? .cancelled : .failed(reason: reason)
+        } catch InputDispatchUncertainty.effectUnconfirmed {
+            // A native batch was partly accepted or a later batch failed
+            // after earlier dispatch. No inferred suffix, alternate route or
+            // replan can safely complete the requested operation.
+            await tracker.markUncertainInputReceipt()
+            lostApprovedScope = true
+            outcome = Task.isCancelled ? .cancelled : .failed(reason: "Native input may have been partly applied; stopped without retry")
         } catch TextInsertionError.effectUnconfirmed {
             // Submission began; the absence of an acknowledgement is not proof of no effect.
-            await tracker.markUncertainEffect()
+            await tracker.markUncertainInputReceipt()
             lostApprovedScope = true
             outcome = .failed(reason: "Text input may have been partly applied; stopped without retry")
         } catch TextInsertionError.inputRefused {
             // No text was dispatched by this operation. Preserve any earlier effect in the same step.
             lostApprovedScope = true
             let hadEffect = await tracker.snapshot().effectApplied
-            if hadEffect { await tracker.markUncertainEffect() }
+            if hadEffect { await tracker.markUncertainInputReceipt() }
             outcome = .failed(reason: hadEffect
                 ? "Text input may have been partly applied; stopped without retry"
                 : "Windows refused the text input; stopped without retry")
         } catch let refusal as InputDispatchRefusal {
             lostApprovedScope = true
+            let hadEffect = await tracker.snapshot().effectApplied
+            if hadEffect {
+                // A clean later refusal cannot undo an earlier dispatch in
+                // this same requested step. The total effect is uncertain.
+                await tracker.markUncertainInputReceipt()
+            } else if refusal == .noEventsAccepted {
+                await tracker.markNoNativeEventsAccepted()
+            }
             let reason: String
-            switch refusal {
-            case .hostUnavailable: reason = "Native UI refused input; no retry is permitted"
-            case .windowChanged: reason = "Approved native window changed; no retry is permitted"
-            case .unverifiedUndo: reason = UnverifiedUndoPolicy.refusalMessage
+            if hadEffect {
+                reason = "An earlier input may have been applied; stopped without retry"
+            } else {
+                switch refusal {
+                case .hostUnavailable: reason = "Native UI refused input; no retry is permitted"
+                case .windowChanged: reason = "Approved native window changed; no retry is permitted"
+                case .unverifiedUndo: reason = UnverifiedUndoPolicy.refusalMessage
+                case .noEventsAccepted: reason = "No native input events were accepted; no retry is permitted"
+                }
             }
             outcome = .failed(reason: reason)
         } catch let error as TargetResolutionError {
@@ -692,6 +898,16 @@ public struct ActionExecutor: Sendable {
             // a new action requires a new request. No assumption about who moved the focus.
             switch error {
             case .focusMoved, .appLeftFront: lostApprovedScope = true
+            case .actionNotSent:
+                // The exact approved control or its operation could not be established.
+                if ActionWindowContext.current != nil { lostApprovedScope = true }
+            case .pressUnconfirmed, .actionUnconfirmed:
+                // A window-bound dispatch may already have changed the UI. Stop this turn even
+                // if the replacement control has a new UIA ID, no name, or the same geometry.
+                if ActionWindowContext.current != nil {
+                    lostApprovedScope = true
+                    await tracker.markUncertainEffect()
+                }
             case .seekUnconfirmed where ActionWindowContext.current != nil:
                 lostApprovedScope = true
                 if await tracker.snapshot().effectApplied { await tracker.markUncertainEffect() }
@@ -744,11 +960,12 @@ public struct ActionExecutor: Sendable {
         metadata: StepExecutionMetadata
     ) async -> ActionExecutionResult {
         let duration = start.duration(to: clock.now)
+        let reportedStep = step.withoutLocalMenuPurpose
         if let eventBus {
-            await eventBus.publish(.stepFinished(step, outcome))
+            await eventBus.publish(.stepFinished(reportedStep, outcome))
         }
         var result = ActionExecutionResult(
-            step: step,
+            step: reportedStep,
             outcome: outcome,
             duration: duration,
             interruptSource: interruptSource,
@@ -761,6 +978,16 @@ public struct ActionExecutor: Sendable {
             writtenField: outcome == .success ? metadata.writtenField : nil
         )
         result.hasUncertainEffect = metadata.hasUncertainEffect
+        result.verificationEvidence = metadata.verificationEvidence
+        result.knownFolderReceipt = metadata.knownFolderReceipt
+        result.localMenuNotice = metadata.localMenuNotice
+        result.nativeInputReceipt = metadata.nativeInputReceipt
+        result.goalAlreadySatisfied = outcome == .success && metadata.goalAlreadySatisfied
+        if result.goalAlreadySatisfied {
+            result.menuExpansionAlreadySatisfied = metadata.menuExpansionAlreadySatisfied
+            result.usedAccessibilityAction = nil
+            result.inputLevel = nil
+        }
         result.hiddenBehind = metadata.hiddenBehind
         result.wheelPoint = metadata.wheelPoint
         result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
@@ -843,7 +1070,8 @@ public struct ActionExecutor: Sendable {
                 catch is CancellationError { throw CancellationError() }
                 catch LumiereError.cancelled { throw LumiereError.cancelled }
                 catch { throw TargetResolutionError.seekUnconfirmed }
-                guard live.id == approved.id, live.app?.pid == scope.identity.pid, live.role == .slider,
+                guard live.id == approved.id || (live.nativeID != nil && live.nativeID == approved.nativeID),
+                      live.app?.pid == scope.identity.pid, live.role == .slider,
                       let now = ScreenIntentResolver.position(of: live) else { throw TargetResolutionError.seekUnconfirmed }
                 if abs(Double(now) - Double(target)) <= Double(Self.seekTolerance) { return }
                 if attempt + 1 < Self.seekReads { try await clock.sleep(for: Self.frontPoll) }
@@ -879,6 +1107,7 @@ public struct ActionExecutor: Sendable {
         replacingAllowed: Bool,
         replacesFieldText: Bool = false,
         readsBackText: Bool = true,
+        locallyAskedSystemFolder: KnownSystemFolder? = nil,
         style: ActionStyle,
         tracker: StepMetadataTracker,
         pointer: StepPointer
@@ -894,7 +1123,17 @@ public struct ActionExecutor: Sendable {
 
         // Foreground mode acts in front of the screen so the person can see it. Background mode brings the
         // window forward only when keystrokes or the mouse leave no other way (see `bringTargetToFront`).
-        if style.visibility == .foreground, Self.actsOnTargetApplication(action) {
+        let boundExpansion: Bool
+        if case let .performElementAction(_, spelling) = action, accessibility is any WindowBoundMenuExpanding {
+            boundExpansion = Self.boundMenuActionNames.contains(spelling.lowercased())
+        } else { boundExpansion = false }
+        if boundExpansion, case let .performElementAction(id, name) = action {
+            guard let evidence = ActionWindowContext.current, evidence.rootElement != nil,
+                  evidence.identity.token != 0, evidence.identity.pid > 0,
+                  approvedTarget?.app?.pid == evidence.identity.pid, approvedTarget?.id == id,
+                  approvedTarget?.role == .menuItem else { throw TargetResolutionError.actionNotSent(id, action: name) }
+            try await requireFront(approvedTarget) // read-only; never activate a window to buy permission
+        } else if style.visibility == .foreground, Self.actsOnTargetApplication(action) {
             try await bringTargetToFront(approvedTarget)
         }
 
@@ -991,15 +1230,44 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .openApplication(name):
+            if let folder = KnownSystemFolder(rawValue: name),
+               let controller = applications as? any KnownFolderApplicationController {
+                // A planner, replay or decoded origin flag cannot grant local
+                // navigation. Only the exact final folder grammar supplied
+                // the non-Codable marker. No app catalog or generic fallback.
+                let receipt: KnownFolderOpenResult
+                if folder == locallyAskedSystemFolder {
+                    receipt = await controller.open(knownFolder: folder)
+                } else {
+                    receipt = .notSent
+                }
+                await tracker.recordKnownFolder(receipt)
+                switch receipt {
+                case .alreadyOpen, .confirmed: return
+                case .notSent, .unsupported, .unconfirmed: throw KnownFolderStepError.terminal
+                }
+            }
             let identifier = try await applicationIdentifier(for: name)
             let running = try? await applications.runningApplications()
-            let opened = try await applications.open(application: identifier)
+            let opened: AppRef
+            if let controller = applications as? any ForegroundVerifiedApplicationController {
+                let proof = try await controller.openAndVerify(application: identifier)
+                guard VerificationEvidence.confirmedForeground(proof.app, window: proof.window) else {
+                    throw InputDispatchUncertainty.effectUnconfirmed
+                }
+                opened = proof.app
+                await tracker.markEvidence(.readback)
+            } else {
+                opened = try await applications.open(application: identifier)
+            }
             let wasRunning = running?.contains {
-                $0.pid == opened.pid || ($0.bundleID != nil && $0.bundleID == opened.bundleID)
+                ($0.pid > 0 && $0.pid == opened.pid && $0.bundleID == opened.bundleID) || ($0.bundleID != nil && $0.bundleID == opened.bundleID)
             }
             await tracker.setOpenedApplication(opened, wasRunning: wasRunning)
             await tracker.markEffectApplied()
-            if wasRunning == false { try await awaitWindow(of: opened) }
+            if !(applications is any ForegroundVerifiedApplicationController), wasRunning == false {
+                try await awaitWindow(of: opened)
+            }
 
         case let .openURL(url):
             if let openURLWith {
@@ -1018,7 +1286,7 @@ public struct ActionExecutor: Sendable {
             try Task.checkCancellation()
             await tracker.use(.accessibility)
             do {
-                try await accessibility.perform(name, on: element.id)
+                try await performWithStateReceipt(name, on: element, tracker: tracker)
             } catch LumiereError.timeout {
                 // R3: as for a click, the action may have happened: report it as applied, never repeat it.
                 await tracker.setUsedAccessibilityAction(name)
@@ -1040,7 +1308,6 @@ public struct ActionExecutor: Sendable {
 
         case let .setValue(elementID, value):
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
-            await tracker.setPreviousValue(element.value)
             try Task.checkCancellation()
             let written: String
             switch ExistingTextProtection.decide(
@@ -1058,6 +1325,11 @@ public struct ActionExecutor: Sendable {
                 throw LumiereError.invalidInput(ExistingTextProtection.refusalReason)
             }
             await tracker.use(.accessibility)
+            if let applied = try await performBoundWholeValue(written, into: element, tracker: tracker), applied {
+                // No field content or baseline is retained for journal/undo.
+                return
+            }
+            await tracker.setPreviousValue(element.value)
             do {
                 try await accessibility.setValue(written, on: element.id)
             } catch AccessibilityActionError.unconfirmed where ActionWindowContext.current != nil {
@@ -1067,8 +1339,9 @@ public struct ActionExecutor: Sendable {
                 throw TextInsertionError.inputRefused
             }
             await tracker.markEffectApplied()
-            if readsBackText {
-                _ = try await confirmWritten(written, into: element, before: element.value, typed: false)
+            if readsBackText,
+               try await confirmWritten(written, into: element, before: element.value, typed: false) != nil {
+                await tracker.markEvidence(.readback)
             }
 
         case let .wait(milliseconds):
@@ -1288,6 +1561,9 @@ public struct ActionExecutor: Sendable {
     /// the focus on it. One step is sent, its size read, and the rest go together, never past what was asked. False with
     /// the media where it was: the bar does not say or does not move, or the way is too long for steps.
     private func moveMedia(by bar: ScreenElement, to goal: Int, context: StepContext) async throws -> Bool {
+        if let scope = ActionWindowContext.current {
+            return try await moveVerifiedMedia(by: bar, to: goal, scope: scope, context: context)
+        }
         guard var live = try? await accessibility.pin(bar), let start = ScreenIntentResolver.position(of: live) else { return false }
         // Over the bar, what waits for an answer comes first, and a key could be meant for it.
         if let frame = live.frame, let cover = await accessibility.windowCover(over: live), !Self.mayGoAround(cover, on: frame) {
@@ -1309,6 +1585,10 @@ public struct ActionExecutor: Sendable {
         let before = now
         do {
             try await step(live, of: bar, forward: forward, context: context)
+        } catch InputDispatchUncertainty.effectUnconfirmed {
+            throw InputDispatchUncertainty.effectUnconfirmed
+        } catch TextInsertionError.effectUnconfirmed {
+            throw TextInsertionError.effectUnconfirmed
         } catch let refusal as InputDispatchRefusal {
             throw refusal
         } catch let error where !(error is CancellationError) && !Task.isCancelled {
@@ -1341,6 +1621,117 @@ public struct ActionExecutor: Sendable {
             }
             logSink?.log(.info, category: "ActionExecutor", "bar steps size=\(size) count=\(more + 1)")
             return true
+        }
+    }
+
+    /// Window-bound media fallback: exactly one known native increment at a
+    /// time, on the retained approved control. A positive/ambiguous dispatch
+    /// is terminal unless the independent numeric read proves the next step.
+    private func moveVerifiedMedia(by bar: ScreenElement, to goal: Int, scope: ActionWindowEvidence,
+                                   context: StepContext) async throws -> Bool {
+        let clockStart = ContinuousClock.now
+        let budget = BoundMediaProgressPolicy.totalBudget
+        let refusal = TargetResolutionError.actionNotSent(bar.id, action: "media seek")
+        guard scope.rootElement != nil, bar.app?.pid == scope.identity.pid,
+              bar.role == .slider, let frame = bar.frame,
+              let reader = accessibility as? any WindowBoundMediaSliderReader,
+              let low = bar.minValue, let high = bar.maxValue else { throw refusal }
+        return try await withTypedReceiptAdmission(kind: .mediaSlider, element: bar, within: scope.identity) {
+            if let cover = await accessibility.windowCover(over: bar), !Self.mayGoAround(cover, on: frame) { throw refusal }
+            let openingBudget = min(BoundMediaProgressPolicy.stepBudget, budget - (ContinuousClock.now - clockStart))
+            guard openingBudget > .zero else { throw refusal }
+            let initial: BoundMediaSliderState?
+            do { initial = try await reader.readBoundMediaSlider(bar, within: scope.identity, budget: openingBudget) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw refusal }
+            guard var before = initial, before.sliderID == bar.id, before.window == scope.identity,
+                  before.minimum == low, before.maximum == high,
+                  let requested = BoundMediaProgressPolicy.rawGoal(goal, in: before),
+                  !BoundMediaProgressPolicy.reached(before, goal: requested) else { throw refusal }
+            // A textual media clock is in seconds, but UIA RangeValue has no
+            // unit contract. Do not send a native increment in a contradictory
+            // numeric domain (e.g. milliseconds). Compare the original approved
+            // numeric position, not the fresh value after natural playback.
+            // Unrecognizable text is not affirmative unit evidence; any
+            // recognized disagreeing clock vetoes the scoped fallback.
+            for text in [bar.valueDescription, bar.value, bar.label, bar.title].compactMap({ $0 }) {
+                guard text.utf8.count <= 4_096 else { throw refusal }
+                if let time = ScreenIntentResolver.timePair(text) {
+                    guard let approvedValue = bar.value.flatMap(Double.init),
+                          BoundMediaProgressPolicy.agreesWithClock(before, approvedValue: approvedValue,
+                            current: time.current, total: time.total) else { throw refusal }
+                }
+            }
+            var liveGeometry = bar
+            liveGeometry.frame = before.frame
+            guard ElementIdentity.mismatch(approved: bar, live: liveGeometry) == nil else { throw refusal }
+            let forward = requested > before.value
+            let action = forward ? "AXIncrement" : "AXDecrement"
+            guard bar.actions.contains(action), BoundMediaProgressPolicy.reachable(before, goal: requested,
+                forward: forward, limit: BoundMediaProgressPolicy.maximumSteps) else { throw refusal }
+
+            for index in 0..<BoundMediaProgressPolicy.maximumSteps {
+                // No crossing the raw goal, inferred clamp, keyboard fallback,
+                // compensating inverse, or blind group of further increments.
+                let stepStart = ContinuousClock.now
+                let totalRemaining = budget - (stepStart - clockStart)
+                guard totalRemaining > .zero, !Task.isCancelled,
+                      BoundMediaProgressPolicy.reachable(before, goal: requested, forward: forward,
+                        limit: BoundMediaProgressPolicy.maximumSteps - index),
+                      let target = BoundMediaProgressPolicy.nextTarget(from: before, goal: requested, forward: forward) else {
+                    if await context.tracker.snapshot().effectApplied { throw TargetResolutionError.seekUnconfirmed }
+                    try Task.checkCancellation()
+                    throw refusal
+                }
+                let stepBudget = min(totalRemaining, BoundMediaProgressPolicy.stepBudget)
+                await context.tracker.use(.accessibility)
+                do {
+                    try await reader.stepBoundMediaSlider(bar, within: scope.identity, expected: before,
+                        forward: forward, target: target, goal: requested, deadline: stepStart + stepBudget)
+                } catch AccessibilityActionError.notSent {
+                    if await context.tracker.snapshot().effectApplied { throw TargetResolutionError.seekUnconfirmed }
+                    throw refusal
+                } catch let error as InputDispatchRefusal {
+                    throw error
+                } catch is CancellationError {
+                    if await context.tracker.snapshot().effectApplied { throw TargetResolutionError.seekUnconfirmed }
+                    throw CancellationError()
+                } catch {
+                    // The native provider may already have accepted the step.
+                    // Never send anything else while its effect is unknown.
+                    await context.tracker.markEffectApplied()
+                    throw TargetResolutionError.seekUnconfirmed
+                }
+                await context.tracker.markEffectApplied()
+                var confirmed: BoundMediaSliderState?
+                do {
+                    for poll in 0..<Self.barReads {
+                        if poll > 0 { try await clock.sleep(for: Self.barRead) }
+                        try Task.checkCancellation()
+                        let remaining = stepBudget - (ContinuousClock.now - stepStart)
+                        guard remaining > .zero, let read = try await reader.readBoundMediaSlider(bar,
+                            within: scope.identity, budget: remaining) else { throw TargetResolutionError.seekUnconfirmed }
+                        try Task.checkCancellation()
+                        let elapsed = ContinuousClock.now - stepStart
+                        guard elapsed < stepBudget else { throw TargetResolutionError.seekUnconfirmed }
+                        switch BoundMediaProgressPolicy.observe(before, read, target: target, forward: forward, elapsed: elapsed) {
+                        case .waiting: continue
+                        case .confirmed: confirmed = read
+                        case .invalid: throw TargetResolutionError.seekUnconfirmed
+                        }
+                        if confirmed != nil { break }
+                    }
+                } catch {
+                    throw TargetResolutionError.seekUnconfirmed
+                }
+                guard let observed = confirmed, !Task.isCancelled else { throw TargetResolutionError.seekUnconfirmed }
+                if BoundMediaProgressPolicy.reached(observed, goal: requested) {
+                    await context.tracker.markEvidence(.typedReceipt)
+                    return true
+                }
+                before = observed
+            }
+            throw TargetResolutionError.seekUnconfirmed
         }
     }
 
@@ -1441,7 +1832,7 @@ public struct ActionExecutor: Sendable {
     /// is drawn (background mode, no guide).
     @discardableResult
     private func startPointer(at point: Point, pulse: Bool, context: StepContext) -> PointerTrip? {
-        guard context.style.visibility == .foreground, let pointerGuide else { return nil }
+        guard !Task.isCancelled, context.style.visibility == .foreground, let pointerGuide else { return nil }
         let trip = PointerTrip(guide: pointerGuide, point: point, pulse: pulse)
         context.pointer.add(trip)
         return trip
@@ -1497,6 +1888,249 @@ public struct ActionExecutor: Sendable {
         }
     }
 
+    private func withTypedReceiptAdmission<Result: Sendable>(kind: BoundTypedActionKind, element: ScreenElement,
+        within window: WindowCaptureIdentity, operation: @Sendable () async throws -> Result) async throws -> Result {
+        guard let scoped = accessibility as? any WindowBoundTypedActionAdmitting else {
+            return try await operation() // legacy/unbound synthetic readers
+        }
+        return try await scoped.withTypedActionAdmission(kind: kind, element: element,
+                                                          within: window, operation: operation)
+    }
+
+    /// The action says set the WHOLE field, unlike typing/caret insertion or
+    /// a numeric slider. Compare exactly on the same retained plain-text field.
+    /// Returns nil for unrelated or legacy paths, true only when the desired
+    /// state was observed (or already held); no replacement route is attempted.
+    private func performBoundWholeValue(_ desired: String, into field: ScreenElement,
+                                        tracker: StepMetadataTracker) async throws -> Bool? {
+        guard [.textField, .textArea].contains(field.role),
+              let window = ActionWindowContext.current?.identity,
+              let reader = accessibility as? any WindowBoundWholeValueReader else { return nil }
+        return try await withTypedReceiptAdmission(kind: .wholeValue, element: field, within: window) {
+            // ExistingTextProtection made the complete proposed value from the
+            // live pin. A readback of that whole original value is mandatory:
+            // the pinned preview can be truncated and must not erase a suffix.
+            guard let baseline = field.value, !ObservationValuePolicy.isSecureSingleElement(field),
+                  !WrittenFieldReading.isSecure(rawRole: field.rawRole, subrole: field.subrole),
+                  !WrittenFieldReading.isMasked(baseline), !ControlCharacterPolicy.containsForbidden(desired),
+                  baseline.utf16.count <= 65_536, desired.utf16.count <= 65_536,
+                  !Task.isCancelled,
+                  let before = try? await reader.compareWholeValue(baseline, of: field, within: window),
+                  before.matchesExpected, before.handleGeneration != 0, before.nativeType > 0,
+                  !Task.isCancelled else { throw TextInsertionError.inputRefused }
+
+            // String's canonical equivalence is insufficient for whole-value
+            // proof: formatting and every UTF-16 code unit must actually agree.
+            if baseline.utf16.elementsEqual(desired.utf16) {
+                // The same whole value might now belong to a different logical
+                // field. Require the exact retained approved identity again.
+                guard !Task.isCancelled, (try? await reader.confirmBoundWholeValueAlreadySatisfied(desired, of: field,
+                    within: window, expected: before)) == true, !Task.isCancelled else { throw TextInsertionError.inputRefused }
+                await tracker.markGoalAlreadySatisfied()
+                return true
+            }
+            do {
+                try await reader.replaceBoundWholeValue(desired, before: baseline, of: field, within: window, expected: before)
+            } catch TextInsertionError.inputRefused {
+                throw TextInsertionError.inputRefused
+            } catch let refusal as InputDispatchRefusal {
+                throw refusal
+            } catch {
+                // The provider may have accepted the write before reporting
+                // timeout, cancellation or another error. Never replay it.
+                throw TextInsertionError.effectUnconfirmed
+            }
+
+            // The complete desired value may now be on a different logical
+            // field with the same retained generation/type. The exact proof
+            // also matches the originally approved field identity and reads
+            // the entire new value, in this same lease. Do not retry a write.
+            guard !Task.isCancelled,
+                  (try? await reader.confirmBoundWholeValueEffect(desired, of: field,
+                    within: window, expected: before)) == true, !Task.isCancelled else {
+                throw TextInsertionError.effectUnconfirmed
+            }
+            await tracker.markEffectApplied()
+            await tracker.markEvidence(.typedReceipt)
+            return true
+        }
+    }
+
+    private static let boundMenuActionNames: Set<String> = ["expand", "axexpand", "collapse", "axcollapse", "expandcollapse"]
+
+    private func performVisibleFullscreen(_ step: ActionStep, purpose: LocalVisibleMenuPurpose,
+                                         approved: ScreenElement?, tracker: StepMetadataTracker) async throws {
+        await tracker.localMenuResult(.blockedBeforeCommand)
+        guard step.origin == .fastPath, step.id == purpose.stepID,
+              case let .performElementAction(id, name) = step.action, name == "AXPress", id == purpose.target.id,
+              let reference = step.provenance, reference.snapshotGeneration == purpose.generation,
+              reference.referencedElementIDs == [id], let approved, approved.id == id,
+              approved.actions.contains("AXPress"), LocalVisibleMenuPurpose.Subject(approved) == purpose.target,
+              let scope = ActionWindowContext.current, scope.identity == purpose.window, scope.rootElement == purpose.root,
+              let reader = accessibility as? any WindowBoundVisibleMenuInvoking else {
+            throw TargetResolutionError.actionNotSent(purpose.target.id, action: "AXPress")
+        }
+        try Task.checkCancellation()
+        try await requireFront(approved)
+        let item = try await pinElement(id, approvedTarget: approved)
+        guard LocalVisibleMenuPurpose.Subject(item) == purpose.target,
+              item.actions.contains("AXPress") else { throw TargetResolutionError.actionNotSent(id, action: name) }
+        try await requireFront(item)
+        try Task.checkCancellation()
+        guard purpose.beginExecutor(step: step.id) else { throw TargetResolutionError.actionNotSent(id, action: name) }
+        await tracker.use(.accessibility)
+        switch await reader.invokeVisibleFullscreenMenu(item, purpose: purpose) {
+        case .notSent: throw TargetResolutionError.actionNotSent(id, action: name)
+        case .invocationAccepted, .possiblySent:
+            // No fullscreen readback is available: the command may have
+            // taken effect already. No generic fallback or completed pulse.
+            await tracker.setUsedAccessibilityAction(name)
+            await tracker.localMenuResult(.effectUnverified)
+            throw TargetResolutionError.actionUnconfirmed(id, action: name)
+        }
+    }
+
+    private func performWithStateReceipt(_ action: String, on element: ScreenElement, tracker: StepMetadataTracker) async throws {
+        let name = action.lowercased()
+        if Self.boundMenuActionNames.contains(name),
+           let reader = accessibility as? any WindowBoundMenuExpanding {
+            let wanted = name == "expand" || name == "axexpand"
+            guard name != "expandcollapse", let scope = ActionWindowContext.current, scope.rootElement != nil,
+                  scope.identity.pid > 0, scope.identity.token != 0, element.app?.pid == scope.identity.pid,
+                  element.role == .menuItem, element.rawRole == "AXMenuItem", element.isEnabled,
+                  element.actions.contains(wanted ? "AXExpand" : "AXCollapse"),
+                  !(element.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !UnverifiedUndoPolicy.isHistoryControl(element),
+                  !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else {
+                throw TargetResolutionError.actionNotSent(element.id, action: action)
+            }
+            switch await reader.setMenuExpansion(wanted, of: element, within: scope.identity, requiring: nil) {
+            case let .already(s):
+                guard s.expanded == wanted, s.generation != 0, s.rootGeneration != 0 else {
+                    throw TargetResolutionError.actionNotSent(element.id, action: action)
+                }
+                await tracker.markMenuAlreadySatisfied(expanded: s.expanded)
+            case let .changed(s):
+                guard s.expanded == wanted, s.generation != 0, s.rootGeneration != 0 else {
+                    await tracker.markUncertainEffect()
+                    throw TargetResolutionError.actionUnconfirmed(element.id, action: action)
+                }
+                await tracker.markEvidence(.typedReceipt)
+            case .notSent: throw TargetResolutionError.actionNotSent(element.id, action: action)
+            case .unconfirmed:
+                await tracker.markUncertainEffect()
+                throw TargetResolutionError.actionUnconfirmed(element.id, action: action)
+            }
+            return
+        }
+        let selects = ["axselect", "select"].contains(name)
+            || (element.role == .tab && ["axpress", "press"].contains(name))
+        if selects, let handled = try await performSelectionReceipt(on: element, tracker: tracker, allowUnsupported: false) {
+            guard handled else { throw TargetResolutionError.actionNotSent(element.id, action: "AXSelect") }
+            return
+        }
+        try await performWithCheckboxReceipt(action, on: element, tracker: tracker)
+    }
+
+    /// nil: legacy/unbound reader; false: an explicitly absent pattern before
+    /// any mutation (only a row-click caller may try its existing mouse route).
+    /// true: the requested selected state has been independently observed.
+    private func performSelectionReceipt(on element: ScreenElement, tracker: StepMetadataTracker,
+                                         allowUnsupported: Bool) async throws -> Bool? {
+        guard let evidence = ActionWindowContext.current,
+              let reader = accessibility as? any WindowBoundSelectionReader else { return nil }
+        return try await withTypedReceiptAdmission(kind: .selection, element: element, within: evidence.identity) {
+            guard [.row, .cell, .tab, .radio].contains(element.role), !Task.isCancelled,
+                  let reading = try? await reader.selectionState(element, within: evidence.identity), !Task.isCancelled else {
+                throw TargetResolutionError.actionNotSent(element.id, action: "AXSelect")
+            }
+            if case .explicitlyUnsupported = reading, allowUnsupported { return false }
+            let window = evidence.identity
+            guard case let .known(before) = reading, before.handleGeneration != 0, before.nativeType > 0 else {
+                throw TargetResolutionError.actionNotSent(element.id, action: "AXSelect")
+            }
+            if before.selected {
+                // Selection alone is not target identity: the same retained item
+                // may now show different content. Refuse rather than dispatch or
+                // claim an already-satisfied goal without another scoped proof.
+                guard !Task.isCancelled, (try? await reader.confirmBoundSelectedItem(element, within: window, expected: before)) == true,
+                      !Task.isCancelled else { throw TargetResolutionError.actionNotSent(element.id, action: "AXSelect") }
+                // No mutation or new effect. In a multi-selection UI a redundant
+                // Select could also collapse other selections.
+                await tracker.markGoalAlreadySatisfied()
+                return true
+            }
+            do {
+                try await reader.selectBoundItem(element, within: window, expected: before)
+            } catch AccessibilityActionError.notSent {
+                throw TargetResolutionError.actionNotSent(element.id, action: "AXSelect")
+            } catch let refusal as InputDispatchRefusal {
+                throw refusal
+            } catch {
+                // Even an unexpected "unsupported" here is after admission: it
+                // must never fall back to a coordinate click or a second select.
+                throw TargetResolutionError.actionUnconfirmed(element.id, action: "AXSelect")
+            }
+            // The selected bit on the same retained generation is not enough
+            // if the provider recycled its logical row/cell content. Reuse the
+            // exact selected identity proof within this original lease, rather
+            // than a second plain state read. No accepted action can be replayed.
+            let selected = BoundSelectionState(selected: true, handleGeneration: before.handleGeneration,
+                                               nativeType: before.nativeType)
+            guard !Task.isCancelled,
+                  (try? await reader.confirmBoundSelectedItem(element, within: window, expected: selected)) == true,
+                  !Task.isCancelled else {
+                throw TargetResolutionError.actionUnconfirmed(element.id, action: "AXSelect")
+            }
+            await tracker.markEvidence(.typedReceipt)
+            return true
+        }
+    }
+
+    /// Only a native typed checkbox reader with the original approved window
+    /// can certify the state transition. Never infer it from labels, values,
+    /// isSelected, focus, other controls or a general change notification.
+    private func performWithCheckboxReceipt(_ action: String, on element: ScreenElement,
+                                            tracker: StepMetadataTracker) async throws {
+        guard element.role == .checkbox,
+              ["axpress", "press", "axtoggle", "toggle"].contains(action.lowercased()),
+              let evidence = ActionWindowContext.current,
+              let reader = accessibility as? any WindowBoundCheckboxReader else {
+            try await accessibility.perform(action, on: element.id)
+            return
+        }
+        try await withTypedReceiptAdmission(kind: .checkbox, element: element, within: evidence.identity) {
+            let window = evidence.identity
+            guard let before = try? await reader.checkboxState(element, within: window), before.handleGeneration != 0, !Task.isCancelled else {
+                throw TargetResolutionError.actionNotSent(element.id, action: "AXToggle")
+            }
+            // Exactly one dispatch, against the independently observed original value.
+            do {
+                try await reader.toggleCheckbox(element, within: window, expected: before)
+            } catch AccessibilityActionError.notSent {
+                throw TargetResolutionError.actionNotSent(element.id, action: "AXToggle")
+            } catch let refusal as InputDispatchRefusal {
+                throw refusal
+            } catch {
+                // This typed path never falls through to a generic click, even if a
+                // provider unexpectedly reports "unsupported" or is interrupted.
+                // Only a positively established pre-dispatch refusal is not sent.
+                throw TargetResolutionError.actionUnconfirmed(element.id, action: "AXToggle")
+            }
+            // The opposite bit on the same retained generation may belong to
+            // a recycled logical checkbox. Require the exact approved identity
+            // and independently observed opposite binary state within this
+            // original lease, rather than a second plain state read. From here
+            // any failure is UNKNOWN, not permission to replay the toggle.
+            guard !Task.isCancelled,
+                  (try? await reader.confirmBoundCheckboxEffect(element, within: window, before: before)) == true,
+                  !Task.isCancelled else {
+                throw TargetResolutionError.actionUnconfirmed(element.id, action: "AXToggle")
+            }
+            await tracker.markEvidence(.typedReceipt)
+        }
+    }
+
     private func clickElement(
         _ element: ScreenElement,
         approvedID: ElementID,
@@ -1515,8 +2149,10 @@ public struct ActionExecutor: Sendable {
                 if let frame = element.frame { startPointer(at: frame.center, pulse: true, context: context) }
                 try Task.checkCancellation()
                 await context.tracker.use(.accessibility)
-                try await accessibility.perform(preferred, on: element.id)
-                logClick(.ax, element: approvedID)
+                try await performWithStateReceipt(preferred, on: element, tracker: context.tracker)
+                if !(await context.tracker.snapshot().goalAlreadySatisfied) {
+                    logClick(.ax, element: approvedID)
+                }
                 return preferred
             } catch let refusal as InputDispatchRefusal {
                 throw refusal
@@ -1535,17 +2171,27 @@ public struct ActionExecutor: Sendable {
                 // is reported instead of decided again, and never click: a real click could press it twice
                 // The next reading of the screen shows what happened.
                 logClick(.none(.timeout), element: approvedID)
+                if ActionWindowContext.current != nil { throw TargetResolutionError.pressUnconfirmed(approvedID) }
                 await context.tracker.markEffectApplied()
                 let live = try await accessibility.pin(element)
-                if live.value != element.value || live.isSelected != element.isSelected { return preferred }
+                if live.value != element.value || live.isSelected != element.isSelected {
+                    await context.tracker.markEvidence(.screenChanged)
+                    return preferred
+                }
                 throw TargetResolutionError.pressUnconfirmed(approvedID)
             } catch AccessibilityActionError.unconfirmed {
                 // R4: the press was sent and the app answered with an error that is not a refusal (the
                 // element left during it, a generic failure). It may have worked, so the same as a timeout.
                 logClick(.none(.unconfirmed), element: approvedID)
+                if ActionWindowContext.current != nil {
+                    throw TargetResolutionError.actionUnconfirmed(approvedID, action: preferred)
+                }
                 await context.tracker.markEffectApplied()
                 let live = try? await accessibility.pin(element)
-                if let live, live.value != element.value || live.isSelected != element.isSelected { return preferred }
+                if let live, live.value != element.value || live.isSelected != element.isSelected {
+                    await context.tracker.markEvidence(.screenChanged)
+                    return preferred
+                }
                 throw TargetResolutionError.actionUnconfirmed(approvedID, action: preferred)
             } catch AccessibilityActionError.notSent {
                 // C: nothing was sent, and the app is not answering questions either, so no real click in
@@ -1579,15 +2225,32 @@ public struct ActionExecutor: Sendable {
             for: element, approvedID: approvedID, approvedTarget: context.approvedTarget
         )
         try Task.checkCancellation()
-        try await mouse(
-            { .click(button: button, at: $0, count: count) },
-            at: point,
-            orElse: .freePart,
-            on: element,
-            pulse: true,
-            context: context
-        )
+        let unverifiedSelectionFallback = await context.tracker.snapshot().selectionFallbackUnverified
+        do {
+            try await mouse(
+                { .click(button: button, at: $0, count: count) },
+                at: point,
+                orElse: .freePart,
+                on: element,
+                pulse: true,
+                context: context
+            )
+        } catch InputDispatchUncertainty.effectUnconfirmed {
+            throw InputDispatchUncertainty.effectUnconfirmed
+        } catch let refusal as InputDispatchRefusal {
+            throw refusal
+        } catch let error as ApprovedElementError {
+            throw error
+        } catch {
+            if unverifiedSelectionFallback { throw TargetResolutionError.actionUnconfirmed(approvedID, action: "AXSelect") }
+            throw error
+        }
         logClick(.mouse(mouseReason), element: approvedID)
+        if unverifiedSelectionFallback {
+            // The input call returning cannot establish that the row was
+            // selected. Never count it as a new verified local effect.
+            throw TargetResolutionError.actionUnconfirmed(approvedID, action: "AXSelect")
+        }
         return nil
     }
 
@@ -1595,15 +2258,32 @@ public struct ActionExecutor: Sendable {
     static let selectionAttribute = "AXSelected"
 
     /// Selects a row through accessibility, and says whether it is selected now, read again from the row.
-    /// False sends the caller on to the real click: selecting twice is harmless, so any failure here that is
-    /// not about the element itself (gone, changed, cancelled) leaves that to the check.
+    /// For a window-bound action, only an explicit unsupported selection can fall back to a
+    /// mouse click. A dispatched selection whose result is unreadable must never be replayed.
     private func selectRow(_ element: ScreenElement, approvedID: ElementID, context: StepContext) async throws -> Bool {
         try await bringTargetToFront(context.approvedTarget)
         if let frame = element.frame { startPointer(at: frame.center, pulse: true, context: context) }
         try Task.checkCancellation()
+        await context.tracker.use(.accessibility)
+        if let handled = try await performSelectionReceipt(on: element, tracker: context.tracker, allowUnsupported: true) {
+            if handled {
+                await context.tracker.markEffectApplied()
+                if !(await context.tracker.snapshot().goalAlreadySatisfied) {
+                    logClick(.axSelect, element: approvedID)
+                }
+            } else {
+                // A positively established missing pattern permits the
+                // original mouse click, not a confirmed selection receipt.
+                await context.tracker.requireUnverifiedSelectionFallback()
+            }
+            return handled
+        }
         do {
-            await context.tracker.use(.accessibility)
             try await accessibility.select(element.id)
+        } catch AccessibilityActionError.notSent where ActionWindowContext.current != nil {
+            throw TargetResolutionError.actionNotSent(approvedID, action: "AXSelect")
+        } catch LumiereError.unsupported where ActionWindowContext.current != nil {
+            return false
         } catch let refusal as InputDispatchRefusal {
             throw refusal
         } catch let error as ApprovedElementError {
@@ -1613,13 +2293,28 @@ public struct ActionExecutor: Sendable {
         } catch LumiereError.cancelled {
             throw LumiereError.cancelled
         } catch LumiereError.elementNotFound {
+            if ActionWindowContext.current != nil { throw TargetResolutionError.actionNotSent(approvedID, action: "AXSelect") }
             throw LumiereError.elementNotFound(element.id)
         } catch {
-            // Refused or failed: the selection read below decides.
+            if ActionWindowContext.current != nil {
+                throw TargetResolutionError.actionUnconfirmed(approvedID, action: "AXSelect")
+            }
+            // On unbound platforms the selection read below decides.
         }
-        try Task.checkCancellation()
-        guard let live = try? await accessibility.pin(element), live.isSelected else { return false }
+        if ActionWindowContext.current != nil {
+            // Select already returned. Absence, identity churn or cancellation during readback
+            // cannot prove that the selection had no effect and must not trigger a coordinate click.
+            guard !Task.isCancelled, let live = try? await accessibility.pin(element),
+                  (live.id == element.id || (live.nativeID != nil && live.nativeID == element.nativeID)), live.isSelected, !Task.isCancelled else {
+                throw TargetResolutionError.actionUnconfirmed(approvedID, action: "AXSelect")
+            }
+        } else {
+            try Task.checkCancellation()
+            guard let live = try? await accessibility.pin(element), live.isSelected else { return false }
+        }
         await context.tracker.markEffectApplied()
+        // The selected state was read back from the row itself.
+        await context.tracker.markEvidence(.readback)
         logClick(.axSelect, element: approvedID)
         return true
     }
@@ -1665,6 +2360,12 @@ public struct ActionExecutor: Sendable {
                 ? SpokenMessages.dragStopped()
                 : appText("Arraste interrompido. Não confirmei que o botão do rato foi libertado.",
                           "Drag interrupted. I couldn't confirm that the mouse button was released.")))
+            if ActionWindowContext.current != nil {
+                // A verified-window drag already emitted its known mouse-down.
+                // Keep only the existing release-only platform cleanup; a
+                // failed remainder cannot grant another drag attempt.
+                throw InputDispatchUncertainty.effectUnconfirmed
+            }
             throw error
         }
     }
@@ -1883,7 +2584,10 @@ public struct ActionExecutor: Sendable {
         if context.style.visibility == .foreground, let pointerGuide {
             // Only a drawing: the keys do not wait for it, and it is over before the cursor is removed.
             let center = context.approvedTarget?.frame?.center
-            context.pointer.add(Task { await pointerGuide.beginTyping(near: center) })
+            context.pointer.add(Task {
+                guard !Task.isCancelled else { return }
+                await pointerGuide.beginTyping(near: center)
+            })
         }
 
         switch plan {
@@ -2430,9 +3134,10 @@ final class PointerTrip: @unchecked Sendable {
 
     init(guide: any PointerGuide, point: Point, pulse: Bool) {
         let task = Task { [weak self] in
+            defer { self?.arrive() }
+            guard !Task.isCancelled else { return }
             await guide.travel(to: point)
             if pulse, !Task.isCancelled { await guide.click() }
-            self?.arrive()
         }
         lock.withLock { self.task = task }
     }
@@ -2486,9 +3191,16 @@ final class StepPointer: @unchecked Sendable {
     private let lock = NSLock()
     private var trips: [PointerTrip] = []
     private var drawings: [Task<Void, Never>] = []
+    private var cancelled = false
 
-    func add(_ trip: PointerTrip) { lock.withLock { trips.append(trip) } }
-    func add(_ drawing: Task<Void, Never>) { lock.withLock { drawings.append(drawing) } }
+    func add(_ trip: PointerTrip) {
+        let shouldCancel = lock.withLock { trips.append(trip); return cancelled }
+        if shouldCancel { trip.cancel() }
+    }
+    func add(_ drawing: Task<Void, Never>) {
+        let shouldCancel = lock.withLock { drawings.append(drawing); return cancelled }
+        if shouldCancel { drawing.cancel() }
+    }
 
     func settle() async {
         for trip in lock.withLock({ trips }) { await trip.settle() }
@@ -2496,7 +3208,9 @@ final class StepPointer: @unchecked Sendable {
     }
 
     func cancel() {
-        lock.withLock { trips }.forEach { $0.cancel() }
+        let pending = lock.withLock { cancelled = true; return (trips, drawings) }
+        pending.0.forEach { $0.cancel() }
+        pending.1.forEach { $0.cancel() }
     }
 }
 

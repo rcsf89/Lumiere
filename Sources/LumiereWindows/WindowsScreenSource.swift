@@ -156,7 +156,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     public var isCaptureAllowed: Bool { protectedCaptureAllowed?() ?? true }
     public var requiresVerifiedWindowCapture: Bool { protectedFrameProvider != nil }
     public func maySendVerifiedWindowCapture(_ capture: VerifiedWindowCapture) -> Bool {
-        isCaptureAllowed && protectedDispatchCheck?(capture) == true
+        isCaptureAllowed && WindowsLiveVisionPass.permits(capture, in: WindowsLiveVisionPass.current)
+            && protectedDispatchCheck?(capture) == true
     }
 
     public init(secureRectsProvider: (@Sendable () -> [Rect])? = nil) {
@@ -194,6 +195,20 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             guard let capture = frame.verifiedWindowCapture, maySendVerifiedWindowCapture(capture) else {
                 throw WindowsCaptureGate.unavailable
             }
+            if let live = WindowsLiveVisionPass.current, !WindowsLiveVisionPass.sampling,
+               (1...1024).contains(config.maxDimension),
+               live.proof.window.frame.size.width * live.proof.window.frame.size.height <= 9_000_000,
+               let baseline = WindowsVisualStamp(frame.image.data) {
+                live.begin(baseline: baseline) { [weak self] in
+                    guard let self, self.isCaptureAllowed, live.isCurrent else { return nil }
+                    // Same format, size, verified before/after masks and fresh dispatch proof.
+                    // No frame is retained across another sample; its bytes stop at the digest.
+                    let next = try await protectedFrameProvider(config)
+                    guard let proof = next.verifiedWindowCapture, live.accepts(proof),
+                          self.maySendVerifiedWindowCapture(proof) else { return nil }
+                    return WindowsVisualStamp(next.image.data)
+                }
+            }
             frame.id = lock.withLock { let id = nextFrameID; nextFrameID &+= 1; return id }
             return frame
         }
@@ -202,7 +217,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     }
 
     public func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> {
-        AsyncThrowingStream { continuation in
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
                 var previous: [UInt8]?
                 do {
@@ -252,9 +267,15 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
     }
 
-    private func makeFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?) -> ScreenFrame {
-        let (rgba, width, height) = Self.downscaled(raw, maxDimension: config.maxDimension)
-        let (payload, mimeType) = Self.encode(rgba: rgba, width: width, height: height, format: config.format)
+    private func makeFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?,
+                           verifyLifetime: () throws -> Void = {}) throws -> ScreenFrame {
+        try verifyLifetime()
+        guard let (rgba, width, height) = WindowsPixelPrivacy.downscaled(raw.rgba, width: raw.width,
+                       height: raw.height, maxDimension: config.maxDimension) else { throw WindowsCaptureGate.unavailable }
+        try verifyLifetime()
+        let (payload, mimeType) = try Self.encode(rgba: rgba, width: width, height: height, format: config.format,
+                                                  verifyLifetime: verifyLifetime)
+        try verifyLifetime()
         let id = lock.withLock { () -> UInt64 in
             let current = nextFrameID
             nextFrameID += 1
@@ -274,52 +295,46 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     /// Encodes RGBA8 pixels through WIC; PNG falls back to the in-tree
     /// encoder when WIC fails, and a failed JPEG degrades to PNG rather
     /// than emitting an empty payload.
-    private static func encode(rgba: [UInt8], width: Int, height: Int, format: CaptureFormat) -> (Data, String) {
+    private static func encode(rgba: [UInt8], width: Int, height: Int, format: CaptureFormat,
+                               verifyLifetime: () throws -> Void = {}) throws -> (Data, String) {
+        guard let footprint = WindowsPixelFootprint(width: width, height: height, originX: 0, originY: 0),
+              footprint.fitsNativeCaptureBudget, footprint.byteCount == rgba.count else { throw WindowsCaptureGate.unavailable }
         let (wicFormat, mimeType, quality): (Int32, String, Float) = switch format {
         case .jpeg(let requested): (1, "image/jpeg", Float(requested))
         case .png: (0, "image/png", 0)
         }
         var outData: UnsafeMutablePointer<UInt8>?
         var outSize = 0
-        let status = rgba.withUnsafeBufferPointer { buffer in
-            lumiere_win_encode_image(
+        let status = try rgba.withUnsafeBufferPointer { buffer in
+            try verifyLifetime()
+            return lumiere_win_encode_image(
                 buffer.baseAddress, Int32(width), Int32(height), wicFormat, quality, &outData, &outSize
             )
         }
-        if status == 0, let outData, outSize > 0 {
-            let data = Data(bytes: outData, count: outSize)
-            lumiere_win_free(outData)
-            return (data, mimeType)
-        }
-        if let outData { lumiere_win_free(outData) }
-        return (PNGEncoder.encodeRGBA(width: width, height: height, rgba: rgba), "image/png")
+        let owned = NativeEncodedImageBytes.take(status: status, buffer: &outData, count: outSize,
+                                                 release: { lumiere_win_free($0) })
+        // If a non-cooperative codec finishes after Stop/deadline, consume
+        // and release its exact native buffer. Never encode a late fallback.
+        try verifyLifetime()
+        if let data = owned { return (data, mimeType) }
+        guard let png = PNGEncoder.encodeRGBA(width: width, height: height, rgba: rgba) else { throw WindowsCaptureGate.unavailable }
+        try verifyLifetime()
+        return (png, "image/png")
     }
 
-    /// Paints each screen-space rect opaque `(0x18, 0x18, 0x1C, 0xFF)` into
-    /// the capture, clipped to `[originX, originY) + (width, height)`.
-    public static func maskRects(_ rects: [Rect], in rgba: inout [UInt8], width: Int, height: Int, originX: Int32, originY: Int32) {
-        guard !rects.isEmpty, width > 0, height > 0, rgba.count >= width * height * 4 else { return }
-        for rect in rects {
-            let x0 = max(0, Int(rect.minX.rounded(.down)) - Int(originX))
-            let y0 = max(0, Int(rect.minY.rounded(.down)) - Int(originY))
-            let x1 = min(width, Int(rect.maxX.rounded(.up)) - Int(originX))
-            let y1 = min(height, Int(rect.maxY.rounded(.up)) - Int(originY))
-            guard x0 < x1, y0 < y1 else { continue }
-            for y in y0..<y1 {
-                var index = (y * width + x0) * 4
-                for _ in x0..<x1 {
-                    rgba[index] = 0x18
-                    rgba[index + 1] = 0x18
-                    rgba[index + 2] = 0x1C
-                    rgba[index + 3] = 0xFF
-                    index += 4
-                }
-            }
-        }
+    /// Paint physical screen rectangles into an RGBA8 buffer. A false result
+    /// means no image may be encoded; the supplied buffer is already purged.
+    @discardableResult
+    public static func maskRects(_ rects: [Rect], in rgba: inout [UInt8], width: Int, height: Int, originX: Int32, originY: Int32) -> Bool {
+        do {
+            try WindowsPixelPrivacy.paint(rects, in: &rgba, width: width, height: height,
+                                          originX: originX, originY: originY, policy: .display)
+            return true
+        } catch { return false }
     }
 
     private func finishDisplayFrame(_ raw: RawCapture, config: CaptureConfiguration, changeRatio: Double?) throws -> ScreenFrame {
-        try WindowsScopeSelection.encoded({ makeFrame(raw, config: config, changeRatio: changeRatio) }) {
+        try WindowsScopeSelection.encoded({ try makeFrame(raw, config: config, changeRatio: changeRatio) }) {
             try WindowsInteractiveDesktop.requireCurrent()
             let now = try WindowsScopeSelection.monitor(config.display, in: collectDisplays())
             guard now.id == raw.displayID, now.left == raw.originX, now.top == raw.originY,
@@ -350,7 +365,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         if let provider = secureRectsProvider {
             let rects = provider()
             if !rects.isEmpty {
-                Self.maskRects(rects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
+                guard Self.maskRects(rects, in: &raw.rgba, width: raw.width, height: raw.height,
+                                     originX: raw.originX, originY: raw.originY) else { throw WindowsCaptureGate.unavailable }
             }
         }
         return raw
@@ -360,9 +376,23 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     /// this so a provider never receives the rest of the monitor.
     public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png, maskRects: [Rect] = [],
                               observation: WindowsWindowObservation? = nil) throws -> ScreenFrame {
+        try captureWindow(pid: pid, maxDimension: maxDimension, format: format, maskRects: maskRects,
+                          observation: observation, verifyPermit: {})
+    }
+
+    /// Protected callers retain their original admission right to the native
+    /// rendering boundary, after allocation and immediately before PrintWindow.
+    func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat, maskRects: [Rect],
+                       observation: WindowsWindowObservation?, verifyPermit: () throws -> Void,
+                       verifyLifetime: () throws -> Void = {}) throws -> ScreenFrame {
+        try verifyLifetime()
+        try verifyPermit()
         let window = try scopedWindow(pid: pid)
         let atCapture = WindowsWindowObservation(pid: pid, token: handleValue(window.handle), frame: window.frame)
         if let observation { try observation.requireSame(as: atCapture) }
+        guard let footprint = WindowsPixelFootprint(frame: atCapture.frame), footprint.fitsNativeCaptureBudget
+        else { throw WindowsCaptureGate.unavailable }
+        try verifyLifetime()
         let monitors = collectDisplays()
         let center = window.frame.center
         guard let monitor = monitors.first(where: {
@@ -370,20 +400,32 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
                 && center.y >= Double($0.top) && center.y < Double($0.top) + Double($0.height)
         }) else { throw LumiereError.invalidInput("The selected window is not on an available display.") }
         var raw = try captureRawRect(
-            originX: Int32(window.frame.origin.x.rounded()),
-            originY: Int32(window.frame.origin.y.rounded()),
-            width32: Int32(window.frame.size.width.rounded()),
-            height32: Int32(window.frame.size.height.rounded()),
+            originX: footprint.originX, originY: footprint.originY,
+            width32: Int32(footprint.width), height32: Int32(footprint.height),
             displayID: monitor.id,
-            window: window.handle
+            window: window.handle, verifyPermit: {
+                try verifyLifetime()
+                try self.validateWindow(atCapture)
+                try verifyPermit()
+            }, verifyLifetime: verifyLifetime
         )
+        try verifyLifetime()
         try validateWindow(atCapture)
-        if !maskRects.isEmpty {
-            Self.maskRects(maskRects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
-        }
+        try verifyPermit()
+        guard WindowsPixelFootprint(width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY) == footprint
+        else { throw WindowsCaptureGate.unavailable }
+        try verifyLifetime()
+        do {
+            try WindowsPixelPrivacy.paint(maskRects, in: &raw.rgba, width: raw.width, height: raw.height,
+                                          originX: raw.originX, originY: raw.originY, policy: .verifiedWindow)
+        } catch { throw WindowsCaptureGate.unavailable }
         let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: format, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
-        return try WindowsScopeSelection.encoded({ makeFrame(raw, config: config, changeRatio: nil) }) {
+        return try WindowsScopeSelection.encoded({
+            try makeFrame(raw, config: config, changeRatio: nil, verifyLifetime: verifyLifetime)
+        }) {
+            try verifyLifetime()
             try validateWindow(atCapture)
+            try verifyPermit()
         }
     }
 
@@ -413,70 +455,91 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         try observation.requireSame(as: beginWindowObservation(pid: observation.pid))
     }
 
-    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayID: DisplayID, window: HWND? = nil, showsCursor: Bool = false) throws -> RawCapture {
+    private func captureRawRect(originX: Int32, originY: Int32, width32: Int32, height32: Int32, displayID: DisplayID,
+                                window: HWND? = nil, showsCursor: Bool = false,
+                                verifyPermit: () throws -> Void = {},
+                                verifyLifetime: () throws -> Void = {}) throws -> RawCapture {
         let width = Int(width32)
         let height = Int(height32)
+        guard let footprint = WindowsPixelFootprint(width: width, height: height, originX: originX, originY: originY),
+              footprint.fitsNativeCaptureBudget else { throw WindowsCaptureGate.unavailable }
+        try verifyLifetime()
         try WindowsInteractiveDesktop.requireCurrent()
+        try verifyLifetime()
         guard let screenDC = GetDC(nil) else {
             throw LumiereError.system(operation: "capture.getDC", code: lastWin32Error())
         }
         defer { _ = ReleaseDC(nil, screenDC) }
+        try verifyLifetime()
         guard let memoryDC = CreateCompatibleDC(screenDC) else {
             throw LumiereError.system(operation: "capture.createDC", code: lastWin32Error())
         }
-        defer { _ = DeleteDC(memoryDC) }
         guard let bitmap = CreateCompatibleBitmap(screenDC, Int32(width), Int32(height)) else {
-            throw LumiereError.system(operation: "capture.createBitmap", code: lastWin32Error())
+            let code = lastWin32Error()
+            _ = DeleteDC(memoryDC)
+            throw LumiereError.system(operation: "capture.createBitmap", code: code)
         }
-        defer { _ = DeleteObject(bitmap) }
-        _ = SelectObject(memoryDC, bitmap)
-        try WindowsInteractiveDesktop.requireCurrent()
-        if let window {
-            // Render only this window's own content (PW_RENDERFULLCONTENT):
-            // windows overlapping it on screen must never reach the
-            // provider. Refuse on failure instead of falling back to
-            // visible-screen pixels.
-            guard PrintWindow(window, memoryDC, 0x2) else {
-                throw LumiereError.system(operation: "capture.printWindow", code: lastWin32Error())
+        // The helper restores the original bitmap on every path. Even if
+        // restoration itself failed, destroy the DC before freeing our bitmap.
+        defer { _ = DeleteDC(memoryDC); _ = DeleteObject(bitmap) }
+        var rgba = try WindowsCaptureLifetime.renderAndRead(select: {
+            try verifyLifetime()
+            guard let previous = SelectObject(memoryDC, bitmap) else {
+                throw LumiereError.system(operation: "capture.selectBitmap", code: lastWin32Error())
             }
-        } else {
-            guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, originX, originY, DWORD(SRCCOPY)) else {
-                throw LumiereError.system(operation: "capture.bitBlt", code: lastWin32Error())
+            return previous
+        }, restore: { previous in
+            guard SelectObject(memoryDC, previous) != nil else {
+                throw LumiereError.system(operation: "capture.restoreBitmap", code: lastWin32Error())
             }
-        }
-        if showsCursor {
-            Self.drawCursor(into: memoryDC, originX: originX, originY: originY)
-        }
+        }, verify: {
+            try verifyLifetime()
+            try Task.checkCancellation()
+            try WindowsInteractiveDesktop.requireCurrent()
+            try verifyPermit()
+            try verifyLifetime()
+        }, render: {
+            try verifyLifetime()
+            if let window {
+                // Only this window's content: no BitBlt fallback on failure.
+                guard PrintWindow(window, memoryDC, 0x2) else {
+                    throw LumiereError.system(operation: "capture.printWindow", code: lastWin32Error())
+                }
+            } else {
+                guard BitBlt(memoryDC, 0, 0, Int32(width), Int32(height), screenDC, originX, originY, DWORD(SRCCOPY)) else {
+                    throw LumiereError.system(operation: "capture.bitBlt", code: lastWin32Error())
+                }
+            }
+            try verifyLifetime()
+            if showsCursor { Self.drawCursor(into: memoryDC, originX: originX, originY: originY) }
+        }, read: {
+            var info = BITMAPINFO()
+            info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+            info.bmiHeader.biWidth = Int32(width)
+            info.bmiHeader.biHeight = Int32(height) // positive: bottom-up rows
+            info.bmiHeader.biPlanes = 1
+            info.bmiHeader.biBitCount = 32
+            info.bmiHeader.biCompression = DWORD(BI_RGB)
+            var bgra = [UInt8](repeating: 0, count: footprint.byteCount)
+            let lines = try bgra.withUnsafeMutableBufferPointer { buffer in
+                // The raw allocation can take time after the preceding full
+                // window check; do not begin a read for an expired caller.
+                try verifyLifetime()
+                return GetDIBits(memoryDC, bitmap, 0, DWORD(height), buffer.baseAddress, &info, DWORD(DIB_RGB_COLORS))
+            }
+            guard lines == UINT(height) else {
+                throw LumiereError.system(operation: "capture.getDIBits", code: lastWin32Error())
+            }
+            return bgra
+        })
 
-        var info = BITMAPINFO()
-        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
-        info.bmiHeader.biWidth = Int32(width)
-        info.bmiHeader.biHeight = Int32(height) // positive: bottom-up rows
-        info.bmiHeader.biPlanes = 1
-        info.bmiHeader.biBitCount = 32
-        info.bmiHeader.biCompression = DWORD(BI_RGB)
-        var bgra = [UInt8](repeating: 0, count: width * height * 4)
-        let lines = bgra.withUnsafeMutableBufferPointer { buffer in
-            GetDIBits(memoryDC, bitmap, 0, DWORD(height), buffer.baseAddress, &info, DWORD(DIB_RGB_COLORS))
+        try verifyLifetime()
+        // A 32-bpp bottom-up DIB has exactly width*4 bytes per row. Reuse its
+        // unique local storage; GDI alpha is undefined and must become opaque.
+        guard WindowsGDIRowConversion.makeTopDownOpaqueRGBA(&rgba, width: width, height: height) else {
+            throw WindowsCaptureGate.unavailable
         }
-        guard lines == UINT(height) else {
-            throw LumiereError.system(operation: "capture.getDIBits", code: lastWin32Error())
-        }
-
-        // GetDIBits returns BGRA rows bottom-up; flip to top-down RGBA.
-        var rgba = [UInt8](repeating: 0, count: bgra.count)
-        let rowBytes = width * 4
-        for row in 0..<height {
-            let sourceRow = height - 1 - row
-            for column in 0..<width {
-                let source = sourceRow * rowBytes + column * 4
-                let target = row * rowBytes + column * 4
-                rgba[target] = bgra[source + 2]
-                rgba[target + 1] = bgra[source + 1]
-                rgba[target + 2] = bgra[source]
-                rgba[target + 3] = 0xFF // GDI leaves the alpha byte undefined
-            }
-        }
+        try verifyLifetime()
         return RawCapture(
             rgba: rgba, width: width, height: height, displayID: displayID,
             originX: originX, originY: originY, fullWidth: width32, fullHeight: height32
@@ -498,29 +561,6 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let x = Int(info.ptScreenPos.x) - Int(originX) - Int(icon.xHotspot)
         let y = Int(info.ptScreenPos.y) - Int(originY) - Int(icon.yHotspot)
         _ = DrawIconEx(dc, Int32(x), Int32(y), info.hCursor, 0, 0, 0, nil, DWORD(DI_NORMAL))
-    }
-
-    private static func downscaled(_ raw: RawCapture, maxDimension: Int) -> ([UInt8], Int, Int) {
-        guard maxDimension > 0, max(raw.width, raw.height) > maxDimension else {
-            return (raw.rgba, raw.width, raw.height)
-        }
-        let scale = Double(maxDimension) / Double(max(raw.width, raw.height))
-        let width = max(1, Int(Double(raw.width) * scale))
-        let height = max(1, Int(Double(raw.height) * scale))
-        var output = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            let sourceY = min(raw.height - 1, Int(Double(y) / scale))
-            for x in 0..<width {
-                let sourceX = min(raw.width - 1, Int(Double(x) / scale))
-                let source = (sourceY * raw.width + sourceX) * 4
-                let target = (y * width + x) * 4
-                output[target] = raw.rgba[source]
-                output[target + 1] = raw.rgba[source + 1]
-                output[target + 2] = raw.rgba[source + 2]
-                output[target + 3] = raw.rgba[source + 3]
-            }
-        }
-        return (output, width, height)
     }
 
     private static func sampledChangeRatio(_ previous: [UInt8], _ current: [UInt8]) -> Double {

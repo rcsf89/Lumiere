@@ -8,6 +8,20 @@ import LumiereRuntime
 @Suite("Windows UIA navigation adapters, action summary and media policy")
 struct WindowsUIANavigationAdaptersTests {
 
+    @Test func routingOnlyMenuPortCannotBorrowAnUnrelatedActionWindow() async {
+        let app = AppRef(bundleID: "test.fixture", name: "Fixture", pid: 42)
+        let identity = WindowCaptureIdentity(pid: app.pid, token: 71,
+            frame: Rect(x: 0, y: 0, width: 200, height: 100))
+        let inherited = ActionWindowEvidence(identity: identity, rootElement: ElementID(rawValue: "existing-root"))
+        // This closure must never even be consulted: an active boundary is
+        // not permission for the routing layer to search for a native command.
+        let port = WindowsMenuCommand(isActive: { preconditionFailure("unexpected native admission") })
+        let result = await ActionWindowContext.$current.withValue(inherited) {
+            await port.pressMenuItem(titledAnyOf: ["Full screen"], in: app, timeout: .milliseconds(300))
+        }
+        #expect(result == .blockedBeforeCommand)
+    }
+
     // MARK: - Test Doubles
 
     private struct FakeMenuItem: Equatable, Sendable {
@@ -62,28 +76,33 @@ struct WindowsUIANavigationAdaptersTests {
 
         func canExpand(_ topMenu: FakeMenuItem) -> Bool { topMenu.canExpand }
 
-        func expand(_ topMenu: FakeMenuItem) async -> Bool {
+        func setExpansion(_ expanded: Bool, of menu: FakeMenuItem, in window: WindowsWindowObservation,
+                          requiring prior: BoundMenuExpansionState?) async -> BoundMenuExpansionOutcome {
+            let before = lock.withLock { BoundMenuExpansionState(expanded: currentlyOpenMenus.contains(menu.id), generation: 11, rootGeneration: 12) }
+            guard prior == nil || prior == before else { return .notSent }
+            if before.expanded == expanded { return .already(before) }
             let callback = lock.withLock { () -> (@Sendable (FakeCommandMenuBar, String) -> Void)? in
-                expandedMenus.append(topMenu.id)
-                currentlyOpenMenus.insert(topMenu.id)
-                return onExpand
+                if expanded {
+                    expandedMenus.append(menu.id); currentlyOpenMenus.insert(menu.id); return onExpand
+                }
+                collapsedMenus.append(menu.id); currentlyOpenMenus.remove(menu.id); return nil
             }
-            callback?(self, topMenu.id)
-            return true
+            callback?(self, menu.id)
+            return .changed(.init(expanded: expanded, generation: 11, rootGeneration: 12))
         }
 
-        func collapse(_ topMenu: FakeMenuItem) async {
-            lock.withLock {
-                collapsedMenus.append(topMenu.id)
-                currentlyOpenMenus.remove(topMenu.id)
-            }
+        func binding(of item: FakeMenuItem, under menu: FakeMenuItem, in window: WindowsWindowObservation) async -> WindowsMenuChildBinding? {
+            WindowsMenuChildBinding(item: 10, parent: 11, root: 12)
         }
+
+        func sameApprovedItem(_ approved: FakeMenuItem, _ live: FakeMenuItem) -> Bool { approved == live }
 
         func title(of item: FakeMenuItem) -> String? { item.title }
         func isEnabled(_ item: FakeMenuItem) -> Bool { item.enabled }
         func isBlockedControl(_ item: FakeMenuItem) -> Bool { item.blocked }
 
-        func press(_ item: FakeMenuItem) async -> WindowsMenuCommand.PressAnswer {
+        func press(_ item: FakeMenuItem, under menu: FakeMenuItem, in window: WindowsWindowObservation,
+                   bound: WindowsMenuChildBinding) async -> WindowsMenuCommand.PressAnswer {
             lock.withLock {
                 pressedItems.append(item.id)
                 return pressAnswer
@@ -244,7 +263,7 @@ struct WindowsUIANavigationAdaptersTests {
             isPastDeadline: { false }
         )
 
-        #expect(outcome.result == .notPressed)
+        #expect(outcome.result == .blockedBeforeCommand)
         #expect(outcome.reason == .ambiguous)
         #expect(outcome.matchedCount == 2)
         let state = bar.snapshotState()
@@ -252,7 +271,7 @@ struct WindowsUIANavigationAdaptersTests {
         #expect(state.open.isEmpty)
     }
 
-    @Test func closedMenuSearchRefusesOnFocusLossAndCollapsesMenu() async {
+    @Test func closedMenuSearchNeverCleansUpAfterFocusLoss() async {
         let otherWindow = WindowsWindowObservation(
             pid: 4200,
             token: 0x2002,
@@ -275,12 +294,12 @@ struct WindowsUIANavigationAdaptersTests {
             isPastDeadline: { false }
         )
 
-        #expect(outcome.result == .notPressed)
+        #expect(outcome.result == .blockedBeforeCommand) // no fallback on the new window
         #expect(outcome.reason == .focusLost)
         let state = bar.snapshotState()
         #expect(state.pressed.isEmpty)
-        #expect(state.open.isEmpty)
-        #expect(state.collapsed == ["view"])
+        #expect(state.open == ["view"])
+        #expect(state.collapsed.isEmpty) // do not touch the previous or replacement window
     }
 
     @Test func closedMenuSearchRefusesOnCancellationAndUnauthorized() async {
@@ -297,7 +316,7 @@ struct WindowsUIANavigationAdaptersTests {
             isCancelled: { true },
             isPastDeadline: { false }
         )
-        #expect(cancelled.result == .notPressed)
+        #expect(cancelled.result == .blockedBeforeCommand)
         #expect(cancelled.reason == .cancelled)
         #expect(bar.snapshotState().pressed.isEmpty)
 
@@ -308,7 +327,7 @@ struct WindowsUIANavigationAdaptersTests {
             isCancelled: { false },
             isPastDeadline: { false }
         )
-        #expect(unauthorized.result == .notPressed)
+        #expect(unauthorized.result == .blockedBeforeCommand)
         #expect(unauthorized.reason == .unauthorized)
         #expect(bar.snapshotState().expanded.isEmpty)
     }

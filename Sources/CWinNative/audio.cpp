@@ -18,6 +18,7 @@
 #include <memory>
 #include "lumiere_microphone_check.h"
 #include "lumiere_ptt_capture.h"
+#include "lumiere_capture_progress.h"
 #include <propsys.h>
 
 #include <windows.h>
@@ -205,18 +206,31 @@ void captureOnOwner(AudioInputState& state) {
         return state.fail(6, "audio input: IAudioCaptureClient unavailable");
     if (state.stop.load(std::memory_order_acquire)) return;
     if (FAILED(client->Start())) return state.fail(7, "audio input: IAudioClient::Start failed");
+    // Start the no-packet allowance only after this authorized native Start,
+    // before advertising readiness. No extra thread, endpoint or retry.
+    lumiere::CapturePacketProgress progress(GetTickCount64());
     state.ready.store(true, std::memory_order_release);
     SetEvent(state.startup);
 
     std::vector<int16_t> pcm;
     bool previousPacket = false;
     while (!state.stop.load(std::memory_order_acquire)) {
+        if (!progress.live(GetTickCount64())) {
+            state.fail(11, "audio input: capture packet progress deadline"); break;
+        }
         BYTE* data = nullptr;
         UINT32 frames = 0;
         DWORD flags = 0;
         const HRESULT hr = capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
         if (FAILED(hr)) { state.fail(8, "audio input: GetBuffer failed"); break; }
         if (hr == AUDCLNT_S_BUFFER_EMPTY) { Sleep(5); continue; }
+        // A driver or scheduler may return after the allowance expired.
+        // Never copy or forward a newly returned stale packet; release it unread.
+        if (!progress.live(GetTickCount64())) {
+            if (FAILED(capture->ReleaseBuffer(0))) state.fail(9, "audio input: ReleaseBuffer failed");
+            else state.fail(11, "audio input: capture packet progress deadline");
+            break;
+        }
         if (frames == 0) {
             if (FAILED(capture->ReleaseBuffer(0))) { state.fail(9, "audio input: ReleaseBuffer failed"); break; }
             Sleep(5);
@@ -242,9 +256,19 @@ void captureOnOwner(AudioInputState& state) {
         if (FAILED(capture->ReleaseBuffer(frames))) { state.fail(9, "audio input: ReleaseBuffer failed"); break; }
         previousPacket = true;
         const float rms = rmsLevel(pcm);
-        std::lock_guard<std::mutex> gate(state.callbackGate);
-        if (!state.stop.load(std::memory_order_acquire))
-            state.onChunk(pcm.data(), pcm.size(), rms, state.targetRate, state.targetChannels, state.context);
+        bool lateDelivery = false;
+        {
+            std::lock_guard<std::mutex> gate(state.callbackGate);
+            if (!state.stop.load(std::memory_order_acquire)) {
+                // The packet was nonempty, validated and released successfully,
+                // including a real SILENT packet. Only this delivery renews the allowance.
+                if (progress.markDelivery(GetTickCount64(), frames))
+                    state.onChunk(pcm.data(), pcm.size(), rms, state.targetRate, state.targetChannels, state.context);
+                else lateDelivery = true;
+            }
+        }
+        // fail() takes the same callback gate; never call it under that gate.
+        if (lateDelivery) { state.fail(11, "audio input: capture packet progress deadline"); break; }
     }
     client->Stop();
 }
@@ -679,6 +703,11 @@ int lumiere_win_audio_output_drain(void* handle) {
         if (!out) return -1;
         return out->lane.invoke([&]{ return outputDrainOnOwner(out->device); });
     } catch (...) { return -1; }
+}
+
+void lumiere_win_audio_output_request_stop(void* handle) {
+    auto* out = static_cast<ThreadOwnedOutput*>(handle);
+    if (out && out->device) out->device->stop.store(true, std::memory_order_relaxed);
 }
 
 void lumiere_win_audio_output_stop(void* handle) {

@@ -17,7 +17,8 @@ struct SuspiciousPageGuard {
     /// The score that marked it.
     private(set) var score: Double = 0
     /// Documents whose whole-tree reading (`PageInstructionScanning`) was already taken into account.
-    private var fullyRead: Set<ScreenDocument> = []
+    private var fullyRead: [PageInstructionReadContext] = []
+    private var frontReadContext: PageInstructionReadContext?
     private var lastScanned: ScannedObservation?
 
     /// Reads one observation. Returns true when it marked the document in front.
@@ -26,8 +27,13 @@ struct SuspiciousPageGuard {
         // An observation with nothing readable (only Lumiere' own window, or nothing yet) says nothing
         // about the page under it: the mark stays.
         guard let observation, !observation.snapshot.elements.isEmpty else { return false }
-        let document = ScreenDocument(snapshot: observation.snapshot)
+        let context = PageInstructionReadContext(observation.snapshot), document = context.document
+        let sameContext = context == frontReadContext
+        frontReadContext = context
         if document != front {
+            // Leaving clears a sticky mark. Its earlier completion must not suppress the
+            // real full reading on return: the short observation may have missed that signal.
+            if let marked, marked == front { fullyRead.removeAll { $0.document == marked } }
             front = document
             if marked != document {
                 marked = nil
@@ -36,15 +42,24 @@ struct SuspiciousPageGuard {
             }
         }
         let key = ScannedObservation(observation)
-        guard key != lastScanned else { return false }
+        guard !sameContext || key != lastScanned else { return false }
         lastScanned = key
         return mark(document, with: ScreenInstructionDetector.assess(snapshot: observation.snapshot), policy: policy)
     }
 
     /// Whether the document in front still needs its whole-tree reading before a step acts on it.
     var needsFullReading: ScreenDocument? {
-        guard let front, marked != front, !fullyRead.contains(front) else { return nil }
+        guard let front, let frontReadContext, marked != front, !fullyRead.contains(frontReadContext) else { return nil }
         return front
+    }
+
+    /// Only receipts belonging to the request can affect completion or the sticky mark.
+    @discardableResult
+    mutating func merge(_ receipt: PageInstructionReadReceipt, for document: ScreenDocument,
+                        from requested: PageInstructionReadContext? = nil, policy: SafetyPolicy = .default) -> Bool {
+        guard case let .current(reading) = receipt else { return false }
+        if let requested, requested != frontReadContext { return false }
+        return merge(fullReading: reading?.assessment, isWhole: reading?.isWhole ?? true, for: document, policy: policy)
     }
 
     /// Takes the whole-tree reading of `document` into account (nil: it could not be read). Returns true when
@@ -52,8 +67,14 @@ struct SuspiciousPageGuard {
     @discardableResult
     mutating func merge(fullReading: ScreenInstructionAssessment?, isWhole: Bool = true, for document: ScreenDocument,
                         policy: SafetyPolicy = .default) -> Bool {
-        if isWhole { fullyRead.insert(document) }
-        guard let fullReading, document == front else { return false }
+        guard document == front, let frontReadContext else { return false }
+        if isWhole {
+            // Bound retained page identifiers and do not let equal window titles alias stronger metadata.
+            fullyRead.removeAll { $0.document == document }
+            fullyRead.append(frontReadContext)
+            if fullyRead.count > PageScanCache.defaultCapacity { fullyRead.removeFirst() }
+        }
+        guard let fullReading else { return false }
         return mark(document, with: fullReading, policy: policy)
     }
 

@@ -67,8 +67,8 @@ input{accent-color:#edc99d}
 const $=s=>document.querySelector(s), canvas=$('canvas'), ctx=canvas.getContext('2d'),
  pill=$('#pill'), copy=$('#copy'), hint=$('#hint'), reduce=$('#reduce')
 reduce.checked=matchMedia('(prefers-reduced-motion: reduce)').matches
-const names=['Pronto','Ouvindo','Pensando','Agindo','Permissão','Erro','Interrompido']
-const captions=['Como posso ajudar?','“Envie a ata para a Ana.”','Buscando a ata…','Anexando a ata ao e-mail…','Enviar o e-mail para Ana?','Não foi possível anexar a ata.','Ação interrompida.']
+const names=['Ready','Listening','Thinking','Acting','Permission','Error','Stopped']
+const captions=['How can I help?','“Send the minutes to Ana.”','Finding the minutes…','Attaching the minutes…','Send the email to Ana?','Could not attach the minutes.','Action stopped.']
 const widths=[232,184,194,160,294,144,216]
 const directions=[...document.querySelectorAll('nav button')]
 const states=names.map((name,i)=>{
@@ -89,15 +89,15 @@ function choose(i){
  state=i;age=0;from=width;press(states,i)
  copy.textContent=i<0?'':names[i]
  if(i===4){
-  copy.innerHTML='Permissão <button id="no">Cancelar</button><button id="yes">Enviar</button>'
+  copy.innerHTML='Permission <button id="no">Cancel</button><button id="yes">Send</button>'
   $('#yes').onclick=()=>finish(true)
   $('#no').onclick=()=>finish(false)
- }else if(i===0)copy.innerHTML='Pronto　<span style="opacity:.7">⌥ Espaço</span>'
- hint.textContent=i<0?'⌥　Espaço':captions[i]
+ }else if(i===0)copy.innerHTML='Ready　<span style="opacity:.7">⌥ Space</span>'
+ hint.textContent=i<0?'⌥　Space':captions[i]
 }
 function finish(ok){
  mode='manual';choose(ok?0:6)
- hint.textContent=ok?'E-mail enviado · Simulação':'Envio cancelado.'
+ hint.textContent=ok?'Email sent · simulation':'Send canceled.'
 }
 function start(i=dir){
  dir=i;press(directions,i);mode='run';time=width=0;balls=[];choose(-1)
@@ -212,7 +212,7 @@ function draw(dt){
    alpha=1-ease(u*4)
   }
   if(u>=1){
-   mode='hidden';opacity=0;balls=[];width=0;hint.textContent='⌥ Espaço'
+   mode='hidden';opacity=0;balls=[];width=0;hint.textContent='⌥ Space'
   }
  }else if(state<0){
   width=0;alpha=0;balls=quiet?[]:entry(clamp((time-.14)/.74))

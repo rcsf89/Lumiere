@@ -81,9 +81,13 @@ public struct CommandGrammar: Sendable {
         if let result = switchCommand(words: words) { return result }
 
         // --- scroll (a scroll with a trailing task tail -> decision, corpus #95/#171)
-        if hasScrollTail(words) { return .decision(.openEndedTask) }
-        switch scrollMatch(words: words) {
-        case let .scroll(action)?: return .local([action])
+        // Classify once: the tail predicate previously called scrollMatch and then
+        // parse called it again for every candidate (and for ordinary non-scroll text).
+        // The same whole-match result still gates the tail, composite and local routes.
+        switch scrollMatch(words: words, joined: joined) {
+        case let .scroll(action)?:
+            if hasScrollTail(words, joined: joined) { return .decision(.openEndedTask) }
+            return .local([action])
         case .otherClause?: return .noMatch(.compositeCommand)
         case nil: break
         }
@@ -179,9 +183,8 @@ public struct CommandGrammar: Sendable {
     /// Covers "e rola pra cima depois" / "and scroll up after that": a leading
     /// turn-fragment ("e"/"and") followed by a scroll verb, plus a trailing
     /// sequencer token (depois/after/then/em seguida) beyond the scroll phrase.
-    private func hasScrollTail(_ words: [String]) -> Bool {
-        guard case .scroll? = scrollMatch(words: words) else { return false }
-        let joined = words.joined(separator: " ")
+    private func hasScrollTail(_ words: [String], joined: String) -> Bool {
+        // Called only for a .scroll match of these exact normalized words.
         let tails = [" depois", "depois", " after that", " after", " em seguida", " then"]
         let hasTail = tails.contains { joined.hasSuffix($0) }
         let hasTurnLead = words.first == "e" || words.first == "and"
@@ -242,13 +245,12 @@ public struct CommandGrammar: Sendable {
         return nil
     }
 
-    private func scrollMatch(words: [String]) -> ScrollMatch? {
-        guard let action = scrollAction(words: words) else { return nil }
-        let joined = words.joined(separator: " ")
+    private func scrollMatch(words: [String], joined: String) -> ScrollMatch? {
+        let phrases = scrollPhrases
+        guard let action = scrollAction(words: words, joined: joined, phrases: phrases) else { return nil }
         // The words around the scroll phrase: another action verb (or a screen command) there is another
         // clause, never something to drop.
-        let phrases = scrollPhrases.down + scrollPhrases.up
-        for phrase in phrases {
+        for phrase in phrases.down + phrases.up {
             let extra: String
             if joined == phrase {
                 return .scroll(action)
@@ -276,13 +278,11 @@ public struct CommandGrammar: Sendable {
         )
     }
 
-    private func scrollAction(words: [String]) -> Action? {
-        let (downPhrases, upPhrases) = scrollPhrases
-        let joined = words.joined(separator: " ")
-        if downPhrases.contains(where: { fuzzyContains(joined, $0) }) {
+    private func scrollAction(words: [String], joined: String, phrases: (down: [String], up: [String])) -> Action? {
+        if phrases.down.contains(where: { fuzzyContains(joined, $0) }) {
             return .scroll(target: .focused, dx: 0, dy: -400)
         }
-        if upPhrases.contains(where: { fuzzyContains(joined, $0) }) {
+        if phrases.up.contains(where: { fuzzyContains(joined, $0) }) {
             return .scroll(target: .focused, dx: 0, dy: 400)
         }
         return Self.spokenScroll(words)
@@ -458,6 +458,27 @@ public struct CommandGrammar: Sendable {
             return Array(rest.dropLast(tail.count))
         }
         return rest
+    }
+
+    /// Only a verb-first, complete folder phrase can authorize the typed Windows
+    /// location route. Do not infer this marker from a repeated action, an
+    /// app catalog alias, an @mention, a raw shell token or a compound request.
+    func explicitKnownFolder(words: [String]) -> KnownSystemFolder? {
+        guard let verb = words.first else { return nil }
+        let isOpen = ["abre", "abra", "abrir", "open"].contains(verb)
+        let isGo = ["vai", "go"].contains(verb)
+        guard isOpen || isGo else { return nil }
+        var rest = Array(words.dropFirst())
+        if isGo {
+            if let first = rest.first, ["para", "to", "for"].contains(first) { rest.removeFirst() }
+            if let first = rest.first, first == "o" || first == "a" { rest.removeFirst() }
+        }
+        if isOpen { rest = TextNormalizer.words(TextNormalizer.stripLeadingArticle(rest.joined(separator: " "))) }
+        rest = stripPolitenessTail(rest)
+        if isOpen { rest = Self.strippingThisComputer(rest) }
+        guard case let .local(actions)? = folderNamed(rest: rest), actions.count == 1,
+              case let .openApplication(name) = actions[0] else { return nil }
+        return KnownSystemFolder(rawValue: name)
     }
 
     private func openAction(words: [String], joined: String, originalRemainder: String?) -> CommandMatch? {

@@ -4,11 +4,11 @@ import CWinNative
 import LumiereCore
 import LumiereProviders
 
-/// Native backend for a future, explicitly approved static Whisper build.
+/// Native backend for an explicitly approved static Whisper build.
 /// The ordinary product does not supply a decoder, engine or model. The only
 /// construction path accepts bytes supplied by a trusted composition root;
 /// configuration strings, file paths, URLs and subprocesses are not accepted.
-public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
+public actor WindowsWhisperPortugalDecoder: MultilingualLocalDecoder {
     public static let maxModelBytes = 512 * 1024 * 1024
     /// Reports compile-time presence only, never model readiness.
     public static var engineIsCompiled: Bool { lumiere_win_whisper_compiled() == 1 }
@@ -52,10 +52,10 @@ public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
 
     public func prepare() async throws {
         try Task.checkCancellation()
-        guard !busy else { throw LumiereError.providerUnavailable("O motor de voz local está ocupado.") }
+        guard !busy else { throw VoiceInputFailureReason.engineBusy.error }
         if model != nil { return }
         guard let bytes = pendingModel else {
-            throw LumiereError.providerUnavailable("O modelo de voz local não está disponível.")
+            throw VoiceInputFailureReason.modelUnavailable.error
         }
         busy = true
         defer { busy = false }
@@ -87,10 +87,22 @@ public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
     }
 
     public func transcribe(pcm16: Data) async throws -> String {
-        try Task.checkCancellation()
-        guard let model, !busy else {
-            throw LumiereError.providerUnavailable("O motor de voz local não está preparado ou está ocupado.")
+        try await transcribe(pcm16: pcm16, language: .portugal)
+    }
+
+    public func transcribe(pcm16: Data, language: LocalSpeechLocale) async throws -> String {
+        let code: Int32 = switch language {
+        case .portugal: 0
+        case .english: 1
+        case .spanish: 2
+        case .french: 3
+        case .german: 4
+        case .japanese: 5
+        case .chinese: 6
         }
+        try Task.checkCancellation()
+        guard !busy else { throw VoiceInputFailureReason.engineBusy.error }
+        guard let model else { throw VoiceInputFailureReason.modelPreparationFailed.error }
         guard !pcm16.isEmpty, pcm16.count <= 30 * 16_000 * 2, pcm16.count.isMultiple(of: 2) else {
             throw LumiereError.invalidInput("O áudio não tem o formato ou a duração admitidos.")
         }
@@ -105,7 +117,7 @@ public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
                     var output: UnsafeMutablePointer<CChar>?
                     let result = pcm16.withUnsafeBytes { raw in
                         lumiere_win_whisper_decode(model.handle, raw.bindMemory(to: UInt8.self).baseAddress,
-                                                  raw.count, cancellation.handle, &output)
+                                                  raw.count, code, cancellation.handle, &output)
                     }
                     defer { if let output { lumiere_win_free(output) } }
                     guard result == 0, let output, let text = String(validatingCString: output) else {
@@ -122,9 +134,9 @@ public actor WindowsWhisperPortugalDecoder: OfflinePortugalDecoder {
 
     private static func failure(_ result: Int32) -> LumiereError {
         switch result {
-        case 1: .providerUnavailable("O motor de voz local não foi incluído nesta versão.")
+        case 1: VoiceInputFailureReason.engineMissing.error
         case 2: .invalidInput("O áudio ou modelo de voz não é válido.")
-        case 3: .providerUnavailable("O modelo de voz local foi rejeitado. Confirma a origem e a integridade.")
+        case 3: VoiceInputFailureReason.modelUnavailable.error
         case 4: .cancelled
         case 6: .invalidInput("Não consegui reconhecer a frase com confiança. Repete ou escreve o pedido.")
         case 7: .timeout

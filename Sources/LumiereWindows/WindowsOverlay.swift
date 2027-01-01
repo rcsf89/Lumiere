@@ -11,13 +11,15 @@ public enum WindowsUIAction: Sendable, Equatable {
     case stopRequested
     /// Pill confirmation card button; `requestID` matches `ConfirmationRequest.id`.
     case confirmationResolved(requestID: String, approved: Bool)
-    /// Global hotkey (default Ctrl+Alt+Space).
+    /// Explicit global invocation shortcut; the notification area works without one.
     case hotkeyPressed
     /// Text submitted in the invocation bar.
     case invocationTextSubmitted(String, objectiveAdmission: UInt64 = 0)
     /// Invocation bar "Falar" button.
     case invocationVoiceToggle
     case admittedVoiceToggle(UInt64)
+    /// A generic accessible voice toggle carries presentation identity only, no progress/effect ticket.
+    case replyOnlyVoiceToggle(UInt64)
     case vetoScroll(admission: UInt64, turn: Foundation.UUID, up: Bool)
     /// Tray "Configuracoes...".
     case openSettings(requestID: UInt64, onboarding: Bool)
@@ -26,13 +28,15 @@ public enum WindowsUIAction: Sendable, Equatable {
     /// Settings window "Salvar"; payload is the serialized form JSON.
     case settingsSaved(json: String)
     /// Settings window "Testar conexao"; payload is the serialized form JSON.
-    case settingsTestConnection(json: String)
+    case settingsTestConnection(json: String, requestID: UInt64 = 0)
     /// Explicit, read-only catalogue request; not a model invocation.
     case settingsListGoModels(json: String)
     /// The native tray sends a closed preset name, never an arbitrary key chord.
     case changeInvocationShortcut(String)
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
+    /// A response preference only. Does not select an input device or authorize recording.
+    case chooseReplyOutput(textOnly: Bool)
     /// Explicit training menu: native request nonce plus a fixed scenario, never user text.
     case trainingRequested(requestID: UInt64, scenario: TrainingScenario)
     /// WTS session availability: `false` when the session is locked, logged
@@ -112,6 +116,19 @@ private final class WindowsUIReceiver {
 /// its dedicated UI thread. The action callback arrives on that UI thread, so
 /// `onAction` handlers must hop to a `Task` before touching actors.
 public final class WindowsUIHost: @unchecked Sendable {
+    let replySpeechGate = ReplySpeechGate(textOnly: UserDefaults.standard.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey))
+    /// Called only for an admitted native gesture. No session or input device is created.
+    public func selectReplyOutput(textOnly: Bool, stopRevoked: () -> Void) {
+        replySpeechGate.select(textOnly: textOnly)
+        stopRevoked() // Signal WASAPI before persistence or asynchronous paint.
+        let selected = replySpeechGate.selection
+        UserDefaults.standard.set(selected.textOnly, forKey: WindowsSessionAssembly.silentModeDefaultsKey)
+        reconcileReplyOutput()
+    }
+    private func reconcileReplyOutput() {
+        let selected = replySpeechGate.selection
+        withHandle { lumiere_win_ui_set_reply_mode($0, selected.textOnly ? 1 : 0, selected.revision) }
+    }
     // Independent lock: newer native gestures, even if subsequently denied, supersede
     // older queued saves. No callbacks to the native thread under this lock.
     let interfaceLanguageOrder = WindowsInterfaceLanguageOrder(initial: .current())
@@ -149,6 +166,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         if let started = lumiere_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, context, Self.releaseContext) {
             native.install(WindowsNativeUILease(started))
             reconcileInterfaceLanguage(requestID: 0)
+            reconcileReplyOutput()
         }
     }
 
@@ -180,19 +198,32 @@ public final class WindowsUIHost: @unchecked Sendable {
             guard let ticket = UInt64(prefix), String(ticket) == prefix else { return }
             action = .invocationTextSubmitted(String(text[text.index(after: separator)...]), objectiveAdmission: ticket)
         case 6:
-            guard let ticket = UInt64(text), String(ticket) == text else { return }
-            action = ticket == 0 ? .invocationVoiceToggle : .admittedVoiceToggle(ticket)
+            if text.hasPrefix("read:") {
+                let wire = String(text.dropFirst(5))
+                guard let ticket = UInt64(wire), ticket != 0, String(ticket) == wire else { return }
+                action = .replyOnlyVoiceToggle(ticket)
+            } else {
+                guard let ticket = UInt64(text), String(ticket) == text else { return }
+                action = ticket == 0 ? .invocationVoiceToggle : .admittedVoiceToggle(ticket)
+            }
         case 7, 8:
             guard let requestID = UInt64(text), requestID != 0 else { return }
             action = .openSettings(requestID: requestID, onboarding: actionID == 8)
         case 9: action = .quitRequested
         case 10: action = .settingsSaved(json: text)
-        case 11: action = .settingsTestConnection(json: text)
+        case 11:
+            guard let separator = text.firstIndex(of: ":") else { return }
+            let prefix = String(text[..<separator])
+            guard let request = UInt64(prefix), request != 0, String(request) == prefix else { return }
+            action = .settingsTestConnection(json: String(text[text.index(after: separator)...]), requestID: request)
         case 12: action = .invocationCancelled
         case 13:
             guard let request = WindowsTrainingPresentation.request(text) else { return }
             action = .trainingRequested(requestID: request.id, scenario: request.scenario)
         case 14: action = .settingsListGoModels(json: text)
+        case 44:
+            guard text == "text" || text == "voice" else { return }
+            action = .chooseReplyOutput(textOnly: text == "text")
         case 43:
             let parts = text.split(separator: ":", omittingEmptySubsequences: false)
             guard parts.count == 3, let ticket = UInt64(parts[0]), ticket != 0, String(ticket) == parts[0],
@@ -250,6 +281,14 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_overlay_show($0, Int32(stateCode), title, detail) }
     }
 
+    fileprivate func overlayTurnState(stateCode: Int, detail: String?, admission: UInt64, generation: UInt64) {
+        withHandle { lumiere_win_ui_overlay_turn_state($0, Int32(stateCode), detail, admission, generation) }
+    }
+    func replyTicketIsCurrent(_ admission: UInt64) -> Bool {
+        guard admission != 0 else { return false }
+        return native.borrow { lumiere_win_ui_reply_ticket_current($0.handle, admission) == 1 } ?? false
+    }
+
     fileprivate func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID, admission: UInt64) {
         withHandle { lumiere_win_ui_objective_progress($0, event.rawValue, turnID.uuidString, admission) }
     }
@@ -268,6 +307,10 @@ public final class WindowsUIHost: @unchecked Sendable {
                         width: Double(scope.right) - Double(scope.left), height: Double(scope.bottom) - Double(scope.top)))
     }
 
+    func presentLiveVisionUnavailable(admission: UInt64) {
+        withHandle { lumiere_win_ui_present_guide($0, admission, 3, 0, 0, 0, 0) }
+    }
+
     func presentLocalGuide(_ result: WindowsReadOnlyGuide.Response, admission: UInt64) {
         let rect: Rect
         let code: Int32
@@ -279,18 +322,30 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_present_guide($0, admission, code, rect.minX, rect.minY, rect.size.width, rect.size.height) }
     }
 
+    fileprivate func bindVisualMark(_ scope: VisualMarkScope) {
+        withHandle { lumiere_win_ui_bind_visual_mark($0, scope.admission, scope.generation, scope.step) }
+    }
+    fileprivate func endVisualMark(_ scope: VisualMarkScope) {
+        withHandle { lumiere_win_ui_end_visual_mark($0, scope.admission, scope.generation, scope.step) }
+    }
+
     /// `style`: 0=outline, 1=fill, 2=pulse.
     public func overlayHighlight(x: Double, y: Double, width: Double, height: Double, style: Int) {
-        withHandle { lumiere_win_ui_overlay_highlight($0, x, y, width, height, Int32(style)) }
+        let scope = VisualMarkContext.current
+        withHandle { lumiere_win_ui_overlay_highlight($0, x, y, width, height, Int32(style),
+            scope?.admission ?? 0, scope?.generation ?? 0, scope?.step ?? 0) }
     }
 
     public func overlayPointerIntent(x: Double, y: Double) {
-        withHandle { lumiere_win_ui_overlay_pointer_intent($0, x, y) }
+        let scope = VisualMarkContext.current
+        withHandle { lumiere_win_ui_overlay_pointer_intent($0, x, y, scope?.admission ?? 0, scope?.generation ?? 0, scope?.step ?? 0) }
     }
 
     /// `mode`: 0=hidden, 1=moving, 2=clicking, 3=typing.
     public func pointerUpdate(x: Double, y: Double, mode: Int) {
-        withHandle { lumiere_win_ui_pointer_update($0, x, y, Int32(mode)) }
+        let scope = VisualMarkContext.current
+        withHandle { lumiere_win_ui_pointer_update($0, x, y, Int32(mode),
+            scope?.admission ?? 0, scope?.generation ?? 0, scope?.step ?? 0) }
     }
 
     public func overlayConfirm(requestID: String, summary: String, risk: String, timeoutSeconds: Int) {
@@ -311,9 +366,35 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_overlay_confirm_invitation($0, text) }
     }
 
-    public func overlayAnswer(_ text: String, isComplete: Bool) {
-        withHandle { lumiere_win_ui_overlay_answer($0, text, isComplete ? 1 : 0) }
+    public func overlayAnswer(_ text: String, isComplete: Bool, admission: UInt64 = 0, generation: UInt64 = 0) {
+        withHandle { lumiere_win_ui_overlay_answer($0, text, isComplete ? 1 : 0, admission, generation) }
     }
+    fileprivate func bindReplyTurn(admission: UInt64, generation: UInt64, policy: SessionProviderPolicy?) {
+        let wire: Int32 = policy == nil ? 0 : policy == .localOnly ? 1 : 2
+        withHandle { lumiere_win_ui_bind_reply_turn($0, admission, generation, wire) }
+    }
+
+    /// Synchronous, bounded numeric operation only; eligibility is checked by
+    /// the native generation-zero ticket, not by reading a window or renderer.
+    public func controlNativeReplyLatency(_ control: SessionLatencyControl, admission: UInt64) -> Bool {
+        let wire: Int32 = switch control { case .start: 1; case .stop: 2; case .show: 3 }
+        var accepted = false
+        withHandle { accepted = lumiere_win_ui_reply_latency_control($0, admission, wire) == 1 }
+        return accepted
+    }
+
+    public func nativeReplyLatency(admission: UInt64) -> WindowsCompositorLatency? {
+        var summary = lumiere_reply_latency_summary()
+        var accepted = false
+        withHandle { accepted = lumiere_win_ui_reply_latency_snapshot($0, admission, &summary) == 1 }
+        guard accepted else { return nil }
+        return WindowsCompositorLatency(enabled: summary.enabled, retained: summary.retained,
+                                        observed: summary.observed, notObserved: summary.not_observed,
+                                        p50Ms: summary.p50_ms, p95Ms: summary.p95_ms)
+    }
+
+    /// Deny-only session retirement, independent of any UI ticket.
+    public func retireNativeReplyLatency() { withHandle { lumiere_win_ui_reply_latency_reset($0) } }
 
     public func overlayHide() {
         withHandle { lumiere_win_ui_overlay_hide($0) }
@@ -373,6 +454,41 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { lumiere_win_ui_set_microphone_check_eligible($0, eligible ? 1 : 0) }
     }
 
+    public func settingsSetConnectionReceipt(requestID: UInt64, message: String, ok: Bool) {
+        guard requestID != 0 else { return }
+        withHandle { lumiere_win_ui_settings_set_connection_receipt($0, requestID, message, ok ? 1 : 0) }
+    }
+
+    func settingsSetConnectionReceipt(requestID: UInt64, message: WindowsSettingsCaption, ok: Bool) {
+        guard requestID != 0 else { return }
+        withHandle { handle in message.bytes.withUnsafeBufferPointer { cells in
+            lumiere_win_ui_settings_set_connection_receipt_reviewed(handle, requestID, message.fallback,
+                cells.baseAddress, cells.count, ok ? 1 : 0)
+        } }
+    }
+
+    func settingsSetTestResult(message: WindowsSettingsCaption, ok: Bool) {
+        withHandle { handle in message.bytes.withUnsafeBufferPointer { cells in
+            lumiere_win_ui_settings_set_test_result_reviewed(handle, message.fallback, cells.baseAddress,
+                cells.count, ok ? 1 : 0)
+        } }
+    }
+
+    func settingsSetGoModels(requestID: String, idsJSON: String, message: WindowsSettingsCaption) {
+        withHandle { handle in message.bytes.withUnsafeBufferPointer { cells in
+            lumiere_win_ui_settings_set_go_models_reviewed(handle, requestID, idsJSON, message.fallback,
+                cells.baseAddress, cells.count)
+        } }
+    }
+
+    func settingsSetSaveReceipt(requestID: UInt64, message: WindowsSettingsCaption, ok: Bool, terminal: Bool) {
+        guard requestID != 0 else { return }
+        withHandle { handle in message.bytes.withUnsafeBufferPointer { cells in
+            lumiere_win_ui_settings_set_save_receipt(handle, requestID, message.fallback,
+                cells.baseAddress, cells.count, ok ? 1 : 0, terminal ? 1 : 0)
+        } }
+    }
+
     public func settingsSetTestResult(message: String, ok: Bool) {
         withHandle { lumiere_win_ui_settings_set_test_result($0, message, ok ? 1 : 0) }
     }
@@ -394,7 +510,7 @@ public final class WindowsUIHost: @unchecked Sendable {
 /// In `headless` mode (or with no host) every visual call is a no-op, but
 /// `requestConfirmation` still suspends until resolved or expired so the
 /// coordinator's own timeout semantics are preserved.
-public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchecked Sendable {
+public final class WindowsOverlay: TurnScopedReplyDisplaying, StepScopedMarkDisplaying, ObjectiveProgressDisplaying, @unchecked Sendable {
     public func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: Foundation.UUID, admission: UInt64) {
         lock.withLock {
             guard !headless, sessionAvailable || event == .invalidated else { return }
@@ -437,7 +553,7 @@ public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchec
 
     public func show(state: AgentState, detail: String?) async {
         lock.withLock {
-            guard confirmations.isEmpty, !headless else { return }
+            guard sessionAvailable, confirmations.isEmpty, !headless else { return }
             host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail)
         }
     }
@@ -449,6 +565,18 @@ public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchec
             // identity. Preserve the normal state but never emit a generic pulse.
             host?.overlayShow(stateCode: 0)
         }
+    }
+
+    public func bindVisualMark(_ scope: VisualMarkScope) {
+        lock.withLock {
+            guard sessionAvailable, confirmations.isEmpty, !headless else { return }
+            host?.bindVisualMark(scope)
+        }
+    }
+    public func endVisualMark(_ scope: VisualMarkScope) {
+        // Endpoint matches exact step; an obsolete cleanup is rejected even
+        // when an old noncooperative trip finishes after another admission.
+        lock.withLock { if let host { host.endVisualMark(scope) } }
     }
 
     public func highlight(_ rect: Rect, style: HighlightStyle) async {
@@ -586,9 +714,28 @@ public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchec
     }
 
     public func showAnswer(_ text: String, isComplete: Bool) async {
+        await showAnswer(text, isComplete: isComplete, admission: 0, generation: 0)
+    }
+
+    public func bindReplyTurn(admission: UInt64, generation: UInt64, policy: SessionProviderPolicy?) {
         lock.withLock {
-            guard confirmations.isEmpty, !headless else { return }
-            host?.overlayAnswer(text, isComplete: isComplete)
+            guard sessionAvailable, !headless else { return }
+            host?.bindReplyTurn(admission: admission, generation: generation, policy: policy)
+        }
+    }
+
+    public func showTurnState(state: AgentState, detail: String?, admission: UInt64, generation: UInt64) async {
+        lock.withLock {
+            guard sessionAvailable, confirmations.isEmpty, !headless else { return }
+            host?.overlayTurnState(stateCode: Self.stateCode(for: state), detail: detail,
+                                   admission: admission, generation: generation)
+        }
+    }
+
+    public func showAnswer(_ text: String, isComplete: Bool, admission: UInt64, generation: UInt64) async {
+        lock.withLock {
+            guard sessionAvailable, confirmations.isEmpty, !headless else { return }
+            host?.overlayAnswer(text, isComplete: isComplete, admission: admission, generation: generation)
         }
     }
 
@@ -690,46 +837,108 @@ public final class WindowsOverlay: Overlay, ObjectiveProgressDisplaying, @unchec
 public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
     private let lock = NSLock()
     private let host: WindowsUIHost?
+    private let waitForFrame: @Sendable () async throws -> Void
     private var current: Point?
+    private var movement = Foundation.UUID()
+    private var markScope: VisualMarkScope?
+    private var markFinished = false
 
-    public init(host: WindowsUIHost? = nil) {
+    // Called only under lock. A stale trip/finish cannot invalidate Swift's
+    // newer animation, even if its native commands would already be rejected.
+    private func claim(_ scope: VisualMarkScope?) -> Bool {
+        if let scope {
+            guard scope.valid else { return false }
+            if let prior = markScope {
+                if prior == scope { return !markFinished }
+                guard scope.isNewer(than: prior) else { return false }
+            }
+            markScope = scope; markFinished = false
+            return true
+        }
+        return markScope == nil // unbound legacy CLI, never borrows a scoped gesture
+    }
+
+    public convenience init(host: WindowsUIHost? = nil) {
+        self.init(host: host, waitForFrame: { try await Task.sleep(nanoseconds: 16_000_000) })
+    }
+
+    // Internal seam for a held/noncooperative frame wait in offline tests.
+    init(host: WindowsUIHost?, waitForFrame: @escaping @Sendable () async throws -> Void) {
         self.host = host
+        self.waitForFrame = waitForFrame
     }
 
     public func travel(to point: Point) async {
-        let origin = lock.withLock { current } ?? point
+        _ = await travelLease(to: point)
+    }
+
+    private func travelLease(to point: Point) async -> Foundation.UUID? {
+        guard !Task.isCancelled, point.x.isFinite, point.y.isFinite else { return nil }
+        let scope = VisualMarkContext.current
+        guard let (origin, lease) = lock.withLock({ () -> (Point, Foundation.UUID)? in
+            guard !Task.isCancelled, claim(scope) else { return nil }
+            movement = Foundation.UUID() // a newer movement/finish retires older animation frames
+            return (current ?? point, movement)
+        }) else { return nil }
         let distance = hypot(point.x - origin.x, point.y - origin.y)
-        let totalMilliseconds = Self.milliseconds(PointerTravel.duration(distance: distance))
+        guard distance.isFinite else { return nil }
+        let totalMilliseconds = Self.milliseconds(PointerTravel.duration(distance: min(distance, 10_000)))
         let steps = max(1, totalMilliseconds / 16)
         for step in 1...steps {
             let t = Double(step) / Double(steps)
-            host?.pointerUpdate(
-                x: origin.x + (point.x - origin.x) * t,
-                y: origin.y + (point.y - origin.y) * t,
-                mode: 1
-            )
-            try? await Task.sleep(nanoseconds: 16_000_000)
+            let sent = lock.withLock { () -> Bool in
+                guard !Task.isCancelled, movement == lease, markScope == scope, !markFinished else { return false }
+                host?.pointerUpdate(x: origin.x + (point.x - origin.x) * t,
+                                    y: origin.y + (point.y - origin.y) * t, mode: 1)
+                return true
+            }
+            guard sent else { return nil }
+            do { try await waitForFrame() } catch { return nil }
+            // Some fake/native waits can return normally even after cancellation.
+            guard !Task.isCancelled else { return nil }
         }
-        host?.pointerUpdate(x: point.x, y: point.y, mode: 1)
-        lock.withLock { current = point }
+        // The last update above already reached the destination. Never post a
+        // duplicate final frame after a cancelled/superseded animation.
+        return lock.withLock {
+            guard !Task.isCancelled, movement == lease, markScope == scope, !markFinished else { return nil }
+            current = point
+            return lease
+        }
     }
 
     public func click() async {
-        guard let point = lock.withLock({ current }) else { return }
-        host?.pointerUpdate(x: point.x, y: point.y, mode: 2)
+        lock.withLock {
+            guard !Task.isCancelled, markScope == VisualMarkContext.current, !markFinished, let point = current else { return }
+            host?.pointerUpdate(x: point.x, y: point.y, mode: 2)
+        }
     }
 
     public func beginTyping(near point: Point?) async {
+        guard !Task.isCancelled else { return }
+        let lease: Foundation.UUID
         if let point {
-            await travel(to: point)
+            guard let arrived = await travelLease(to: point) else { return }
+            lease = arrived
+        } else {
+            lease = lock.withLock { movement }
         }
-        guard let current = lock.withLock({ current }) else { return }
-        host?.pointerUpdate(x: current.x, y: current.y, mode: 3)
+        lock.withLock {
+            guard !Task.isCancelled, movement == lease, markScope == VisualMarkContext.current,
+                  !markFinished, let current else { return }
+            host?.pointerUpdate(x: current.x, y: current.y, mode: 3)
+        }
     }
 
     public func finish() async {
-        host?.pointerUpdate(x: 0, y: 0, mode: 0)
-        lock.withLock { current = nil }
+        // Finish belongs to its original step. A stale trail cannot clear a
+        // newer movement or send that newer step a mode-zero command.
+        lock.withLock {
+            guard markScope == VisualMarkContext.current else { return }
+            movement = UUID()
+            host?.pointerUpdate(x: 0, y: 0, mode: 0)
+            current = nil
+            markFinished = markScope != nil
+        }
     }
 
     private static func milliseconds(_ duration: Duration) -> Int {

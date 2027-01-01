@@ -51,6 +51,7 @@ enum ClaudeCodeLabels {
         case .riskNotAccepted: pt ? "Aceite pendente" : "Consent required"
         case .notInstalled: pt ? "Não instalado" : "Not installed"
         case .notSignedIn: pt ? "Não conectado" : "Signed out"
+        case .unconfirmed: pt ? "Sessão por confirmar" : "Sign-in unconfirmed"
         case .ready: pt ? "Pronto" : "Ready"
         case nil: pt ? "Verificando…" : "Checking…"
         }

@@ -16,6 +16,7 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
         fileprivate let operation: RealOperation
         fileprivate let voiceAtAdmission: Foundation.UUID?
         fileprivate let stopEpoch: UInt64
+        fileprivate let desktopLifetime: Foundation.UUID
     }
     public enum TrainingCheck: Equatable, Sendable {
         case check(Foundation.UUID), busy, alreadyPending, closed, unavailable
@@ -27,6 +28,11 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     // Independent of WTS availability: a Stop invalidates pre-Stop text and
     // voice admissions, not settings, confirmation or the session itself.
     private var stopEpoch: UInt64 = 0
+    // Exactly one ordinary typed/voice activation may still cross setup into
+    // the actor. A later real gesture cannot leave that older queued callback
+    // authorized. This is separate from an already opened voice capture and
+    // from Stop; the conservative voice reservation stays until Stop.
+    private var latestInputActivation: Foundation.UUID?
     private var pendingStops: Set<Foundation.UUID> = []
     private struct ActivationWaiter {
         let ticket: RealTicket
@@ -36,11 +42,13 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     private var waitingActivations: [Foundation.UUID: ActivationWaiter] = [:]
     private var voiceReservation: Foundation.UUID?
     private var checking: Foundation.UUID?
+    private var latencyApplied: Foundation.UUID?
     private var closed = false
     /// WTS session availability, orthogonal to `closed`, active work and the
     /// voice reservation: locking neither closes the shell nor releases a
     /// reservation, and unlocking presents nothing by itself.
     private var sessionAvailable = true
+    private var desktopLifetime = Foundation.UUID()
 
     public init() {}
 
@@ -53,6 +61,7 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     /// `closed` are left exactly as they were.
     public func setSessionAvailable(_ available: Bool) {
         let withdrawn = lock.withLock { () -> [ActivationWaiter] in
+            if sessionAvailable && !available { desktopLifetime = Foundation.UUID() }
             sessionAvailable = available
             if !available {
                 checking = nil
@@ -75,6 +84,16 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
             checking = nil
             let id = Foundation.UUID()
             var withdrawn: [ActivationWaiter] = []
+            if operation.activatesSession {
+                latestInputActivation = id
+                // Earlier input callbacks parked behind Stop must not wake as
+                // stale requests after the correction has already entered.
+                let superseded = waitingActivations.filter { $0.value.ticket.operation.activatesSession }
+                for (id, waiter) in superseded {
+                    waitingActivations.removeValue(forKey: id)
+                    withdrawn.append(waiter)
+                }
+            }
             if operation == .stop {
                 // Invalidate queued starts synchronously at the native Stop
                 // admission; the actual interrupt may run much later.
@@ -83,7 +102,8 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
                 withdrawn = takeWaitingActivationsLocked()
             }
             let ticket = RealTicket(id: id, operation: operation,
-                                    voiceAtAdmission: voiceReservation, stopEpoch: stopEpoch)
+                                    voiceAtAdmission: voiceReservation, stopEpoch: stopEpoch,
+                                    desktopLifetime: desktopLifetime)
             active.insert(id)
             if operation == .voice { voiceReservation = id }
             return (ticket, withdrawn)
@@ -93,8 +113,9 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
     }
 
     /// Entry validation for an already admitted real operation. The caller
-    /// also validates its immutable desktop epoch; availability alone cannot
-    /// identify a ticket from before an unlock. Closing invalidates pending
+    /// independently validates its immutable desktop epoch. Retain one here
+    /// as well: a pre-lock ticket not yet parked must remain stale on unlock.
+    /// Closing invalidates pending
     /// work; explicit Stop is still handled independently by the shell.
     public func acceptsRealWork(_ ticket: RealTicket) -> Bool {
         lock.withLock {
@@ -104,7 +125,9 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
 
     private func isCurrentLocked(_ ticket: RealTicket) -> Bool {
         !closed && sessionAvailable && active.contains(ticket.id)
+            && (ticket.operation == .stop || ticket.desktopLifetime == desktopLifetime)
             && (!ticket.operation.activatesSession || ticket.stopEpoch == stopEpoch)
+            && (!ticket.operation.activatesSession || latestInputActivation == ticket.id)
     }
 
     private func takeWaitingActivationsLocked() -> [ActivationWaiter] {
@@ -173,16 +196,49 @@ public final class WindowsTrainingAdmission: @unchecked Sendable {
         for (waiter, accepted) in ready { waiter.continuation.resume(returning: accepted) }
     }
 
-    public func beginTrainingCheck() -> TrainingCheck {
+    public func beginTrainingCheck() -> TrainingCheck { beginTrainingCheck(replacing: false) }
+
+    /// The invocation bar issues a fresh native reply ticket for every input.
+    /// A newer local command supersedes a pending diagnostic/preview, just as
+    /// a subsequent real request does; it cannot leave the older mutation live.
+    public func beginLocalTextCheck() -> TrainingCheck { beginTrainingCheck(replacing: true) }
+
+    private func beginTrainingCheck(replacing: Bool) -> TrainingCheck {
         lock.withLock {
             guard !closed else { return .closed }
             guard sessionAvailable else { return .unavailable }
             guard active.isEmpty, voiceReservation == nil else { return .busy }
-            guard checking == nil else { return .alreadyPending }
+            guard replacing || checking == nil else { return .alreadyPending }
             let id = Foundation.UUID()
             checking = id
+            latencyApplied = nil
             return .check(id)
         }
+    }
+
+    /// A check ID admits a single bounded, in-memory latency operation. This lock only
+    /// encloses the numeric update/read on the coordinator that called it; no I/O,
+    /// await, UI callback or other session/gate lock may be acquired by the operation.
+    private struct LatencyAdmission: SessionLatencyControlAdmission {
+        let owner: WindowsTrainingAdmission
+        let check: Foundation.UUID
+        let nativeControl: @Sendable () -> Bool
+        func performIfCurrent(_ operation: () -> SessionLatencyControlResult) -> SessionLatencyControlResult? {
+            owner.lock.withLock {
+                guard !owner.closed, owner.sessionAvailable, owner.active.isEmpty,
+                      owner.voiceReservation == nil, owner.checking == check, owner.latencyApplied != check else { return nil }
+                owner.latencyApplied = check
+                // The native callback may only check the exact local UI ticket and
+                // mutate numeric timing memory. It touches no window or other gate.
+                guard nativeControl() else { return nil }
+                return operation()
+            }
+        }
+    }
+
+    public func latencyAuthorization(check: Foundation.UUID,
+                                     nativeControl: @escaping @Sendable () -> Bool = { true }) -> any SessionLatencyControlAdmission {
+        LatencyAdmission(owner: self, check: check, nativeControl: nativeControl)
     }
 
     /// The presenter must only enqueue a nonblocking, non-reentrant native UI message.

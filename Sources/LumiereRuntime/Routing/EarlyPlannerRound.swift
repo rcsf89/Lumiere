@@ -22,6 +22,7 @@ public final class EarlyPlannerRound: @unchecked Sendable {
     private let lock = NSLock()
     private var firstTextAt: ContinuousClock.Instant?
     private var hasFailed = false
+    private var terminalFailure: GenerationCutOff?
     private var forwarder: Task<Void, Never>?
     private var ending: Ending?
 
@@ -57,7 +58,7 @@ public final class EarlyPlannerRound: @unchecked Sendable {
                 self?.noteEnd(failed: false)
                 relay.finish()
             } catch {
-                self?.noteEnd(failed: true)
+                self?.noteEnd(failed: true, error: error)
                 relay.finish(throwing: error)
             }
         }
@@ -76,34 +77,50 @@ public final class EarlyPlannerRound: @unchecked Sendable {
         lock.withLock { if firstTextAt == nil { firstTextAt = .now } }
     }
 
-    private func noteEnd(failed: Bool) {
-        lock.withLock { hasFailed = failed || firstTextAt == nil }
+    private func noteEnd(failed: Bool, error: (any Error)? = nil) {
+        lock.withLock {
+            hasFailed = failed || firstTextAt == nil
+            if let cut = error as? GenerationCutOff, cut.precludesAutomaticRetry {
+                terminalFailure = cut
+            }
+        }
     }
+
+    private var terminalCut: GenerationCutOff? { lock.withLock { terminalFailure } }
 
     /// The answer, once, if `request` on `snapshot` is what was asked; otherwise the call is dropped.
     ///
     /// Refused only after it was taken, and before its first text, it is asked again (`orElse`): its error says nothing
     /// about a call made now. A late one is thrown as it is, since the loop has its own new try (`TextModelRetry`).
+    /// An invalid terminal receipt or capacity excess is different: an identical
+    /// adopted request must end with that typed error, not be asked again.
     func take(
         for request: GenerationRequest, on snapshot: AccessibilitySnapshot,
         orElse again: @escaping @Sendable () -> AsyncThrowingStream<GenerationEvent, Error>
     ) -> AsyncThrowingStream<GenerationEvent, Error>? {
         guard claim(for: request, on: snapshot) else { return nil }
         let (answer, continuation) = AsyncThrowingStream<GenerationEvent, Error>.makeStream(bufferingPolicy: .unbounded)
-        let reading = Task { [events] in
+        let reading = Task { [events, self] in
             var wrote = false
             do {
                 do {
+                    // A known terminal failure revokes any buffered text of
+                    // this exact round before it can reach the parser.
+                    if let cut = terminalCut { throw cut }
                     for try await event in events {
+                        if let cut = terminalCut { throw cut }
                         if case .textDelta = event { wrote = true }
                         continuation.yield(event)
                     }
-                } catch where !wrote && !TextModelRetry.isLate(error) && !Task.isCancelled {
+                    if let cut = terminalCut { throw cut }
+                } catch where !wrote && !TextModelRetry.isLate(error) && !Task.isCancelled
+                    && (error as? GenerationCutOff)?.precludesAutomaticRetry != true && terminalCut == nil {
                     for try await event in again() { continuation.yield(event) }
                 }
                 continuation.finish()
             } catch {
-                continuation.finish(throwing: error)
+                if let cut = terminalCut, !Task.isCancelled { continuation.finish(throwing: cut) }
+                else { continuation.finish(throwing: error) }
             }
         }
         continuation.onTermination = { _ in reading.cancel() }
@@ -115,7 +132,9 @@ public final class EarlyPlannerRound: @unchecked Sendable {
         let refused: Reason? = lock.withLock {
             if case let .dropped(reason)? = ending { return reason }
             guard ending == nil else { return .turnEnded }
-            if let reason = mismatch ?? (hasFailed ? .failed : nil) { return reason }
+            // Only a genuinely changed request/screen discards its terminal
+            // failure. For this same round, return the terminal error stream.
+            if let reason = mismatch ?? (hasFailed && terminalFailure == nil ? .failed : nil) { return reason }
             let now = ContinuousClock.now
             ending = .used(saved: startedAt.duration(to: min(firstTextAt ?? now, now)))
             return nil

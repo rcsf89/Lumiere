@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import LumiereCore
 import LumiereProviders
-import LumiereRuntime
+@testable import LumiereRuntime
 
 /// The scripted providers drive the real router and the real safety gate: a script that ends in a
 /// risky key press must stop at a confirmation, never at an approval.
@@ -26,9 +26,11 @@ struct AgentTestScriptRoutingTests {
     @Test func confirmationScriptPlansThroughTheRouterAndTheGateAsksToConfirm() async throws {
         let parsed = try AgentTestScript.decode(Data(script.utf8))
         let registry = await AgentTestScript.registry(for: parsed)
-        let engine = TurnRouterEngine(
+        var engine = TurnRouterEngine(
             decisionProvider: await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul]),
             generator: await registry.generatorProvider(requiring: [.textGeneration, .streamingOutput]))
+        // Synchronous scripted plan; this test is about routing and the safety gate, not elapsed time.
+        engine.textModelWaitClock = ManualWaitClock().waitClock
         let now = Date()
         let transcript = Transcript(id: UUID(), text: "Lumiere, organiza a Calculadora para mim", isFinal: true,
                                     locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "keyboard")

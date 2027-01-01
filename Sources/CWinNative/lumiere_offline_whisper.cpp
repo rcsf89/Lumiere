@@ -1,8 +1,12 @@
-// Reviewed integration candidate, not an enabled dependency. The default tree
+// Reviewed builds supply pins and headers via scripts/build-reviewed-whisper.py. The default tree
 // has neither the SDK nor the weights. This shim compiles to refusal stubs
-// unless a future explicitly approved build supplies all of the required
+// unless an explicitly approved build supplies all of the required
 // static-library, source and model pins. No external process or network API.
 #include "lumiere_win_native.h"
+
+#ifdef LUMIERE_REVIEWED_PIN_HEADER
+#include <lumiere_reviewed_pins.h>
+#endif
 
 #if defined(LUMIERE_WITH_REVIEWED_WHISPER)
 
@@ -19,6 +23,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <whisper.h>
+#include "lumiere_speech_signal.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -41,6 +46,7 @@
 #endif
 
 namespace {
+constexpr std::array<const char*, 7> languages{"pt", "en", "es", "fr", "de", "ja", "zh"};
 constexpr size_t kMaxModel = 512u * 1024u * 1024u;
 constexpr size_t kModelBytes = LUMIERE_WHISPER_MODEL_BYTES;
 constexpr std::string_view kSha = LUMIERE_WHISPER_MODEL_SHA256;
@@ -96,6 +102,9 @@ void quiet(enum ggml_log_level, const char*, void*) {}
 std::once_flag logConfigured;
 }
 
+// The reviewed linker requires this symbol. A cached refusal stub cannot
+// silently produce an apparently successful speech build.
+extern "C" void lumiere_reviewed_whisper_v1_link_guard(void) {}
 extern "C" int lumiere_win_whisper_compiled(void) { return 1; }
 extern "C" int lumiere_win_whisper_resource(int kind, const uint8_t** bytes, size_t* count) {
     if (!count) return 2;
@@ -150,7 +159,10 @@ extern "C" int lumiere_win_whisper_open(const uint8_t* manifest, size_t manifest
         params.flash_attn = false;
         auto model = std::make_unique<Model>();
         model->engine = whisper_init_from_buffer_with_params_no_state(copy.data(), copy.size(), params);
-        if (!model->engine || !whisper_is_multilingual(model->engine) || whisper_lang_id("pt") < 0)
+        if (!model->engine || !whisper_is_multilingual(model->engine) ||
+            !std::all_of(languages.begin(), languages.end(), [](const char* code) {
+                return whisper_lang_id(code) >= 0;
+            }))
             return 3;
         // Check real model and state allocation before the voice pipeline may
         // open a microphone, not just presence of a DLL or filename.
@@ -169,7 +181,8 @@ extern "C" void lumiere_win_whisper_cancel(void* opaque) {
 extern "C" void lumiere_win_whisper_cancel_token_free(void* opaque) { delete static_cast<Token*>(opaque); }
 
 extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size_t count,
-                                          void* cancel, char** out_text) {
+                                          int language, void* cancel, char** out_text) {
+    if (language < 0 || static_cast<size_t>(language) >= languages.size()) return 2;
     if (!out_text) return 2;
     *out_text = nullptr;
     if (!opaque || !cancel || !pcm || count == 0 || count > kMaxAudio || count % 2) return 2;
@@ -191,11 +204,12 @@ extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size
             const int sample = bits < 32768 ? static_cast<int>(bits) : static_cast<int>(bits)-65536;
             samples[i] = static_cast<float>(sample) / 32768.0f;
         }
+        if (!lumiere_has_signal(samples.data(), samples.size())) return 6;
         // Whisper's token is "pt" for all Portuguese accents. The static
         // orthographic context is a hint, NOT proof of Portuguese dialect.
         auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         params.n_threads = 4;
-        params.language = "pt";
+        params.language = languages[language];
         params.detect_language = false;
         params.translate = false;
         params.no_context = true;
@@ -209,7 +223,7 @@ extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size
         // The C API accepts UTF-8 bytes through const char*, while a C++20
         // u8 literal has char8_t elements. A char view of this static literal
         // preserves its exact UTF-8 spelling and lifetime across inference.
-        params.initial_prompt = reinterpret_cast<const char*>(u8"Português de Portugal: ecrã, ficheiro, separador, rato, telemóvel.");
+        if (language == 0) params.initial_prompt = reinterpret_cast<const char*>(u8"Português de Portugal: ecrã, ficheiro, separador, rato, telemóvel.");
         params.vad = false; // no additional unprovisioned model
         params.abort_callback = shouldAbort;
         params.abort_callback_user_data = &abort;
@@ -218,7 +232,7 @@ extern "C" int lumiere_win_whisper_decode(void* opaque, const uint8_t* pcm, size
         if (token->cancel.load()) return 4;
         if (shouldAbort(&abort)) return 7;
         if (status != 0) return 5;
-        if (whisper_full_lang_id_from_state(state.get()) != whisper_lang_id("pt")) return 6;
+        if (whisper_full_lang_id_from_state(state.get()) != whisper_lang_id(languages[language])) return 6;
         std::string text;
         const int segments = whisper_full_n_segments_from_state(state.get());
         if (segments < 0 || segments > 128) return 6;
@@ -276,7 +290,7 @@ extern "C" void lumiere_win_whisper_close(void*) {}
 extern "C" void* lumiere_win_whisper_cancel_token(void) { return nullptr; }
 extern "C" void lumiere_win_whisper_cancel(void*) {}
 extern "C" void lumiere_win_whisper_cancel_token_free(void*) {}
-extern "C" int lumiere_win_whisper_decode(void*, const uint8_t*, size_t, void*, char** out_text) {
+extern "C" int lumiere_win_whisper_decode(void*, const uint8_t*, size_t, int, void*, char** out_text) {
     if (out_text) *out_text = nullptr;
     return 1;
 }

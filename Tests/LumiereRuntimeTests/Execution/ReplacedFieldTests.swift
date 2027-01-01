@@ -338,7 +338,7 @@ struct TypingEndsAtTheProofTests {
         -> (readings: [Action], shown: [AgentState]) {
         let engine = TurnRouterEngine(
             decisionProvider: FakeDecisionProvider(answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])]),
-            generator: FakeGeneratorProvider(events: [.finished(GenerationUsage(model: "fake", total: .zero))]), plannerSpeculationEnabled: false)
+            generator: FakeGeneratorProvider(events: [.finished(GenerationUsage(model: "fake", total: .zero))]), plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         let screen = FieldTypingLoopTests.screen([ReplacedFieldTests.old], app: FieldSwappingPage.app)
         let observer = FakeObserver(reobserveHandler: { _, _ in
             FieldTypingLoopTests.screen([ReplacedFieldTests.field("new", value: "cachorro").focusedCopy], app: FieldSwappingPage.app, generation: 5)

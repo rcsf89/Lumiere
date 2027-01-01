@@ -22,6 +22,7 @@ struct SpokenApprovalTests {
         let coordinator: SessionCoordinator
         let executor = FakeStepExecutor(), overlay = LoopFakeOverlay(confirmationBehavior: .hang), listener = FakeStopListener()
         let playback: Playback
+        let time = ManualTimeSource()
 
         init(_ label: String, playing: Bool?) async {
             playback = Playback(playing)
@@ -33,10 +34,13 @@ struct SpokenApprovalTests {
                 focusedApp: app, elementOwners: [button.id: app], containsScreenReadText: true))
             let observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             await observer.setObservation(read)
-            coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-                router: TurnRouterEngine(), gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
-                observer: observer, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
-                stopListener: listener, mediaPlayback: playback))
+            coordinator = SessionCoordinator(
+                dependencies: SessionCoordinator.Dependencies(
+                    router: TurnRouterEngine(), gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
+                    observer: observer, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                    stopListener: listener, mediaPlayback: playback),
+                timeSource: time.source
+            )
         }
 
         func said(_ text: String, _ origin: RequestOrigin, sound: Bool? = nil) -> Transcript {
@@ -51,6 +55,9 @@ struct SpokenApprovalTests {
             let request = said("clica em \(label)", .wakePhrase, sound: sound)
             let turn = Task { await coordinator.runTurn(transcript: request) }
             #expect(await waitUntil { await !overlay.confirmationRequests.isEmpty }, "\(label) asks")
+            // Advance past requestStopDelay (250 ms) so the stop/answer listener opens deterministically,
+            // while keeping confirmationTimeout (15 s) frozen on the manual clock.
+            time.advance(by: SessionCoordinator.requestStopDelay)
             return turn
         }
 

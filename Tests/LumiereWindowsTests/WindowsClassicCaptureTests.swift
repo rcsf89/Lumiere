@@ -16,6 +16,9 @@ struct WindowsClassicCaptureTests {
     private func tree(_ elements: [ScreenElement]) -> AccessibilitySnapshot {
         var result = AccessibilitySnapshot(app: app, elements: elements, capturedAt: Date())
         result.windowCaptureIdentity = window.captureIdentity
+        result.nativePrivacyMaskBounds = Dictionary(uniqueKeysWithValues: elements.compactMap { element in
+            element.frame.map { (element.id, $0) }
+        })
         return result
     }
 

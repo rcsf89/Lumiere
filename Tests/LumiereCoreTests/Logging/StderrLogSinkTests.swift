@@ -2,6 +2,13 @@ import Foundation
 import Testing
 @testable import LumiereCore
 
+@Test func stderrOmitsRawAndEncodedWebDestinationsBeforeFormatting() {
+    for value in ["https://example.invalid/?q=fixture-private", "https%253A%252F%252Ffixture-private"] {
+        let line = StderrLogSink.formattedLine(level: .debug, category: value, message: "Failed: " + value)
+        #expect(line == "[debug] [<redacted-content>] <redacted-content>\n")
+    }
+}
+
 @Test func stderrLogSinkEscapesLineBreaksAndRedactsSecrets() {
     let line = StderrLogSink.formattedLine(
         level: .error,

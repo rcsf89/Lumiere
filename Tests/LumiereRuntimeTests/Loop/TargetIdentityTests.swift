@@ -313,7 +313,7 @@ struct TargetIdentityTests {
             return element
         }
         let harness = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-            router: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false), gate: FakeStepGate(),
+            router: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock(), gate: FakeStepGate(),
             executor: FakeStepExecutor(),
             observer: FakeObserver(snapshot: Self.boxes(["0/280", "0/280"]), reobserveHandler: { _, _ in
                 ObservationUpdate(snapshot: Self.screen(gone), elementsInvalidated: true, generation: 2)

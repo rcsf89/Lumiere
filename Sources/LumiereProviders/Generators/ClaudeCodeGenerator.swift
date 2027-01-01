@@ -35,6 +35,9 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
         public var capabilities: Set<Capability>
         /// A fixed `claude` program; nil finds it with ``ClaudeCodeDiscovery`` on each request.
         public var executable: URL?
+        // The real process has the same independent raw JSONL cap. Override
+        // only in injected tests to verify the generator's decoded-line gate.
+        var outputLimits: ClaudeProcessOutputLimits = .standard
 
         public init(
             id: ProviderID = defaultID,
@@ -101,6 +104,7 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
     }
 
     public func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+        guard !Task.isCancelled else { return AsyncThrowingStream { $0.finish(throwing: LumiereError.cancelled) } }
         let configuration = configuration
         let pool = pool
         let discovery = discovery
@@ -110,6 +114,7 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    try Task.checkCancellation()
                     guard isRiskAccepted() else { throw ClaudeCodeError.riskNotAccepted }
                     let model = request.modelOverride ?? configuration.model
                     guard Self.isValidModel(model) else { throw ClaudeCodeError.requestRejected }
@@ -129,13 +134,16 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
                     do {
                         try await Self.run(
                             handle: handle, message: message, model: model,
-                            timeout: configuration.timeout, continuation: continuation
+                            timeout: configuration.timeout, outputLimits: configuration.outputLimits,
+                            continuation: continuation
                         )
                     } catch {
-                        // A login or limit problem would only repeat on a fresh process.
+                        // A login, subscription limit or output-capacity failure
+                        // must not reopen a warm spare for this failed request.
                         if let error = error as? ClaudeCodeError, error == .signInRequired || error == .usageLimitReached {
                             reopen = false
                         }
+                        if error is GenerationCutOff { reopen = false }
                         await pool.finished(handle, launch: launch, reopen: reopen && !Task.isCancelled)
                         throw error
                     }
@@ -248,6 +256,15 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
         case text(String)
         case finished
         case failed(ClaudeCodeError)
+        case cut(GenerationCutOff)
+    }
+
+    /// JSONDecoder enforces a genuine JSON boolean rather than Foundation's
+    /// permissive NSNumber-to-Bool cast. Only explicit false may complete a
+    /// result; the historical no-subtype success receipt remains supported.
+    private struct ResultReceipt: Decodable {
+        let isError: Bool
+        enum CodingKeys: String, CodingKey { case isError = "is_error" }
     }
 
     private static func run(
@@ -255,6 +272,7 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
         message: String,
         model: String,
         timeout: Duration?,
+        outputLimits: ClaudeProcessOutputLimits,
         continuation: AsyncThrowingStream<GenerationEvent, Error>.Continuation
     ) async throws {
         let watchdog = Watchdog()
@@ -267,23 +285,41 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
         }
         defer { timer?.cancel() }
         try await withTaskCancellationHandler {
-            try handle.send(message)
+            try Task.checkCancellation()
+            if let failure = handle.outputFailure { throw failure }
+            do { try handle.send(message) }
+            catch {
+                if let failure = handle.outputFailure { throw failure }
+                throw error
+            }
             var state = StreamState(model: model)
+            var budget = ClaudeProcessLineBudget(limits: outputLimits)
             for await line in handle.lines {
                 try Task.checkCancellation()
-                switch process(line, state: &state) {
+                // In the real process an overflow closes the line stream, but
+                // already admitted records can still be queued. Never treat a
+                // queued result as committed after a known output failure.
+                if let failure = handle.outputFailure { throw failure }
+                try budget.consume(line)
+                let outcome = process(line, state: &state)
+                try Task.checkCancellation()
+                if let failure = handle.outputFailure { throw failure }
+                switch outcome {
                 case .none:
                     continue
                 case let .text(text):
-                    continuation.yield(.textDelta(text))
+                    if case .terminated = continuation.yield(.textDelta(text)) { throw CancellationError() }
                 case .finished:
                     continuation.yield(.finished(state.usage()))
                     return
                 case let .failed(error):
                     throw error
+                case let .cut(error):
+                    throw error
                 }
             }
             try Task.checkCancellation()
+            if let failure = handle.outputFailure { throw failure }
             if await watchdog.fired { throw LumiereError.timeout }
             throw ClaudeCodeError.processEnded
         } onCancel: {
@@ -293,7 +329,8 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
 
     /// Reads one line of `--output-format stream-json`. Unknown lines and types are ignored.
     static func process(_ line: String, state: inout StreamState) -> LineOutcome {
-        guard let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else {
+        let data = Data(line.utf8)
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return .none
         }
         switch object["type"] as? String {
@@ -329,12 +366,22 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
             state.inputTokens = GeneratorSupport.intValue(usage?["input_tokens"])
             state.outputTokens = GeneratorSupport.intValue(usage?["output_tokens"])
             state.cachedInputTokens = GeneratorSupport.intValue(usage?["cache_read_input_tokens"])
-            guard object["is_error"] as? Bool == true else { return .finished }
-            return .failed(mapError(
-                code: state.errorCode,
-                status: GeneratorSupport.intValue(object["api_error_status"]),
-                limitRejected: state.limitRejected
-            ))
+            guard let receipt = try? JSONDecoder().decode(ResultReceipt.self, from: data) else {
+                return .cut(GenerationCutOff(cause: .malformedTerminal))
+            }
+            if receipt.isError {
+                return .failed(mapError(
+                    code: state.errorCode,
+                    status: GeneratorSupport.intValue(object["api_error_status"]),
+                    limitRejected: state.limitRejected
+                ))
+            }
+            // A present null, numeric, unknown or explicit error subtype is
+            // not a success, even when the boolean says false.
+            if let subtype = object["subtype"], (subtype as? String) != "success" {
+                return .cut(GenerationCutOff(cause: .malformedTerminal))
+            }
+            return .finished
         default:
             return .none
         }

@@ -12,7 +12,10 @@ private let files = AppRef(bundleID: "com.apple.finder", name: "Files", pid: 43)
 /// below it narrows a while after typing, arrows move, Return goes, Escape closes. Its time only passes when the
 /// search sleeps: nothing here waits for a clock.
 private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unchecked Sendable {
-    enum Menu { case opens, missing, silent, stealsFocus }
+    enum Menu {
+        case opens, missing, silent, stealsFocus
+        case uncertainWithCoincidentField(MenuCommandOutcome)
+    }
 
     struct State {
         var tabs: [String]
@@ -30,6 +33,11 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var focus = TabSearchFocus(id: "page", rawRole: "AXWebArea", names: [])
         var presses = 0
         var sent: [String] = []
+        var focusWhileOpen: TabSearchFocus?
+        var openedFocusReads = 0
+        var rowsReads = 0
+        var frontReads = 0
+        var titleReads = 0
         /// How long the tab gone to takes to name the window, as a sleeping one does.
         var titleAfter = Duration.zero
         var returnedAt: Duration?
@@ -40,6 +48,8 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         var reorderAfterDown = false
         var loseFocusOnSelectAll = false
         var returnedTitle: String?
+        var unknownFocusAfterReturn = false
+        var titleReadDelayAfterReturn = Duration.zero
         /// The app lists nothing it can be read from.
         var listsNothing = false
         var onSleep: (@Sendable (inout State) -> Void)?
@@ -83,6 +93,13 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
             switch state.menu {
             case .missing:
                 return .notPressed
+            case .uncertainWithCoincidentField(let outcome):
+                // The same app now exposes an unrelated search field. No authority
+                // to consume it can be inferred from its role or timing.
+                state.isOpen = true
+                state.listed = state.tabs
+                state.filtered = state.tabs
+                return outcome
             case .silent:
                 return .pressed
             case .stealsFocus:
@@ -99,16 +116,27 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         }
     }
 
-    func isInFront(_ app: AppRef) async -> Bool { with { $0.inFront } }
+    func isInFront(_ app: AppRef) async -> Bool { with { $0.frontReads += 1; return $0.inFront } }
 
-    func focus(in app: AppRef) async -> TabSearchFocus? { with { $0.isOpen ? Self.field : $0.focus } }
+    func focus(in app: AppRef) async -> TabSearchFocus? {
+        with {
+            if $0.returnedAt != nil && $0.unknownFocusAfterReturn { return nil }
+            if $0.isOpen { $0.openedFocusReads += 1 }
+            return $0.isOpen ? ($0.focusWhileOpen ?? Self.field) : $0.focus
+        }
+    }
 
     func rows(listedWith field: TabSearchFocus, in app: AppRef) async -> [String]? {
-        with { $0.isOpen && field.id == Self.field.id ? Array($0.listed.prefix(25)) : nil }
+        with {
+            $0.rowsReads += 1
+            return $0.isOpen && field.id == Self.field.id ? Array($0.listed.prefix(25)) : nil
+        }
     }
 
     func windowTitle(of app: AppRef) async -> String? {
         with { state in
+            state.titleReads += 1
+            if state.returnedAt != nil { state.now += state.titleReadDelayAfterReturn }
             if state.returnedAt != nil, let returnedTitle = state.returnedTitle { return returnedTitle }
             if let returned = state.returnedAt, state.now - returned < state.titleAfter { return "Loading - Browser" }
             return "\(state.tabs[state.current]) - Browser"
@@ -165,6 +193,12 @@ private func search(_ app: SearchBrowser, reports: Reports = Reports()) -> TabSe
     return search
 }
 
+private func windowsSearch(_ app: SearchBrowser, reports: Reports = Reports()) -> TabSearch {
+    var search = TabSearch(menu: app, surface: app, resultListPolicy: .windows, onReport: { reports.add($0) })
+    search.clock = app.clock
+    return search
+}
+
 private func engine(_ app: SearchBrowser, reports: Reports = Reports()) -> TurnRouterEngine {
     var engine = TurnRouterEngine()
     engine.tabSearch = search(app, reports: reports)
@@ -185,8 +219,10 @@ private func noStrip(_ app: AppRef = browser, more: [ScreenElement] = []) -> Acc
 
 /// The route of a final request made on purpose, as the app asks it.
 private func route(_ text: String, on app: SearchBrowser, screen: AccessibilitySnapshot = noStrip(),
-                   reports: Reports = Reports()) async throws -> RouteDecision {
-    try await engine(app, reports: reports).route(
+                   reports: Reports = Reports(), windowsResultList: Bool = false) async throws -> RouteDecision {
+    var router = engine(app, reports: reports)
+    if windowsResultList { router.tabSearch = windowsSearch(app, reports: reports) }
+    return try await router.route(
         transcript: LoopTestFixtures.transcript(text), snapshot: screen, screenImage: nil,
         context: RouterSessionContext(sessionOpen: true), speculated: nil)
 }
@@ -234,6 +270,170 @@ struct TabSearchTests {
 
         #expect(app.sent == ["type banco do brasil", "press down", "press return"])
         #expect(app.title == "Banco do Brasil - Acesso")
+    }
+
+    @Test func windowsNeverSendsEscapeToAnUnrelatedFocusedControl() async throws {
+        for menu: SearchBrowser.Menu in [.stealsFocus, .silent] {
+            let app = SearchBrowser(["Home", "Banco do Brasil"]) { $0.menu = menu }
+            let reports = Reports()
+            let result = try await route("vai para a aba do banco do brasil", on: app, reports: reports,
+                                         windowsResultList: true)
+            #expect(reports.last?.end == .unconfirmed)
+            #expect(said(result) != nil)
+            #expect(app.sent.isEmpty)
+        }
+    }
+
+    @Test func unconfirmedOrDeniedMenuCannotClaimACoincidentField() async throws {
+        for outcome: MenuCommandOutcome in [.unconfirmed, .blockedBeforeCommand] {
+            let app = SearchBrowser(["Home", "Banco do Brasil"]) { $0.menu = .uncertainWithCoincidentField(outcome) }
+            let reports = Reports()
+            // Route the whole synthetic turn, not only the menu primitive.
+            let result = try await route("vai para a aba do banco do brasil", on: app, reports: reports,
+                                         windowsResultList: true)
+            #expect(reports.last?.end == .unconfirmed)
+            #expect(said(result) != nil)
+            #expect(app.isOpen)
+            #expect(app.sent.isEmpty)
+            #expect(app.with { $0.openedFocusReads } == 0)
+            #expect(app.with { $0.rowsReads } == 0)
+        }
+    }
+
+    /// A page changes its title while the unfiltered list is still on display.
+    /// The wanted tab's own title only becomes available when the results arrive.
+    @Test func windowsWaitsPastAnUnrelatedRepaintBeforeDecidingAbsence() async throws {
+        let app = SearchBrowser(["Home", "Inbox", "Loading"]) {
+            $0.onSleep = { state in
+                guard !state.query.isEmpty else { return }
+                state.tabs[2] = "Work"
+                state.filtered = ["Work"]
+                if state.now < state.narrowsAt { state.listed[1] = "Inbox (1)" }
+            }
+        }
+        let report = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+        #expect(report.end == .switched)
+        #expect(report.rows == 1)
+        #expect(app.sent == ["type work", "press return"])
+        #expect(app.title == "Work")
+    }
+
+    @Test func windowsReadsAReusedFieldIDAsNewBeforeAnyCleanupKey() async throws {
+        let app = SearchBrowser(["Home", "Inbox"]) {
+            $0.onSleep = { state in
+                guard !state.query.isEmpty else { return }
+                state.listed = []
+                state.focusWhileOpen = TabSearchFocus(id: "field", rawRole: "AXTextField",
+                                                       names: ["Edit address"], isInPage: true)
+            }
+        }
+        let r = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+        #expect(r.end == .unconfirmed)
+        #expect(app.isOpen && app.sent == ["type work"])
+    }
+
+    @Test func windowsOnlyDismissesAPositivelyOpenedFieldAfterStableNoMatch() async throws {
+        for wasOpen in [false, true] {
+            let app = SearchBrowser(["Home", "Inbox"]) {
+                $0.isOpen = wasOpen
+                $0.listed = $0.tabs
+                $0.filtered = $0.tabs
+            }
+            let r = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+            #expect(r.end == .notFound)
+            #expect(app.sent.filter { $0 == "press escape" }.count == (wasOpen ? 0 : 1))
+            #expect(app.isOpen == wasOpen)
+        }
+    }
+
+    @Test func windowsDoesNotTreatAnUnfilteredOrOscillatingListAsAbsence() async throws {
+        for oscillates in [false, true] {
+            let app = SearchBrowser(["Home", "Inbox", "Draft"]) {
+                $0.onSleep = { state in
+                    guard !state.query.isEmpty else { return }
+                    // Same cardinality, different label or order; never settled results.
+                    state.listed = state.tabs
+                    if oscillates && state.now.components.attoseconds / 10_000_000_000_000_000 % 2 == 0 {
+                        state.listed.reverse()
+                    }
+                }
+            }
+            let report = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+            #expect(report.end == .unconfirmed)
+            #expect(report.milliseconds == 500)
+            #expect(app.sent == ["type work"])
+        }
+    }
+
+    @Test func windowsDistinguishesAStableEmptyResultFromATransientBlank() async throws {
+        for transient in [false, true] {
+            let app = SearchBrowser(["Home", "Inbox", "Work"]) {
+                $0.onSleep = { state in
+                    guard !state.query.isEmpty else { return }
+                    if !transient || state.now < .milliseconds(130) { state.listed = [] }
+                }
+            }
+            let report = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+            #expect(report.end == (transient ? .switched : .notFound))
+            #expect(app.sent == (transient ? ["type work", "press return"] : ["type work", "press escape"]))
+            if !transient { #expect(report.milliseconds >= 250) }
+        }
+    }
+
+    @Test func windowsAResultReturnedAfterTheDeadlineNeverCommits() async throws {
+        let app = SearchBrowser(["Home", "Work", "Inbox"]) {
+            $0.onSleep = { state in
+                if !state.query.isEmpty, state.now == .milliseconds(100) {
+                    // Simulate an observation yielding after the deadline, not
+                    // a real blocking provider call. No native input takes place.
+                    state.now = .milliseconds(650)
+                }
+            }
+        }
+        let report = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+        #expect(report.end == .unconfirmed)
+        #expect(app.sent == ["type work"])
+    }
+
+    @Test func windowsAcceptsAShortenedResultWithAnAddressOnlySibling() async throws {
+        let app = SearchBrowser(["Home", "Work", "Budget", "Calendar"]) {
+            $0.onSleep = { state in
+                if !state.query.isEmpty, state.now >= state.narrowsAt { state.listed = ["Budget", "Work"] }
+            }
+        }
+        let report = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+        #expect(report.end == .switched)
+        #expect(app.sent == ["type work", "press down", "press return"])
+        #expect(report.milliseconds < 250)
+    }
+
+    @Test func windowsRechecksTheSettledListAfterNavigation() async throws {
+        let app = SearchBrowser(["Banco Central do Brasil", "Clima no Brasil hoje", "Banco do Brasil - Acesso"]) {
+            $0.reorderAfterDown = true
+        }
+        let report = try await windowsSearch(app).run(name: ["banco", "do", "brasil"],
+            query: "banco do brasil", closing: true, in: browser)
+        #expect(report.end == .unconfirmed)
+        #expect(app.sent.contains("press down"))
+        #expect(!app.sent.contains("press return"))
+    }
+
+    @Test func windowsCancellationDuringAnUnsettledRepaintNeverCommits() async throws {
+        let box = TaskBox()
+        let app = SearchBrowser(["Home", "Inbox", "Work"]) {
+            $0.onSleep = { state in
+                guard !state.query.isEmpty else { return }
+                state.listed = ["Home", "Inbox (1)", "Work"]
+                if state.now >= .milliseconds(80) { box.task?.cancel() }
+            }
+        }
+        let task = Task {
+            await box.wait()
+            return try await windowsSearch(app).run(name: ["work"], query: "work", closing: true, in: browser)
+        }
+        box.set(task)
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(app.sent == ["type work"])
     }
 
     @Test func doesNotCommitWhenMatchingRowMovedAfterArrow() async throws {
@@ -386,6 +586,125 @@ struct TabSearchTests {
         #expect(spent >= .milliseconds(waited) && spent < .milliseconds(waited + 100))
     }
 
+    @Test func windowsTabSwitchRequiresTheWholeCurrentTitleAndKnownFocus() async throws {
+        for title in ["Work archive - Browser", "Work? - Browser", "Other - Browser", "Work - Browser News"] {
+            let app = SearchBrowser(["Home", "Work"]) { $0.returnedTitle = title }
+            let report = try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+            #expect(report.end == .unconfirmed)
+            #expect(app.sent == ["type work", "press return"])
+        }
+        let blind = SearchBrowser(["Home", "Work"]) { $0.unknownFocusAfterReturn = true }
+        let blindReport = try await windowsSearch(blind).run(name: ["work"], query: "work", closing: false, in: browser)
+        #expect(blindReport.end == .unconfirmed)
+        #expect(blind.sent == ["type work", "press return"])
+    }
+
+    @Test func windowsTabTitleReceiptsPreserveNumericPrefixesAndLabelPunctuation() {
+        #expect(!TabSearch.windowsTitle("2025 Work - Browser", isRow: "2024 Work", in: browser))
+        #expect(!TabSearch.windowsTitle("Work! - Browser", isRow: "Work?", in: browser))
+        #expect(!TabSearch.windowsTitle("Work - Other - Browser", isRow: "Work", in: browser))
+        #expect(!TabSearch.windowsTitle("Work", isRow: "Work", in: browser))
+        #expect(TabSearch.windowsTitle("Revisão – 午後 — Browser", isRow: "Revisa\u{0303}o – 午後", in: browser))
+    }
+
+    @Test func windowsTabSwitchNeedsTimelyEvidenceAndNeverReplaysTheDispatch() async throws {
+        for closing in [false, true] {
+            let bound: Duration = closing ? .milliseconds(700) : .milliseconds(2_500)
+            let accepted = SearchBrowser(["Home", "Work"]) { $0.titleAfter = bound }
+            let r = try await windowsSearch(accepted).run(name: ["work"], query: "work", closing: closing, in: browser)
+            #expect(r.end == .switched)
+            #expect(accepted.sent == ["type work", "press return"])
+
+            let late = SearchBrowser(["Home", "Work"]) { $0.titleReadDelayAfterReturn = bound + .milliseconds(1) }
+            let invalid = try await windowsSearch(late).run(name: ["work"], query: "work", closing: closing, in: browser)
+            #expect(invalid.end == .unconfirmed)
+            #expect(late.sent == ["type work", "press return"])
+        }
+    }
+
+    @Test func stoppingAWindowsTabReceiptWaitNeverReportsSuccessOrSendsAnotherKey() async throws {
+        let app = SearchBrowser(["Home", "Work"]) { $0.titleAfter = .seconds(60) }
+        let holder = TaskBox()
+        app.with { $0.onSleep = { state in if state.returnedAt != nil { holder.task?.cancel() } } }
+        let task = Task {
+            await holder.wait()
+            return try await windowsSearch(app).run(name: ["work"], query: "work", closing: false, in: browser)
+        }
+        holder.set(task)
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(app.sent == ["type work", "press return"])
+    }
+
+    @Test func windowsHiddenTabRouteIsPassiveEvenWhenAnOldSearchFieldIsAlreadyOpen() async throws {
+        for request in ["vai para a aba do youtube", "fecha a aba do youtube", "fecha o YouTube"] {
+            let b = SearchBrowser(["Home", "YouTube"]) {
+                $0.isOpen = true
+                $0.listed = $0.tabs
+                $0.filtered = $0.tabs
+            }
+            let decision = FakeDecisionProvider(failure: .network("No decision call allowed"))
+            let planner = FakeGeneratorProvider(failure: .network("No planner call allowed"))
+            var router = TurnRouterEngine(decisionProvider: decision, generator: planner, plannerSpeculationEnabled: false)
+            router.menuCommand = b
+            router.visibleTabsOnly = true
+            // Deliberately leave a previously constructed driver installed:
+            // visible-only must win before reading it, including on an older call.
+            router.tabSearch = windowsSearch(b)
+            var screen = noStrip()
+            screen.windowTitle = "YouTube - Browser"
+            let result = try await router.route(
+                transcript: LoopTestFixtures.transcript(request), snapshot: screen, screenImage: nil,
+                context: RouterSessionContext(sessionOpen: true), speculated: nil)
+            #expect(said(result) == (request.hasPrefix("fecha") ? SpokenMessages.tabNotConfirmed() : SpokenMessages.tabSwitchNotConfirmed()))
+            #expect(b.sent.isEmpty && b.presses == 0 && b.isOpen)
+            #expect(await decision.recordedRequests().isEmpty)
+            #expect(planner.recordedRequests().isEmpty)
+            #expect(b.with { $0.openedFocusReads == 0 && $0.rowsReads == 0 && $0.titleReads == 0 && $0.frontReads == 0 })
+        }
+    }
+
+    @Test func windowsNamedTabWithoutAnObservationHasNoReadActionOrPlannerFallback() async throws {
+        for (intent, reason) in [(ScreenIntent.tab(.named("youtube", site: URL(string: "https://youtube.com"))), SpokenMessages.tabSwitchNotConfirmed()),
+                                 (.closeTab(name: "youtube"), SpokenMessages.tabNotConfirmed())] {
+            let b = SearchBrowser(["Home", "YouTube"])
+            let decision = FakeDecisionProvider(failure: .network("No decision call allowed"))
+            let planner = FakeGeneratorProvider(failure: .network("No planner call allowed"))
+            var router = TurnRouterEngine(decisionProvider: decision, generator: planner, plannerSpeculationEnabled: false)
+            router.tabSearch = windowsSearch(b)
+            router.visibleTabsOnly = true
+            let result = try await router.screenIntentDecision(intent,
+                transcript: LoopTestFixtures.transcript("youtube"), snapshot: nil, screenImage: nil,
+                screenImageFrameInPoints: nil, context: RouterSessionContext(sessionOpen: true))
+            guard let result else { Issue.record("An unavailable named tab must terminate here."); return }
+            #expect(said(result) == reason)
+            let request: String
+            if case .closeTab = intent { request = "fecha a aba do youtube" } else { request = "vai para a aba do youtube" }
+            let routed = try await router.route(transcript: LoopTestFixtures.transcript(request), snapshot: nil,
+                screenImage: nil, context: RouterSessionContext(sessionOpen: true), speculated: nil)
+            #expect(said(routed) == reason)
+            #expect(await decision.recordedRequests().isEmpty)
+            #expect(planner.recordedRequests().isEmpty)
+            #expect(b.sent.isEmpty && b.presses == 0 && b.with { $0.frontReads == 0 && $0.titleReads == 0 })
+        }
+    }
+
+    @Test func windowsVisibleTabStillReturnsOnlyTheNamedElementActionForTheExecutor() async throws {
+        let b = SearchBrowser(["Home", "YouTube"])
+        let strip = ScreenElement(id: ElementID(rawValue: "strip"), role: .group, rawRole: "AXTabGroup", depth: 1)
+        let tab = ScreenElement(id: ElementID(rawValue: "yt-tab"), role: .tab, rawRole: "AXRadioButton", subrole: "AXTabButton",
+                                label: "YouTube", isSelected: false, actions: ["AXPress"], parent: strip.id, depth: 2)
+        var router = engine(b)
+        router.visibleTabsOnly = true
+        let result = try await router.route(transcript: LoopTestFixtures.transcript("vai para a aba do youtube"),
+            snapshot: noStrip(more: [strip, tab]), screenImage: nil, context: RouterSessionContext(sessionOpen: true),
+            speculated: nil)
+        guard case let .steps(steps, _, .local) = result else {
+            Issue.record("A visible tab should return its existing gated step."); return
+        }
+        #expect(steps.map(\.action) == [.performElementAction(tab.id, name: "AXPress")])
+        #expect(b.presses == 0 && b.sent.isEmpty)
+    }
+
     @Test func aChangeFailsWhenAnotherAppComesForward() async throws {
         let app = SearchBrowser(wikipedia) { $0.leavesOnReturn = true }
         let reports = Reports()
@@ -504,12 +823,18 @@ struct TabSearchTests {
         #expect(reports.last?.end == .ambiguous)
     }
 
-    @Test func equalTabsAreNoChoiceAndTheFirstOneIsClosed() async throws {
-        let app = SearchBrowser(["Caixa de entrada", "Brasil – Wikipédia", "Brasil – Wikipédia"])
+    @Test(arguments: ["Work", "(2) Work"])
+    func equalSearchTitlesStillRepresentDifferentTabs(_ duplicate: String) async throws {
+        let app = SearchBrowser(["Home", "Work", duplicate])
+        let reports = Reports()
+        let request = "close the tab called Work"
+        let decision = try await route(request, on: app, reports: reports)
 
-        let decision = try await route("fecha a aba da Wikipédia", on: app)
-
-        #expect(lines(decision) == ["press cmd+w"])
+        #expect(said(decision) == SpokenMessages.tabAmbiguous(name: "work", said: request))
+        #expect(lines(decision) == nil)
+        #expect(app.sent == ["type work", "press escape"])
+        #expect(app.title == "Home")
+        #expect(reports.last?.matched == 2 && reports.last?.end == .ambiguous)
     }
 
     /// The tabs were seen neither in the window nor by the search: the site may well be in one of them.

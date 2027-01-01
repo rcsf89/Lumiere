@@ -19,7 +19,7 @@ struct OpenWithoutScreenTests {
         let catalog = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
         ])
-        return TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), decisionProvider: decider, generator: writer)
+        return TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), decisionProvider: decider, generator: writer).usingImmediateFixtureModelClock()
     }
 
     @Test(arguments: ["abre o YouTube", "abre as notas"])

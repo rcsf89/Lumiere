@@ -33,11 +33,13 @@ private func monitorEnumProc(_ monitor: HMONITOR!, _ deviceContext: HDC!, _ rect
     guard let monitor else { return true }
     var info = MONITORINFO()
     info.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
-    guard GetMonitorInfoW(monitor, &info) else { return true }
+    guard GetMonitorInfoW(monitor, &info) else { return false }
     let collector = Unmanaged<MonitorCollector>
         .fromOpaque(UnsafeRawPointer(bitPattern: UInt(parameter))!)
         .takeUnretainedValue()
     let rect = info.rcMonitor
+    guard let width = WindowsNativeGeometry.monitorExtent(from: rect.left, to: rect.right),
+          let height = WindowsNativeGeometry.monitorExtent(from: rect.top, to: rect.bottom) else { return false }
     // These IDs are opaque and valid only for the current Windows display session.
     // Key by native handle, never by enumeration position. Ambiguity is rejected on lookup.
     let id = DisplayID(rawValue: UInt32(truncatingIfNeeded: UInt(bitPattern: UnsafeRawPointer(monitor))))
@@ -45,8 +47,8 @@ private func monitorEnumProc(_ monitor: HMONITOR!, _ deviceContext: HDC!, _ rect
         id: id,
         left: rect.left,
         top: rect.top,
-        width: rect.right - rect.left,
-        height: rect.bottom - rect.top,
+        width: width,
+        height: height,
         isPrimary: (info.dwFlags & 1) != 0
     ))
     return true
@@ -69,13 +71,14 @@ private func windowEnumProc(_ window: HWND!, _ parameter: LPARAM) -> WindowsBool
 private func makeWindowInfo(_ window: HWND, foreground: HWND?) -> WindowInfo {
     let pid = applicationPID(of: window)
     var rect = RECT()
-    _ = GetWindowRect(window, &rect)
+    let frame = GetWindowRect(window, &rect) ? WindowsNativeGeometry.windowRect(left: rect.left, top: rect.top,
+        right: rect.right, bottom: rect.bottom) : nil
     let isForeground = foreground != nil && Int(bitPattern: UnsafeRawPointer(window)) == Int(bitPattern: UnsafeRawPointer(foreground!))
     return WindowInfo(
         handle: window,
         pid: pid,
         title: windowTitle(window),
-        frame: Rect(x: Double(rect.left), y: Double(rect.top), width: Double(rect.right - rect.left), height: Double(rect.bottom - rect.top)),
+        frame: frame ?? Rect(x: 0, y: 0, width: 0, height: 0),
         isVisible: IsWindowVisible(window),
         isForeground: isForeground
     )
@@ -86,7 +89,9 @@ func collectDisplays() -> [DisplayMonitors] {
     let collector = MonitorCollector()
     let parameter = LPARAM(Int64(Int(bitPattern: Unmanaged.passUnretained(collector).toOpaque())))
     let proc: MONITORENUMPROC = monitorEnumProc
-    _ = EnumDisplayMonitors(nil, nil, proc, parameter)
+    // A provider failure or rejected rectangle cannot leave a partial list
+    // that silently substitutes a different primary monitor.
+    guard EnumDisplayMonitors(nil, nil, proc, parameter) else { return [] }
     return collector.monitors
 }
 
@@ -99,9 +104,25 @@ func collectWindows() -> [WindowInfo] {
     return collector.windows
 }
 
-func foregroundWindow() -> WindowInfo? {
-    guard let window = GetForegroundWindow() else { return nil }
+func foregroundWindow() -> WindowInfo? { foregroundWindow(matching: nil) }
+
+/// Resolve the handle before reading a title or process metadata. When the target changes,
+/// even a passive check never asks the replacement window for a title.
+func foregroundWindow(matching expected: Int?) -> WindowInfo? {
+    guard let window = GetForegroundWindow(), expected == nil || handleValue(window) == expected else { return nil }
     return makeWindowInfo(window, foreground: window)
+}
+
+/// Check the passive native read permit without fetching a title or building a window list.
+func isExactForegroundWindow(_ identity: WindowCaptureIdentity) -> Bool {
+    guard identity.pid > 0, identity.token != 0, identity.frame.size.width > 0, identity.frame.size.height > 0,
+          let window = GetForegroundWindow(), handleValue(window) == identity.token,
+          IsWindowVisible(window), !IsIconic(window), applicationPID(of: window) == identity.pid else { return false }
+    var rect = RECT()
+    guard GetWindowRect(window, &rect) else { return false }
+    let frame = Rect(x: Double(rect.left), y: Double(rect.top),
+                     width: Double(rect.right) - Double(rect.left), height: Double(rect.bottom) - Double(rect.top))
+    return frame == identity.frame && GetForegroundWindow().map(handleValue) == identity.token
 }
 
 /// Public summary of the foreground window, for diagnostics (`probe`).

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import LumiereCore
 import LumierePlatform
+import LumiereProviders
 @testable import LumiereRuntime
 import LumiereTestSupport
 
@@ -74,6 +75,34 @@ struct TurnCompletionPresentationTests {
         #expect(ScopedContinuousScrollVeto(window: b).permits(down, in: b))
     }
 
+    @Test("A replacement session rejects the old session's capture even if admission numbers coincide")
+    func replacedSessionRejectsPriorCapture() async throws {
+        let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
+        let old = LoopTestHarness(router: FakeTurnRouter { _, _ in .local(steps: [open]) })
+        await old.coordinator.beginListening(objectiveAdmission: 7)
+        let prior = try #require(await old.voice.captureID)
+        await old.coordinator.stop()
+        let router = FakeTurnRouter { _, _ in .local(steps: [open]) }
+        let current = LoopTestHarness(router: router)
+        await current.coordinator.beginListening(objectiveAdmission: 7)
+        let fresh = try #require(await current.voice.captureID)
+        #expect(prior != fresh)
+        var event = LoopTestFixtures.transcript("abre o Notas")
+        event.origin = .shortcut
+        event.localVoiceCaptureID = prior
+        for final in [false, true] {
+            event.isFinal = final
+            await current.coordinator.handleVoiceEvent(.transcript(event))
+        }
+        #expect(await router.routedTranscripts.isEmpty)
+        #expect(await current.executor.executedSteps.isEmpty)
+        event.localVoiceCaptureID = fresh
+        await current.coordinator.handleVoiceEvent(.transcript(event))
+        #expect(await waitUntil { await current.executor.executedSteps.count == 1 })
+        #expect(await router.routedTranscripts.count == 1)
+        await current.coordinator.stop()
+    }
+
     @Test("An old capture, including queued partial and repeated final after Stop, cannot route or act")
     func staleVoiceCannotBecomeNormalInput() async throws {
         let open = LoopTestFixtures.step(.openApplication(name: "Notas"), origin: .fastPath)
@@ -102,6 +131,36 @@ struct TurnCompletionPresentationTests {
         #expect(await waitUntil { await h.executor.executedSteps.count == 1 })
         #expect(await router.routedTranscripts.count == 1)
         #expect(h.overlay.objective.events.filter { $0.0 == .began }.map { $0.2 } == [72])
+        await h.coordinator.stop()
+    }
+
+    @Test("Accessible voice gets an exact reading ticket, never an objective; old captures cannot acquire the next ticket")
+    func replyOnlyVoiceProvenance() async throws {
+        let router = FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([.control(.answer(PlannerAnswer(text: "Exemplo da resposta.", readsScreen: false)))]))
+        }
+        let h = LoopTestHarness(router: router, replyOutputPolicy: .localOnly)
+        await h.coordinator.beginListening(replyAdmission: 90)
+        let old = try #require(await h.voice.captureID)
+        await h.coordinator.interrupt(source: .ui)
+        await h.coordinator.beginListening(replyAdmission: 91)
+        let fresh = try #require(await h.voice.captureID)
+        #expect(old != fresh)
+        var voice = LoopTestFixtures.transcript("Qual é o exemplo?")
+        voice.origin = .shortcut
+        voice.localVoiceCaptureID = old
+        await h.coordinator.handleVoiceEvent(.transcript(voice))
+        #expect(await h.overlay.renderedReplies.isEmpty)
+        #expect(h.overlay.replies.bindings.isEmpty)
+        voice.localVoiceCaptureID = fresh
+        await h.coordinator.handleVoiceEvent(.transcript(voice))
+        #expect(await waitUntil { await h.overlay.renderedReplies.count > 0 })
+        let bindings=h.overlay.replies.bindings
+        #expect(bindings.count == 1 && bindings.first?.0 == 91 && bindings.first?.2 == .localOnly)
+        let answers=await h.overlay.renderedReplies
+        #expect(answers.allSatisfy { $0.0 == 91 && $0.1 == bindings.first?.1 })
+        #expect(h.overlay.objective.events.isEmpty)
+        #expect(await h.executor.executedSteps.isEmpty)
         await h.coordinator.stop()
     }
 
@@ -242,6 +301,78 @@ struct TurnCompletionPresentationTests {
         #expect(await harness.overlay.states.contains { $0.0 == .interrupted })
         #expect(await harness.overlay.completionCount == 0)
         await harness.coordinator.stop()
+    }
+
+    @Test("A newer native gesture fences old speech before its Swift turn starts, preserving unbound speech")
+    func nativeReplySpeechFencePrecedesActorIngress() async {
+        final class NativeReplyTicket: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ticket: UInt64 = 700
+            func change(_ value: UInt64) { lock.withLock { ticket = value } }
+            func accepts(_ value: UInt64) -> Bool { lock.withLock { ticket == value } }
+        }
+        let ticket = NativeReplyTicket()
+        let hold = LoopLatch()
+        let overlay = LoopFakeOverlay(holdScopedAnswer: hold)
+        let h = LoopTestHarness(router: FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([.control(.answer(PlannerAnswer(text: "Resposta de exemplo.", readsScreen: false)))]))
+        }, overlay: overlay, replyAdmissionCurrent: { ticket.accepts($0) })
+        var input=LoopTestFixtures.transcript("Qual é o exemplo?")
+        input.origin = .typed
+        let typed = input
+        let first = Task { await h.coordinator.runTurn(transcript: typed, objectiveAdmission: 700) }
+        let entered = await hold.waitUntilEntered()
+        #expect(entered)
+        if entered { ticket.change(701) } // newer native gesture, no Swift ingress yet
+        await hold.open()
+        await first.value
+        if entered {
+            #expect(await h.voice.spokenTexts.isEmpty)
+            await h.coordinator.runTurn(transcript: typed, objectiveAdmission: 701)
+            #expect(await h.voice.spokenTexts.count == 1)
+            ticket.change(0) // no native ticket, direct CLI/system path still works
+            await h.coordinator.runTurn(transcript: typed)
+            #expect(await h.voice.spokenTexts.count == 2)
+        }
+        await h.coordinator.stop()
+    }
+
+    @Test("An abandoned question renderer cannot rebind the successor's listening capture")
+    func staleAutomaticReopenDoesNotClobberNewCapture() async throws {
+        let hold = LoopLatch()
+        let refused = SessionActivityFlag(false)
+        let overlay = LoopFakeOverlay(holdScopedAnswer: hold)
+        let router = FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([.control(.ask("Qual a nota?"))]))
+        }
+        let h = LoopTestHarness(router: router, overlay: overlay,
+            diagnostics: { line in if line == "voice.reopen.superseded" { refused.value = true } })
+        await h.coordinator.beginListening(replyAdmission: 500)
+        let old = try #require(await h.voice.captureID)
+        var input = LoopTestFixtures.transcript("Encontra a nota.")
+        input.origin = .shortcut
+        input.localVoiceCaptureID = old
+        await h.coordinator.handleVoiceEvent(.transcript(input))
+        // The abandoned turn is parked after setting openingVoice, before it
+        // could create the follow-up capture. Stop and a new gesture win.
+        let entered = await hold.waitUntilEntered()
+        #expect(entered)
+        if !entered { await hold.open(); await h.coordinator.stop(); return }
+        await h.coordinator.interrupt(source: .ui)
+        await h.coordinator.beginListening(replyAdmission: 501)
+        let newer = try #require(await h.voice.captureID)
+        #expect(newer != old)
+        await hold.open()
+        // Event-backed barrier: ensure the old renderer has actually reached
+        // the stale re-open guard before delivering the successor's final.
+        #expect(await waitUntil { refused.value })
+        #expect(await h.voice.startListeningCount == 2)
+        input.text = "Procura a outra nota."
+        input.localVoiceCaptureID = newer
+        await h.coordinator.handleVoiceEvent(.transcript(input))
+        #expect(await waitUntil { h.overlay.replies.bindings.contains { $0.0 == 501 } })
+        #expect(h.overlay.objective.events.isEmpty)
+        await h.coordinator.stop()
     }
 
     @Test("An interrupted presentation returning after a new listening window cannot stop its voice")

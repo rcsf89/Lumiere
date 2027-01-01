@@ -82,6 +82,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     public var menuCommandTimeout: Duration = .milliseconds(150)
     /// The app's own tab search, for a browser whose tab strip cannot be read. Nil: never used.
     public var tabSearch: TabSearch?
+    /// A regular Windows routing invocation carries a snapshot, not an input
+    /// grant for a hidden browser search field. Visible tab controls use the
+    /// normal executor; all other implicit named-tab attempts end locally.
+    public var visibleTabsOnly = false
     /// Finds the apps of this Mac that a request names, for the planner's prompt. Nil: the prompt says nothing of them.
     public var citedApplications: CitedApplicationFinder?
     /// Told how each screen command closed (`ScreenIntentReport.logLine`): kinds, counts and times, never words.
@@ -392,14 +396,20 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             } else {
                 actions = fast.actions
             }
+            let folderRequest = actions.count == 1 && fast.actions == actions
+                ? fastPath.explicitKnownFolder(in: transcript) : nil
             let steps = actions.enumerated().map { index, action in
                 let kind = index < fast.actionItemKinds.count ? fast.actionItemKinds[index] : nil
-                return ActionStep(
+                var step = ActionStep(
                     id: UUID(), action: action,
                     rationale: kind.map { ActionStep.newItemRationale(for: $0) },
                     origin: .fastPath,
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
+                if let folderRequest, action == .openApplication(name: folderRequest.rawValue) {
+                    step.locallyAskedSystemFolder = folderRequest
+                }
+                return step
             }
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .local)
@@ -1633,6 +1643,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             // Only our explicit first-run typed notice is eligible for display here.
             guard let setup = missingModelReplyForTyped(transcript), setup == message else { return .ignore }
             return .local(steps: [], spokenReply: setup)
+        case let .menuNotice(notice, _):
+            return .menuNotice(notice)
         case let .continuous(request, _):
             return .continuous(request)
         }
@@ -1649,8 +1661,13 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case button
         /// A menu item pressed by title.
         case menu
+        /// A visible original menu item was routed to the ordinary gate.
+        /// Not a dispatch receipt or a verified window-mode change.
+        case menuCandidate
         /// The menu step pressed something whose answer was unclear: no fallback key after it.
         case menuUnconfirmed
+        /// No menu command sent; the original window/authorization was missing.
+        case menuBlocked
         /// The fallback key (Control-Command-F, Escape, the media key).
         case key
         /// A seek click on the progress slider.
@@ -1715,16 +1732,17 @@ extension TurnRouterEngine {
             onScreenIntent?(ScreenIntentReport(kind: kind, outcome: outcome, candidates: candidates,
                                                duration: started.duration(to: clock.now)))
         }
-        func steps(_ actions: [Action]) -> RouteDecision {
+        func steps(_ actions: [Action], visibleMenu: LocalVisibleMenuPurpose? = nil) -> RouteDecision {
             let steps = actions.map { action in
                 var step = ActionStep(
-                    id: UUID(), action: action,
+                    id: visibleMenu?.stepID ?? UUID(), action: action,
                     rationale: Self.tabRationale(of: action, for: intent)
                         ?? (actions.count == 1
                             ? ScreenIntentResolver.seekRationale(for: intent, on: snapshot, from: context.mediaPosition) : nil),
                     origin: .fastPath,
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
                 step.movesThePlayer = ScreenIntentResolver.movesThePlayer(action, for: intent, on: snapshot)
+                step.localVisibleMenuPurpose = visibleMenu // local route only; never decoded
                 return step
             }
             metrics.totalDuration = started.duration(to: clock.now)
@@ -1743,6 +1761,20 @@ extension TurnRouterEngine {
         case .notScreenResolvable:
             return nil
         case let .actions(actions):
+            // Only Windows fullScreen resolves a MenuItem to an action here;
+            // player buttons and the Mac menu port keep their existing paths.
+            if case let .fullScreen(enter) = intent, actions.count == 1,
+               case let .performElementAction(id, name) = actions[0], name == "AXPress",
+               snapshot?.elements.first(where: { $0.id == id })?.role == .menuItem {
+                guard let proof = ScreenIntentResolver.visibleWindowMenuPurpose(enter: enter, itemID: id,
+                    on: snapshot, generation: context.snapshotGeneration, stepID: UUID()) else {
+                    report(.menuBlocked)
+                    metrics.totalDuration = started.duration(to: clock.now)
+                    return .menuNotice(.blockedBeforeCommand, metrics: metrics)
+                }
+                report(.menuCandidate)
+                return steps(actions, visibleMenu: proof)
+            }
             let pressesAButton = actions.contains { if case .performElementAction = $0 { true } else { false } }
             let clicks = actions.contains { if case .click = $0 { true } else { false } }
             report(clicks ? .slider : pressesAButton ? .button : .key)
@@ -1758,18 +1790,38 @@ extension TurnRouterEngine {
             if let menuCommand, let app = snapshot?.app {
                 switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: menuCommandTimeout) {
                 case .pressed:
+                    // Invoke acceptance proves the command dispatch, not the
+                    // fullscreen state. This route owns no verified window-mode
+                    // observation and must neither retry nor claim completion.
+                    if menuCommand is any WindowBoundMenuCommandReporting {
+                        report(.menuUnconfirmed)
+                        metrics.totalDuration = started.duration(to: clock.now)
+                        return .menuNotice(.effectUnverified, metrics: metrics)
+                    }
                     report(.menu)
                     return steps([])
                 case .unconfirmed:
                     // It may have happened: a fallback key could undo it (Control-Command-F toggles).
                     report(.menuUnconfirmed)
-                    return steps([])
+                    if menuCommand is any WindowBoundMenuCommandReporting {
+                        metrics.totalDuration = started.duration(to: clock.now)
+                        return .menuNotice(.effectUnverified, metrics: metrics)
+                    }
+                    return steps([]) // preserve the untyped legacy/Mac port
+                case .blockedBeforeCommand:
+                    report(.menuBlocked)
+                    metrics.totalDuration = started.duration(to: clock.now)
+                    return .menuNotice(.blockedBeforeCommand, metrics: metrics)
                 case .notPressed:
                     break
                 }
             }
             report(.key)
             return steps(fallback)
+        case let .ambiguousTabClose(name):
+            // A planner cannot recover which of the matching tabs the person meant.
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .unableToDecide(message: SpokenMessages.tabAmbiguous(name: name, said: transcript.text), metrics: metrics)
         case .needsPlanner:
             report(.planner)
             return try await plannerDecision(

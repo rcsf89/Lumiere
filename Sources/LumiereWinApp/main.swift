@@ -51,6 +51,11 @@ private final class ExistingAssembly: @unchecked Sendable {
     /// merely because availability is true again; stop is exempt.
     private var epoch: UInt64 = 0
 
+    func stopRevokedReply() {
+        let existing = lock.withLock { assembly }
+        existing?.stopRevokedReply()
+    }
+
     func remember(_ assembly: WindowsSessionAssembly) {
         // Serialize the initial fence with every later WTS transition; do
         // not replay a sampled false after a newer unlock (or vice versa).
@@ -162,6 +167,51 @@ private final class DesktopShell: Sendable {
         exit(0)
     }
 
+    /// Local latency UI. Like training, never constructs the lazy receiver.
+    private func showLatency(_ command: WindowsLatencyCommand, ticket: UInt64) {
+        guard ticket != 0 else { return }
+        let language = InterfaceLanguage.current()
+        switch admission.beginLocalTextCheck() {
+        case .busy, .alreadyPending:
+            host.overlayAnswer(command.message(.unavailable, language: language), isComplete: true, admission: ticket, generation: 0)
+        case .check(let check):
+            Task { [slot = realSession, gate = admission, host = self.host] in
+                let result: SessionLatencyControlResult
+                if case let .control(control) = command, let existing = await slot.existing() {
+                    result = await existing.assembly.applyLatencyControl(control,
+                        admission: gate.latencyAuthorization(check: check, nativeControl: {
+                            host.controlNativeReplyLatency(control, admission: ticket)
+                        }))
+                } else {
+                    result = .unavailable
+                }
+                let native: WindowsCompositorLatency?
+                if case .report = result { native = host.nativeReplyLatency(admission: ticket) }
+                else { native = nil }
+                let panel = command.message(result, language: language, native: native, includeNative: true)
+                let busy = command.message(.unavailable, language: language)
+                gate.finishTrainingCheck(check, sessionIdle: result != .unavailable || command == .invalid) { style in
+                    guard !Task.isCancelled else { return }
+                    host.overlayAnswer(style == .preview ? panel : busy, isComplete: true, admission: ticket, generation: 0)
+                }
+            }
+        case .unavailable, .closed:
+            break
+        }
+    }
+
+    /// Written local preview: use the same non-constructing idle check as training, but paint
+    /// only a read-only reply under the exact native text ticket. There is no approval callback.
+    private func showTypedPlan(_ plan: WindowsTypedPlanPreview, ticket: UInt64) {
+        plan.presentIfIdle(ticket: ticket, gate: admission, language: .current(), existingIsIdle: { [slot = realSession] in
+            guard let existing = await slot.existing() else { return true }
+            return await existing.assembly.canPresentTraining()
+        }, display: { [host] panel, id in
+            // Local presentation owns this admission but never binds a managed-turn generation.
+            host.overlayAnswer(panel, isComplete: true, admission: id, generation: 0)
+        })
+    }
+
     private func showTraining(requestID: UInt64, scenario: TrainingScenario) {
         switch admission.beginTrainingCheck() {
         case .busy:
@@ -199,6 +249,9 @@ private final class DesktopShell: Sendable {
     private func applyInvocationShortcut(_ preset: String, persist: Bool) {
         let chord: (modifiers: UInt32, key: UInt32)
         switch preset {
+        // Retired values still reach the native host so it can report a saved
+        // but inactive preference without silently rewriting it.
+        case "6,122": chord = (6, 122) // Retired F11. Never take over an editing shortcut without opt-in.
         case "3,32": chord = (3, 32)  // Ctrl+Alt+Space
         case "6,32": chord = (6, 32)  // Ctrl+Shift+Space
         case "3,76": chord = (3, 76)  // Ctrl+Alt+L
@@ -217,12 +270,37 @@ private final class DesktopShell: Sendable {
     }
 
     func handle(_ action: WindowsUIAction) {
+        // Native admission has already changed before this callback. Signal
+        // only a revoked reply's output slot, not microphone/confirmation/work.
         switch action {
+        case .invocationTextSubmitted, .admittedVoiceToggle, .replyOnlyVoiceToggle,
+             .invocationVoiceToggle, .stopRequested, .openSettings, .invocationCancelled, .quitRequested,
+             .sessionAvailabilityChanged(false):
+            existingAssembly.stopRevokedReply()
+        case .settingsSaved(let json):
+            if WindowsSessionAssembly.interfaceLanguageRequestID(in: json) == nil {
+                existingAssembly.stopRevokedReply()
+            }
+        default: break
+        }
+        switch action {
+        case .chooseReplyOutput(let textOnly):
+            host.selectReplyOutput(textOnly: textOnly, stopRevoked: existingAssembly.stopRevokedReply)
         case .changeInvocationShortcut(let preset):
             applyInvocationShortcut(preset, persist: true)
         case .hotkeyPressed:
             host.showInvocation(focusVoice: false)
         case .invocationTextSubmitted(let text, let objectiveAdmission):
+            // Local diagnostic commands are consumed even when malformed or unavailable.
+            if let command = WindowsLatencyCommand.parse(text) {
+                showLatency(command, ticket: objectiveAdmission)
+                return
+            }
+            // Consume valid *and* invalid previews before constructing the real session.
+            if let plan = WindowsTypedPlanPreview.parse(text) {
+                showTypedPlan(plan, ticket: objectiveAdmission)
+                return
+            }
             runReal(.task, create: true) { assembly, activation in
                 await assembly?.submitText(text, admission: activation, objectiveAdmission: objectiveAdmission)
                 return false
@@ -237,6 +315,11 @@ private final class DesktopShell: Sendable {
         case .admittedVoiceToggle(let ticket):
             runReal(.voice, create: true) { assembly, activation in
                 await assembly?.toggleListening(admission: activation, objectiveAdmission: ticket)
+                return false
+            }
+        case .replyOnlyVoiceToggle(let readingTicket):
+            runReal(.voice, create: true) { assembly, activation in
+                await assembly?.toggleListening(admission: activation, replyAdmission: readingTicket)
                 return false
             }
         case .invocationVoiceToggle:
@@ -278,13 +361,13 @@ private final class DesktopShell: Sendable {
         case .settingsListGoModels(let json):
             runReal(.settings, create: true) { assembly, activation in
                 guard activation.isCurrent else { return false }
-                await assembly?.listGoModels(json: json)
+                await assembly?.listGoModels(json: json, admission: activation)
                 return false
             }
-        case .settingsTestConnection(let json):
+        case .settingsTestConnection(let json, let requestID):
             runReal(.settings, create: true) { assembly, activation in
                 guard activation.isCurrent else { return false }
-                await assembly?.testConnection(json: json)
+                await assembly?.testConnection(json: json, admission: activation, settingsRequestID: requestID)
                 return false
             }
         case .confirmationResolved:

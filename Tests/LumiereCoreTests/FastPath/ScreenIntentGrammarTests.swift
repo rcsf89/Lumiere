@@ -151,6 +151,22 @@ import Testing
         }
     }
 
+    @Test func oneScrollClassificationPreservesTailAndOtherClauseRoutes() {
+        let grammar = CommandGrammar()
+        let cases: [(String, CommandMatch)] = [
+            ("scroll down", .local([.scroll(target: .focused, dx: 0, dy: -400)])),
+            ("scroll up please", .local([.scroll(target: .focused, dx: 0, dy: 400)])),
+            ("rola pra baixo depois", .decision(.openEndedTask)),
+            ("scroll up after that", .decision(.openEndedTask)),
+            ("scroll down click the first video", .noMatch(.compositeCommand)),
+            ("rola pra baixo e abre as notas", .noMatch(.compositeCommand)),
+            ("scroll", .noMatch(.incompleteUtterance)),
+        ]
+        for (text, expected) in cases {
+            #expect(grammar.parse(normalized: text, originalRemainder: text, snapshot: nil, lastActionLine: nil) == expected, "\(text)")
+        }
+    }
+
     @Test func singleScrollWithPolitenessStaysLocal() {
         for text in ["rola pra baixo", "por favor rola pra baixo", "rapido rola pra baixo", "please scroll down",
                      "rola para baixo agora", "scroll down please"] {

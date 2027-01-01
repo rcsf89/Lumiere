@@ -378,7 +378,7 @@ struct MultiStepLocalWritingTests {
                 return system.hasPrefix("Escreva só o texto") ? writing : [.textDelta("done\n")]
             },
         ])
-        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator).usingImmediateFixtureModelClock()
         // The fake model answers: the real 8 s first-text limit must not end that answer on a loaded machine.
         engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
                                                    firstTextBeforeNewTry: .seconds(60))
@@ -909,7 +909,7 @@ struct YouTubeInOpenedBrowserTests {
             .textDelta(planner),
             .finished(GenerationUsage(model: "muse-ember-1.1", inputTokens: 0, outputTokens: 1, total: .zero)),
         ])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: BrowserCatalog()), generator: generator)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: BrowserCatalog()), generator: generator).usingImmediateFixtureModelClock()
         let executor = URLApplicationExecutor()
         let browser = observation(app: ardia, front: .external(ardia), elements: [], generation: 2)
         let observer = ScriptedObserver(
@@ -1017,7 +1017,7 @@ struct CloseByNameTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "m", inputTokens: 0, outputTokens: 1, total: .zero)),
         ])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), generator: generator)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), generator: generator).usingImmediateFixtureModelClock()
         let opened = catalog.opened
         let executor = FakeStepExecutor(customHandler: { step in
             let result: AppRef? = if case .openApplication = step.action { opened } else { nil }

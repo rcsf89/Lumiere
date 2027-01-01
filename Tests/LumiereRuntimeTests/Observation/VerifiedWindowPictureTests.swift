@@ -34,6 +34,41 @@ struct VerifiedWindowPictureTests {
                                             frontmostLookupTimeout: .seconds(5), pageScanQuery: nil))
     }
 
+    @Test func optionalPassiveReadsRequireExplicitWindowCapability() async throws {
+        let source = VerifiedFixtureSource(Self.frame(Self.proof), live: Self.proof)
+        let observer = Self.observer(tree: Self.tree(Self.window), source: source)
+        await observer.beginActiveObservation(readingAhead: false)
+        _ = try await observer.currentObservation()
+        // A generic reader with perfectly matching data is NOT allowed as a fallback.
+        #expect(await observer.watchBeforeAction(on: nil) == nil)
+        await observer.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func passiveReadsCannotEnumerateAnotherWindowOrKeepThePermit() async throws {
+        // Metadata-only: no consent to send pixels. This proof must not depend on a vision model.
+        let source = VerifiedFixtureSource(Self.frame(Self.proof), live: Self.proof, allowPictures: false)
+        let reader = PassiveFixtureReader(tree: Self.tree(Self.window))
+        // This verifies authority, not thread scheduling latency. Immediate fake reads
+        // take no virtual time. The same manual clock's separate stalled-worker tests
+        // actually advance a configured 90 ms deadline; its watchdog is not disabled.
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source,
+            configuration: .init(ownProcessID: 1, pageScanQuery: nil), observationClock: ManualObservationClock())
+        await observer.beginActiveObservation(readingAhead: false)
+        _ = try await observer.currentObservation()
+        let before = reader.genericCount
+        let watch = try #require(await observer.watchBeforeAction(on: nil))
+        #expect(reader.priorPermitIsValid == false)
+        reader.show(title: "New", window: Self.window)
+        #expect(await observer.firstChange(since: watch) == .title)
+        let second = try #require(await observer.watchBeforeAction(on: nil))
+        reader.show(title: "Other", window: Self.secondWindow)
+        #expect(await observer.firstChange(since: second) == nil)
+        #expect(reader.genericCount == before)
+        #expect(reader.requested == Array(repeating: Self.window, count: 4))
+        #expect(reader.priorPermitIsValid == false)
+        await observer.stop()
+    }
+
     @Test func exactWindowRetainsTheImageUntilLiveProofIsRevoked() async throws {
         let source = VerifiedFixtureSource(Self.frame(Self.proof), live: Self.proof)
         let observer = Self.observer(tree: Self.tree(Self.window), source: source)
@@ -127,13 +162,41 @@ private struct VerifiedFixtureReader: AccessibilityReader {
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { AsyncStream { $0.finish() } }
 }
 
+/// Records the exact native scope requested and deliberately returns wrong-window data once;
+/// both the platform admission and the portable consumer must be able to refuse it.
+private final class PassiveFixtureReader: AccessibilityReader, ForegroundWindowChangeReader, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tree: AccessibilitySnapshot
+    private var count = 0
+    private var windows: [WindowCaptureIdentity] = []
+    private var previousPermit: (@Sendable () -> Bool)?
+    init(tree: AccessibilitySnapshot) { self.tree = tree; self.tree.windowTitle = "Old" }
+    var genericCount: Int { lock.withLock { count } }
+    var requested: [WindowCaptureIdentity] { lock.withLock { windows } }
+    var priorPermitIsValid: Bool? { lock.withLock { previousPermit }?() }
+    func show(title: String, window: WindowCaptureIdentity) { lock.withLock { tree.windowTitle = title; tree.windowCaptureIdentity = window } }
+    func passiveChangeSnapshot(in window: WindowCaptureIdentity, whileAllowed: @escaping @Sendable () -> Bool) async throws -> AccessibilitySnapshot {
+        guard whileAllowed() else { throw CancellationError() }
+        return lock.withLock { windows.append(window); previousPermit = whileAllowed; return tree }
+    }
+    func frontmostApplication() async throws -> AppRef? { lock.withLock { tree.app } }
+    func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot { lock.withLock { count += 1; return tree } }
+    func element(at point: Point) async throws -> ScreenElement? { nil }
+    func perform(_ actionName: String, on element: ElementID) async throws {}
+    func setValue(_ value: String, on element: ElementID) async throws {}
+    func focus(_ element: ElementID) async throws {}
+    func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { AsyncStream { $0.finish() } }
+}
+
 private final class VerifiedFixtureSource: ScreenSource, @unchecked Sendable {
     private let lock = NSLock()
     private let frame: ScreenFrame
     private var live: VerifiedWindowCapture?
     var requiresVerifiedWindowCapture: Bool { true }
 
-    init(_ frame: ScreenFrame, live: VerifiedWindowCapture?) {
+    let isCaptureAllowed: Bool
+    init(_ frame: ScreenFrame, live: VerifiedWindowCapture?, allowPictures: Bool = true) {
+        self.isCaptureAllowed = allowPictures
         self.frame = frame
         self.live = live
     }

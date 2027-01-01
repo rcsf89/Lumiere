@@ -245,7 +245,12 @@ enum RepeatedStepGuard {
 
     /// The round after a refused step is told what happened. The line carries sizes, never typed text.
     static func note(for action: Action, request: String) -> String {
-        let line = ActionJournal.sanitizedActionLine(for: action) ?? LoopDiagnostics.verb(of: action)
+        let line: String
+        if case .openURL = action {
+            line = "open-url" // The comparison above used the actual URL; the planner note only needs the verb.
+        } else {
+            line = ActionJournal.sanitizedActionLine(for: action) ?? LoopDiagnostics.verb(of: action)
+        }
         let asked = timesAsked(request) ?? 1
         let why = asked > 1
             ? "it already ran \(asked) times in <history>, which is how many the request asks for."

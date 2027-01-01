@@ -1,3 +1,4 @@
+import Foundation
 import LumiereCore
 import LumierePlatform
 
@@ -36,6 +37,19 @@ struct ScreenLook: Hashable, Sendable {
     var page: ElementSigns?
     var target: ElementSigns?
 
+    /// On protected Windows the root must be the same native foreground window, not simply
+    /// another window of the same process. Use only facts returned by this one scoped read.
+    static func bound(to expected: WindowCaptureIdentity, tree: AccessibilitySnapshot) -> ScreenLook? {
+        guard expected.pid > 0, expected.token != 0, expected.frame.size.width > 0, expected.frame.size.height > 0,
+              tree.app.pid == expected.pid, tree.windowCaptureIdentity == expected else { return nil }
+        var result = ScreenLook(pid: expected.pid, windowTitle: tree.windowTitle, windowFrame: expected.frame)
+        if let focusID = tree.focusedElement,
+           let element = tree.elements.first(where: { $0.id == focusID && $0.app?.pid == expected.pid }) {
+            result.focus = Focus(element)
+        }
+        return result
+    }
+
     /// What changed from this look to `later`. Only what both of them know counts: an application too busy to answer
     /// did not change for that.
     func sign(in later: ScreenLook) -> ScreenChangeSign? {
@@ -66,6 +80,9 @@ struct ScreenLook: Hashable, Sendable {
 
 /// How the screen was right before an action, for `Observer.firstChange(since:)`.
 public struct ScreenWatch: Sendable {
+    /// Only the observer which issued this token, and only its current action, may use it.
+    var token = UUID()
+    var window: WindowCaptureIdentity? = nil
     let before: ScreenLook
     /// The notifications heard until then.
     let heard: Int

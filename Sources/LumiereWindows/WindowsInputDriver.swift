@@ -1,151 +1,248 @@
 import Foundation
+import Dispatch
 import WinSDK
 import LumiereCore
 import LumierePlatform
 import CWinNative
 
-/// Broadcast hub over the `CWinNative` low-level keyboard/mouse hooks.
-///
-/// The hooks start lazily on the first subscriber across either stream and
-/// stop when the last subscriber terminates. The C callback context is an
-/// unmanaged retained pointer to this box-free hub; callbacks only ever run
-/// on the hook thread, which `lumiere_win_hooks_stop` joins before it
-/// returns, so delivery after stop is impossible.
+/// A short-lived receipt, not permission to act: a real click, key or wheel
+/// event while native/UI authorization is waiting withdraws this primitive.
+/// Generation identity prevents a retiring hook from authorizing its successor.
+struct WindowsInputDispatchReceipt: Equatable, Sendable {
+    let generation: Foundation.UUID
+    let revision: UInt64
+}
+
+/// Reuses this session's existing watcher and permanent lifetime boundary
+/// during a non-SendInput, one-shot operation that can wait on passive reads.
+/// No new hook or global cancellation flag, and no authority survives revoke.
+final class WindowsInputActionLease: @unchecked Sendable {
+    private let check: @Sendable () throws -> Void
+    private let release: @Sendable () -> Void
+    init(check: @escaping @Sendable () throws -> Void, release: @escaping @Sendable () -> Void) {
+        self.check = check
+        self.release = release
+    }
+    func verify() throws { try check() }
+
+    /// The bounded read lane may outlive its Swift caller while native COM
+    /// is stuck. Borrow the original lease only for the synchronous entry
+    /// check; never retain its watcher demand across the native call.
+    func readFence() -> @Sendable () -> Bool {
+        { [weak self] in
+            guard let self else { return false }
+            do { try self.verify(); return true }
+            catch { return false }
+        }
+    }
+
+    deinit { release() }
+}
+
+/// Broadcast genuine input only. Never hold the broadcast lock while installing
+/// or joining a native watcher. Each installation owns its callback context
+/// until its own hook thread exits, independent of newer subscriptions.
 final class WindowsUserActivityHub: @unchecked Sendable {
-    private let lock = NSLock()
+    final class Context: @unchecked Sendable {
+        weak var owner: WindowsUserActivityHub?
+        let generation = Foundation.UUID()
+        init(_ owner: WindowsUserActivityHub) { self.owner = owner }
+    }
+    private final class Watch: @unchecked Sendable {
+        let handle: UnsafeMutableRawPointer
+        let context: Context
+        init(_ handle: UnsafeMutableRawPointer, _ context: Context) {
+            self.handle = handle; self.context = context
+        }
+    }
+    typealias Install = @Sendable (UInt, Context) -> UnsafeMutableRawPointer?
+    typealias Live = @Sendable (UnsafeMutableRawPointer) -> Bool
+    typealias Retire = @Sendable (UnsafeMutableRawPointer) -> Void
+
+    private let lock = NSLock(), installLock = NSLock()
     private var activityContinuations: [Foundation.UUID: AsyncStream<UserInputEvent>.Continuation] = [:]
     private var pointContinuations: [Foundation.UUID: AsyncStream<(UserInputEvent, Point?)>.Continuation] = [:]
-    private var hookHandle: UnsafeMutableRawPointer?
-    private var retainedSelf: UnsafeMutableRawPointer?
+    private var demand = 0
+    private var expected: Context?
+    private var watch: Watch?
+    private var revision: UInt64 = 0
     private let agentTag: UInt
+    private let install: Install
+    private let live: Live
+    private let retire: Retire
 
-    init(agentTag: UInt) {
-        self.agentTag = agentTag
+    convenience init(agentTag: UInt) {
+        self.init(agentTag: agentTag, install: { tag, context in
+            lumiere_win_hooks_start(tag, WindowsUserActivityHub.hookCallback,
+                                    Unmanaged.passUnretained(context).toOpaque())
+        }, live: { lumiere_win_hooks_is_live($0) == 1 }, retire: { lumiere_win_hooks_stop($0) })
     }
 
-    deinit {
-        stopHooks()
+    init(agentTag: UInt, install: @escaping Install, live: @escaping Live, retire: @escaping Retire) {
+        self.agentTag = agentTag; self.install = install; self.live = live; self.retire = retire
     }
+
+    deinit { if let watch { retireLater(watch) } }
 
     var userActivity: AsyncStream<UserInputEvent> {
         AsyncStream { continuation in
             let id = Foundation.UUID()
-            continuation.onTermination = { [weak self] _ in
-                self?.removeActivity(id)
-            }
-            var retainedToRelease: UnsafeMutableRawPointer?
-            lock.withLock {
-                activityContinuations[id] = continuation
-                retainedToRelease = ensureHooksLocked()
-            }
-            if let retainedToRelease {
-                Unmanaged<WindowsUserActivityHub>.fromOpaque(retainedToRelease).release()
-            }
+            continuation.onTermination = { [weak self] _ in self?.remove(id, point: false) }
+            lock.withLock { activityContinuations[id] = continuation }
+            ensureWatching()
         }
     }
 
     var userActivityWithPoint: AsyncStream<(UserInputEvent, Point?)> {
         AsyncStream { continuation in
             let id = Foundation.UUID()
-            continuation.onTermination = { [weak self] _ in
-                self?.removePoint(id)
-            }
-            var retainedToRelease: UnsafeMutableRawPointer?
-            lock.withLock {
-                pointContinuations[id] = continuation
-                retainedToRelease = ensureHooksLocked()
-            }
-            if let retainedToRelease {
-                Unmanaged<WindowsUserActivityHub>.fromOpaque(retainedToRelease).release()
-            }
+            continuation.onTermination = { [weak self] _ in self?.remove(id, point: true) }
+            lock.withLock { pointContinuations[id] = continuation }
+            ensureWatching()
         }
     }
 
-    /// Starts the hooks if needed. Returns the `retainedSelf` pointer when
-    /// hook installation failed so the caller can release it outside the
-    /// lock (releasing inside could deadlock via `deinit -> stopHooks`).
-    private func ensureHooksLocked() -> UnsafeMutableRawPointer? {
-        guard hookHandle == nil else { return nil }
-        if retainedSelf == nil {
-            retainedSelf = Unmanaged.passRetained(self).toOpaque()
+    /// Keep a watcher until this primitive finishes, including while its
+    /// previous subscriber is torn down. A failed installation is a refusal.
+    func beginDispatch() throws -> WindowsInputDispatchReceipt {
+        let before = lock.withLock { () -> WindowsInputDispatchReceipt? in
+            demand += 1
+            return expected.map { WindowsInputDispatchReceipt(generation: $0.generation, revision: revision) }
         }
-        guard let handle = lumiere_win_hooks_start(agentTag, Self.hookCallback, retainedSelf) else {
-            let retained = retainedSelf
-            retainedSelf = nil
-            return retained
+        ensureWatching()
+        let result = lock.withLock { () -> Result<WindowsInputDispatchReceipt, Error> in
+            guard let watch, watch.context === expected, live(watch.handle) else {
+                return .failure(InputDispatchRefusal.hostUnavailable)
+            }
+            let candidate = WindowsInputDispatchReceipt(generation: watch.context.generation, revision: revision)
+            // Cancel even for an event delivered while hook installation was returning,
+            // rather than blessing the new revision at the end of that wait.
+            guard revision < UInt64.max, before.map({ $0 == candidate }) ?? (revision == 0) else {
+                return .failure(CancellationError())
+            }
+            return .success(candidate)
         }
-        hookHandle = handle
-        return nil
+        do { return try result.get() }
+        catch { endDispatch(); throw error }
     }
 
-    private static let hookCallback: lumiere_win_input_callback = { kind, x, y, timestampMs, context in
-        guard let context else { return }
-        let hub = Unmanaged<WindowsUserActivityHub>.fromOpaque(context).takeUnretainedValue()
-        hub.deliver(kind: Int(kind), x: x, y: y, timestampMs: timestampMs)
+    func beginActionLease(verifyBoundary: @escaping @Sendable () throws -> Void) throws -> WindowsInputActionLease {
+        try verifyBoundary()
+        try Task.checkCancellation()
+        let receipt = try beginDispatch()
+        let lease = WindowsInputActionLease(check: { [self] in
+            try verifyBoundary()
+            try Task.checkCancellation()
+            try verify(receipt)
+            try verifyBoundary()
+            try Task.checkCancellation()
+        }, release: { [self] in endDispatch() })
+        // A session revoked while a watcher was starting must not create a lease.
+        try lease.verify()
+        return lease
     }
 
-    private func deliver(kind: Int, x: Double, y: Double, timestampMs: Int64) {
+    func verify(_ ticket: WindowsInputDispatchReceipt) throws {
+        let current = lock.withLock {
+            guard let watch, watch.context.generation == ticket.generation,
+                  ticket.revision == revision, revision < UInt64.max else { return false }
+            return live(watch.handle)
+        }
+        if !current { throw CancellationError() }
+    }
+
+    func endDispatch() {
+        let retired = lock.withLock { () -> Watch? in
+            precondition(demand > 0)
+            demand -= 1
+            return detachIfUnusedLocked()
+        }
+        if let retired { retireLater(retired) }
+    }
+
+    private var hasDemandLocked: Bool {
+        demand != 0 || !activityContinuations.isEmpty || !pointContinuations.isEmpty
+    }
+
+    private func ensureWatching() {
+        // Fast path: no install lock or native round trip in the hot path.
+        if lock.withLock({ watch != nil }) { return }
+        installLock.withLock {
+            let context: Context? = lock.withLock {
+                guard watch == nil, hasDemandLocked else { return nil }
+                let context = Context(self)
+                expected = context
+                revision = 0
+                return context
+            }
+            guard let context else { return }
+            guard let handle = install(agentTag, context) else {
+                lock.withLock { if expected === context { expected = nil } }
+                return
+            }
+            let started = Watch(handle, context)
+            let accepted = lock.withLock { () -> Bool in
+                guard expected === context, hasDemandLocked else { return false }
+                watch = started
+                return true
+            }
+            if !accepted { retireLater(started) }
+        }
+    }
+
+    private static let hookCallback: lumiere_win_input_callback = { kind, x, y, timestampMs, opaque in
+        guard let opaque else { return }
+        let context = Unmanaged<Context>.fromOpaque(opaque).takeUnretainedValue()
+        context.owner?.deliver(context: context, kind: Int(kind), x: x, y: y, timestampMs: timestampMs)
+    }
+
+    func deliver(context: Context, kind: Int, x: Double, y: Double, timestampMs: Int64) {
         let event: UserInputEvent
         switch kind {
-        case 0:
-            event = .escapePressed(Date(timeIntervalSince1970: Double(timestampMs) / 1000))
-        case 1:
-            event = .mouseMoved
-        case 2:
-            event = .mouseClicked
-        case 3:
-            event = .keyPressed
-        default:
-            return
+        case 0: event = .escapePressed(Date(timeIntervalSince1970: Double(timestampMs) / 1000))
+        case 1: event = .mouseMoved
+        case 2: event = .mouseClicked
+        case 3: event = .keyPressed
+        // Scrolling is pointer activity, never assent or a synthetic click.
+        case 4: event = .mouseMoved
+        default: return
         }
-        // Click coordinates matter for overlay filtering; keyboard and
-        // escape events carry no meaningful point.
-        let point: Point? = (kind == 1 || kind == 2) ? Point(x: x, y: y) : nil
-        // Copy under the lock, yield outside it: a slow subscriber must
-        // never stall the hook thread.
-        let (activities, points) = lock.withLock {
-            (Array(activityContinuations.values), Array(pointContinuations.values))
+        let point: Point? = (kind == 1 || kind == 2 || kind == 4) ? Point(x: x, y: y) : nil
+        let sinks = lock.withLock { () -> ([AsyncStream<UserInputEvent>.Continuation],
+                                          [AsyncStream<(UserInputEvent, Point?)>.Continuation]) in
+            guard expected === context else { return ([], []) }
+            // Escape keeps the established Esc×2 semantics. Pointer movement
+            // keeps the existing filtered asynchronous interrupt path; this
+            // avoids classifying the driver's own SetCursorPos as a takeover.
+            if (2...4).contains(kind), revision < UInt64.max { revision += 1 }
+            return (Array(activityContinuations.values), Array(pointContinuations.values))
         }
-        for continuation in activities {
-            continuation.yield(event)
-        }
-        for continuation in points {
-            continuation.yield((event, point))
-        }
+        for sink in sinks.0 { sink.yield(event) }
+        for sink in sinks.1 { sink.yield((event, point)) }
     }
 
-    private func removeActivity(_ id: Foundation.UUID) {
-        let shouldStop = lock.withLock { () -> Bool in
-            activityContinuations.removeValue(forKey: id)
-            return hookHandle != nil && activityContinuations.isEmpty && pointContinuations.isEmpty
+    private func remove(_ id: Foundation.UUID, point: Bool) {
+        let retired = lock.withLock { () -> Watch? in
+            if point { pointContinuations.removeValue(forKey: id) }
+            else { activityContinuations.removeValue(forKey: id) }
+            return detachIfUnusedLocked()
         }
-        if shouldStop { stopHooks() }
+        if let retired { retireLater(retired) }
     }
 
-    private func removePoint(_ id: Foundation.UUID) {
-        let shouldStop = lock.withLock { () -> Bool in
-            pointContinuations.removeValue(forKey: id)
-            return hookHandle != nil && activityContinuations.isEmpty && pointContinuations.isEmpty
-        }
-        if shouldStop { stopHooks() }
+    private func detachIfUnusedLocked() -> Watch? {
+        guard !hasDemandLocked else { return nil }
+        expected = nil
+        defer { watch = nil }
+        return watch
     }
 
-    private func stopHooks() {
-        let handle: UnsafeMutableRawPointer? = lock.withLock {
-            let current = hookHandle
-            hookHandle = nil
-            return current
-        }
-        if let handle {
-            lumiere_win_hooks_stop(handle)
-        }
-        let retained: UnsafeMutableRawPointer? = lock.withLock {
-            let current = retainedSelf
-            retainedSelf = nil
-            return current
-        }
-        if let retained {
-            Unmanaged<WindowsUserActivityHub>.fromOpaque(retained).release()
+    private func retireLater(_ retired: Watch) {
+        // Never join the hook thread from a continuation running on that
+        // thread. Capture this exact watcher, not a mutable hub-wide handle.
+        let stop = retire
+        DispatchQueue.global(qos: .utility).async {
+            withExtendedLifetime(retired.context) { stop(retired.handle) }
         }
     }
 }
@@ -204,13 +301,29 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
 
     public func execute(_ primitive: InputPrimitive) async throws {
         try verifyBoundary()
+        try Task.checkCancellation()
+        let receipt = try hub.beginDispatch()
+        defer { hub.endDispatch() }
         try hostPolicy.authorize(pointer: false)
-        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag, hostPolicy, verifyBoundary] operation in
+        try hub.verify(receipt)
+        try await Self.dispatchCancellable(primitive, beforeVolumeKey: beforeVolumeKey) { [agentTag, hostPolicy, verifyBoundary, hub] operation in
             try Self.executeSync(operation, agentTag: agentTag, hostPolicy: hostPolicy, verify: {
                 try verifyBoundary()
                 try Task.checkCancellation()
+                try hub.verify(receipt)
             })
         }
+    }
+
+    /// The exact per-session driver supplies the same boundary and existing
+    /// watcher as its physical input. Only the known-folder route borrows it.
+    func borrowKnownFolderLease() throws -> WindowsInputActionLease {
+        try hub.beginActionLease(verifyBoundary: verifyBoundary)
+    }
+
+    /// Only the scoped typed UIA transaction borrows this exact session hub.
+    func borrowTypedActionLease() throws -> WindowsInputActionLease {
+        try hub.beginActionLease(verifyBoundary: verifyBoundary)
     }
 
     /// Also used by synthetic tests without touching the actual Windows keyboard or mouse.
@@ -239,7 +352,12 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// Classic CLI final dispatch: after an async guide/approval, verify again directly before native input.
     /// The CLI does not use a volume-ducking callback. The desktop runtime retains its own audio lifecycle.
     public func executeChecked(_ primitive: InputPrimitive, verify: () throws -> Void) throws {
-        try Self.executeSync(primitive, agentTag: agentTag, hostPolicy: hostPolicy, verify: { [verifyBoundary] in
+        // Acquire only for actual dispatch (invalid inputs have no native side effects).
+        var ticket: WindowsInputDispatchReceipt?
+        defer { if ticket != nil { hub.endDispatch() } }
+        try Self.executeSync(primitive, agentTag: agentTag, hostPolicy: hostPolicy, interlock: {
+            if let ticket { try hub.verify(ticket) } else { ticket = try hub.beginDispatch() }
+        }, verify: { [verifyBoundary] in
             try verifyBoundary()
             try verify()
         })
@@ -251,11 +369,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0,
-                            hostPolicy: WindowsInputHostPolicy = .requiresHost, verify: () throws -> Void = {}) throws {
+                            hostPolicy: WindowsInputHostPolicy = .requiresHost, interlock: () throws -> Void = {},
+                            verify: () throws -> Void = {}) throws {
         func authorize(pointer: Bool, at point: Point? = nil) throws {
             try verify()
+            try interlock()
             try hostPolicy.authorize(pointer: pointer, at: point)
             try verify()
+            try interlock()
         }
         try verify()
         switch primitive {
@@ -273,9 +394,13 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             try authorize(pointer: true, at: point)
             try send([mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag)])
         case let .click(button, at: point, count):
+            guard count > 0 else { throw InputDispatchRefusal.noEventsAccepted }
             try authorize(pointer: true, at: point)
             try move(to: point)
-            for _ in 0..<max(1, count) {
+            // Each batch is the originally requested click, never a retry. If
+            // an earlier one was accepted, a later refusal/cancellation cannot
+            // be reported as though nothing was sent.
+            try NativeInputBatchReceipt.executeRequestedBatches(count: count) {
                 try authorize(pointer: true, at: point)
                 try send([
                     mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag),
@@ -284,13 +409,17 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
         case let .scroll(at: point, dx, dy):
             guard dx.isFinite, dy.isFinite else { throw LumiereError.invalidInput("Non-finite scroll distance") }
-            try authorize(pointer: true, at: point)
-            try move(to: point)
             let vertical = wheelDeltas(dy)
             let horizontal = wheelDeltas(-dx)
             let inputs = vertical.map { mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: $0, agentTag: agentTag) }
                 + horizontal.map { mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: $0, agentTag: agentTag) }
-            if !inputs.isEmpty { try authorize(pointer: true, at: point); try send(inputs) }
+            // A sub-notch/zero request must not move the pointer and then
+            // appear to have caused a scroll without any native wheel event.
+            guard !inputs.isEmpty else { throw InputDispatchRefusal.noEventsAccepted }
+            try authorize(pointer: true, at: point)
+            try move(to: point)
+            try authorize(pointer: true, at: point)
+            try send(inputs)
         case let .press(combo):
             guard !UnverifiedUndoPolicy.isShortcut(combo) else { throw InputDispatchRefusal.unverifiedUndo }
             if putsAway(combo) {
@@ -320,6 +449,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                       owner != DWORD(GetCurrentProcessId()), GetForegroundWindow() == current.handle
                       else { throw InputDispatchRefusal.windowChanged }
                 try verify()
+                try interlock()
                 guard ShowWindowAsync(current.handle, SW_MINIMIZE) else {
                     throw LumiereError.system(operation: "input.minimizeWindow", code: lastWin32Error())
                 }
@@ -369,9 +499,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// These are counts of INPUT events, not Swift characters or proof that a field kept the text.
     /// Never derive a suffix or emit synthetic recovery keys from a partial UTF-16 batch.
     static func checkTextDispatch(requested: Int, accepted: UInt32) throws {
-        guard requested > 0 else { throw TextInsertionError.inputRefused }
-        if accepted == 0 { throw TextInsertionError.inputRefused }
-        guard UInt64(accepted) == UInt64(requested) else { throw TextInsertionError.effectUnconfirmed }
+        try NativeInputBatchReceipt.requireComplete(requested: requested, accepted: accepted, text: true)
     }
 
     private static func send(_ inputs: [INPUT], text: Bool = false) throws {
@@ -381,13 +509,11 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         let sent = inputs.withUnsafeMutableBufferPointer { buffer in
             SendInput(UINT(count), buffer.baseAddress, Int32(MemoryLayout<INPUT>.size))
         }
-        if text {
-            try checkTextDispatch(requested: count, accepted: sent)
-            return
-        }
-        guard sent == UINT(inputs.count) else {
-            throw LumiereError.system(operation: "input.sendInput", code: lastWin32Error())
-        }
+        try NativeInputBatchReceipt.requireComplete(requested: count, accepted: sent, text: text)
+        // Receipt of events, not proof of the intended application effect.
+        // Never synthesize a missing suffix or release keys/buttons guessed
+        // from the count. Only the known held-drag cleanup may release its own.
+
     }
 
     private static func mouseInput(flags: DWORD, data: Int32 = 0, agentTag: UInt = 0) -> INPUT {

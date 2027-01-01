@@ -28,7 +28,7 @@ public struct WindowsVisionConnection {
             guard keyVariable == nil else {
                 throw LumiereError.invalidInput("Local CLI models do not accept --api-key-env.")
             }
-            guard !model.lowercased().hasSuffix(":cloud"), !model.lowercased().hasSuffix("-cloud") else {
+            guard !SessionProviderPolicy.isExplicitCloudModelAlias(model) else {
                 throw LumiereError.invalidInput("Select a local model, not a hosted model alias.")
             }
             self.endpoint = local

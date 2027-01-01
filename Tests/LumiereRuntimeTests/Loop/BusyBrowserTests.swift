@@ -22,7 +22,7 @@ struct BusyBrowserTests {
 
     private static func harness(_ observer: FakeObserver) -> LoopTestHarness {
         let engine = TurnRouterEngine()
-        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [-1]), preferencesStore: InMemoryConfirmationPreferencesStore())
         return LoopTestHarness(
             observer: observer,
             router: FakeTurnRouter(routeHandler: { try await engine.route(transcript: $0, context: $1) },

@@ -1,0 +1,43 @@
+// The runner substitutes one method from the production Windows screen source.
+// Stub geometry/fallback isolate only native-result adoption and MIME routing.
+import Foundation
+import CWinNative
+import WicFixtureCounters
+
+private enum CaptureFormat { case png, jpeg(quality: Double) }
+private enum WindowsCaptureGate: Error { case unavailable }
+private struct WindowsPixelFootprint {
+    var fitsNativeCaptureBudget: Bool { true }
+    var byteCount: Int { 4 }
+    init?(width: Int, height: Int, originX: Int32, originY: Int32) {}
+}
+private enum PNGEncoder {
+    static func encodeRGBA(width: Int, height: Int, rgba: [UInt8]) -> Data? {
+        // Distinct marker, NOT a codec. Real fallback regression tests are separate.
+        Data([0xA1,0xB2,0xC3])
+    }
+}
+private enum Bridge {
+    // INJECT_PRODUCTION_ENCODE_METHOD
+    @inline(never) static func exercise(_ mode: Int32, jpeg: Bool) throws {
+        let (data, mime) = try encode(rgba: [0x18,0x18,0x1C,0xFF], width: 1, height: 1,
+                                      format: jpeg ? .jpeg(quality: 0.55) : .png)
+        if mode == 0 || mode == 5 {
+            let count = mode == 5 ? 7 : 513
+            let expected = Data((0..<count).map { UInt8(truncatingIfNeeded: ($0*131)^($0>>5)) })
+            precondition(data == expected && mime == (jpeg ? "image/jpeg" : "image/png"))
+        } else {
+            precondition(data == Data([0xA1,0xB2,0xC3]) && mime == "image/png")
+        }
+        withExtendedLifetime(data) {}
+    }
+}
+for mode: Int32 in 0...5 {
+    for jpeg in [false,true] {
+        fixture_set_mode(mode)
+        try Bridge.exercise(mode, jpeg: jpeg)
+        let expected: Int32 = mode == 3 ? 0 : 1
+        precondition(fixture_allocations() == expected && fixture_frees() == expected)
+    }
+}
+print("Real Swift encode bridge + simulated C encoder: 12/12 exact MIME, payload and malloc/free paths. No WIC.")

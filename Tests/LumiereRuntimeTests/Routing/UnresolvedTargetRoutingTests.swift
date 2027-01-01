@@ -65,7 +65,7 @@ struct UnresolvedTargetRoutingTests {
         #expect(fast.reason == .unresolvedTarget, "reason=\(String(describing: fast.reason)) route=\(fast.route)")
 
         let decision = NotForMeDecision()
-        let router = TurnRouterEngine(decisionProvider: decision, generator: textModel())
+        let router = TurnRouterEngine(decisionProvider: decision, generator: textModel()).usingImmediateFixtureModelClock()
         let routed = try await router.route(
             transcript: typed(text),
             snapshot: notesSnapshot(),

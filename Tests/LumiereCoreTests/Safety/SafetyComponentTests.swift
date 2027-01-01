@@ -227,12 +227,12 @@ import LumiereTestSupport
     #expect(output.report.categories.contains(.secureFieldValue))
 }
 
-@Test func privacyRedactorStrictModeRedactsEmailAndPlansImageMasks() {
+@Test func privacyRedactorStrictModeRedactsEmailAndPlansImageMasks() throws {
     var configuration = PrivacyRedactionConfiguration.default
     configuration.strictMode = true
     let redactor = PrivacyRedactor(configuration: configuration)
     let frame = Rect(x: 0.1, y: 0.2, width: 0.3, height: 0.05)
-    let plan = redactor.planImageRedactions([
+    let plan = try redactor.planImageRedactions([
         RecognizedTextRegion(text: "contact ana@example.com", frame: frame),
         RecognizedTextRegion(text: "ordinary text", frame: Rect(x: 0, y: 0, width: 1, height: 1)),
     ])

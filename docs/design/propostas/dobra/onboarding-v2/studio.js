@@ -60,9 +60,9 @@ function preferences(){
  else if(phase==='page'){if(step===2){water(time);wake()}drawLens(X,Y,PW,PH,43*unit)}
 }
 $('#theme').onclick=()=>{dark=!dark;preferences()}
-$('#opaque').onclick=()=>{opaque=!opaque;preferences();notify(opaque?'Transparência reduzida':'Transparência ativada')}
-$('#still').onclick=()=>{reduced=!reduced;preferences();notify(reduced?'Movimento reduzido':'Movimento ativado')}
-$('#audio').onclick=()=>{sound=!sound;if(sound){audio??=new AudioContext();audio.resume();tone(620)}else audio?.suspend();style();notify(sound?'Som ativado':'Som desligado')}
+$('#opaque').onclick=()=>{opaque=!opaque;preferences();notify(opaque?'Transparency reduced':'Transparency enabled')}
+$('#still').onclick=()=>{reduced=!reduced;preferences();notify(reduced?'Motion reduced':'Motion enabled')}
+$('#audio').onclick=()=>{sound=!sound;if(sound){audio??=new AudioContext();audio.resume();tone(620)}else audio?.suspend();style();notify(sound?'Sound on':'Sound off')}
 motionMedia.onchange=e=>{reduced=e.matches;preferences()}
 opacityMedia.onchange=e=>{opaque=e.matches;preferences()}
 window.addEventListener('resize',()=>{measure();if(phase==='page')position();wake()})
@@ -197,13 +197,13 @@ function reset(){
  provider=new Set(['Apple Speech']);shortcut='Option+Space'
 }
 const copy=[
- ['welcome','Bem-vindo ao<br>Lumiere.','Fale ou digite um pedido. O Lumiere vê sua tela e age por você.','Começar'],
- ['permissions','Permissões','Você escolhe os acessos. Os três primeiros permitem ver a tela, agir e parar na hora.','Continuar'],
- ['voice','Sua voz.','Escolha como transformar fala em texto. Você também pode digitar.','Salvar voz','Pular por enquanto'],
- ['providers','Provedores<br>e chaves','Escolha quem decide, escreve e fala. Para decidir, use uma chave ou siga no modo local.','Continuar','Usar só modo local'],
- ['shortcut','Atalho','Pressione as teclas para experimentar como chamar e parar o Lumiere.','Ir ao teste'],
- ['demo','Teste final','Veja a Dobra abrir a Calculadora e fazer uma conta. Tudo aqui é uma simulação local.','Concluir'],
- ['finish','Tudo pronto.','Chame o Lumiere pelo atalho ou pela barra de menus.','Fechar']
+ ['welcome','Welcome to<br>Lumiere.','Speak or type a request. Lumiere can see your screen and act for you.','Get started'],
+ ['permissions','Permissions','You choose what to allow. The first three permissions let Lumiere see the screen, act and stop immediately.','Continue'],
+ ['voice','Your voice.','Choose how to turn speech into text. You can also type.','Save voice','Skip for now'],
+ ['providers','Providers<br>and keys','Choose which providers make decisions, write and speak. Use a key for decisions or continue in local mode.','Continue','Use local mode only'],
+ ['shortcut','Shortcut','Try the keys to open and stop Lumiere.','Go to test'],
+ ['demo','Final test','Watch Dobra open Calculator and do a calculation. Everything here is a local simulation.','Finish'],
+ ['finish','All set.','Open Lumiere with the shortcut or from the menu bar.','Close']
 ]
 function valid(){go.disabled=[false,![0,1,2].every(i=>grants.has(i)),voice<0,!groups[0].some(s=>provider.has(s)),!shortcut,tested!==true,false][step]}
 function show(i,initial=false){
@@ -229,10 +229,10 @@ function show(i,initial=false){
  const story=$('.story'),art=$('.exhibit')
  page.scrollTop=0
  $('#go span').textContent=primary;later.textContent=skip||'';later.hidden=!skip;prev.hidden=i===0||i===6
- hint.innerHTML=i===0?'<kbd>esc</kbd><kbd>esc</kbd>&nbsp; para interromper':i===6?'Na barra de menus':i===5?'Teste simulado':''
+ hint.innerHTML=i===0?'<kbd>esc</kbd><kbd>esc</kbd>&nbsp; to stop':i===6?'In the menu bar':i===5?'Simulated test':''
  const n=i
  all('#progress i').forEach((dot,k)=>dot.className=(k<=n?'lit ':'')+(k===n?'here':''))
- $('#progress').setAttribute('aria-label','Etapa '+(n+1)+' de 7')
+ $('#progress').setAttribute('aria-label','Step '+(n+1)+' of 7')
  ;[welcome,permissions,voices,directory,keys,demo,finish][i](story,art)
  valid()
  if(!initial){
@@ -248,10 +248,10 @@ go.onclick=()=>step===6?play(true):show(step+1)
 prev.onclick=()=>show(step-1)
 later.onclick=()=>show(step+1)
 function welcome(story,art){
- story.insertAdjacentHTML('beforeend','<small>Ações de risco sempre pedem confirmação.</small>')
+ story.insertAdjacentHTML('beforeend','<small>Risky actions always require confirmation.</small>')
  const day=(weekday,number)=>'<div class="date"><div>'+weekday+'</div><b>'+number+'</b></div>'
- art.innerHTML='<div class="calendar">'+day('SEX','19')+day('QUI','18')+'</div><div class="clock">'+'<i></i>'.repeat(60)+'<b class="hour"></b><b class="minute"></b></div><div class="command"><svg><use href="#dobra"/></svg>Mude para sexta, às 10h</div>'+cursor
- art.setAttribute('role','img');art.setAttribute('aria-label','O cursor muda a data de quinta para sexta, às dez horas.')
+ art.innerHTML='<div class="calendar">'+day('FRI','19')+day('THU','18')+'</div><div class="clock">'+'<i></i>'.repeat(60)+'<b class="hour"></b><b class="minute"></b></div><div class="command"><svg><use href="#dobra"/></svg>Move it to Friday at 10 a.m.</div>'+cursor
+ art.setAttribute('role','img');art.setAttribute('aria-label','The cursor moves the date from Thursday to Friday at 10 a.m.')
  all('.clock i').forEach((el,i)=>el.style.transform='rotate('+i*6+'deg)')
  const flip=$('.date:last-child'),hour=$('.hour'),arrow=$('.cursor')
  if(reduced){flip.hidden=true;hour.style.transform='rotate(120deg)';arrow.style.transform='translate(-62px,30px)';return}
@@ -270,11 +270,11 @@ function welcome(story,art){
  })
 }
 const permissionData=[
- ['Acessibilidade','Ler campos e clicar em botões.','M4 7l8 2 8-2M12 9v5m-5 7 5-7 5 7M10 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
- ['Gravação de Tela','Ver o contexto do pedido.','M3 5h18v12H3zM8 20h8M12 17v3'],
- ['Monitoramento de Entrada','Detectar Esc, mouse e teclado.','M2 6h20v12H2zM6 10h1m4 0h1m4 0h1M8 14h8'],
- ['Microfone','Opcional · ouvir comandos.','M9 5a3 3 0 1 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v3'],
- ['Reconhecimento de Fala','Opcional · transcrever no Mac.','M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4']
+ ['Accessibility','Read fields and click buttons.','M4 7l8 2 8-2M12 9v5m-5 7 5-7 5 7M10 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0'],
+ ['Screen Recording','See the context for your request.','M3 5h18v12H3zM8 20h8M12 17v3'],
+ ['Input Monitoring','Detect Escape, mouse and keyboard input.','M2 6h20v12H2zM6 10h1m4 0h1m4 0h1M8 14h8'],
+ ['Microphone','Optional · listen for commands.','M9 5a3 3 0 1 1 6 0v6a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v3'],
+ ['Speech Recognition','Optional · transcribe on your Mac.','M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4']
 ]
 function permissions(story,art){
  story.insertAdjacentHTML('beforeend','<div class="rings"><svg viewBox="0 0 120 120" aria-hidden="true"></svg><strong></strong></div>')
@@ -284,13 +284,13 @@ function permissions(story,art){
  }
  function paint(row,i){
   const [name,purpose,path]=permissionData[i],granted=grants.has(i)
-  row.innerHTML='<div class="seal '+(granted?'granted':'')+'">'+(granted?check:icon(path))+'</div><div class="stretch"><b>'+name+'</b><small>'+purpose+'</small></div>'+(granted?'<b class="ok">Concedida</b>':'<button class="link" aria-label="Abrir Ajustes · '+name+'">Abrir Ajustes</button><button aria-label="Solicitar '+name+'">Solicitar</button>')
+  row.innerHTML='<div class="seal '+(granted?'granted':'')+'">'+(granted?check:icon(path))+'</div><div class="stretch"><b>'+name+'</b><small>'+purpose+'</small></div>'+(granted?'<b class="ok">Granted</b>':'<button class="link" aria-label="Open Settings · '+name+'">Open Settings</button><button aria-label="Request '+name+'">Request</button>')
   row.querySelectorAll('button').forEach(b=>b.onclick=()=>{
    grants.add(i);paint(row,i);dial();valid();ripple()
    tone(495+grants.size*72,.026,.26,1.31)
    tween(row.querySelector('.seal'),[{transform:'scale(.35)',boxShadow:'0 0 0 25px #48d79955'},{transform:'scale(1.28)',offset:.6},{transform:'none',boxShadow:'0 0 0 0 #48d79900'}],510)
    tween($('.rings svg circle:nth-child('+(i+1)+')'),[{strokeDasharray:'0 305'},{strokeDasharray:'49 255'}],430)
-   notify(name+' · acesso simulado')
+   notify(name+' · simulated access')
    ;(row.nextElementSibling?.querySelector('button')||go).focus()
   })
  }
@@ -323,7 +323,7 @@ function refreshDownload(){
   $('.bar').setAttribute('aria-valuenow',Math.floor(download*100))
   $('#percent').textContent=Math.floor(download*100)+'%';$('.bar i').style.width=(download*100)+'%';return
  }
- $('#package').innerHTML='<div class="stretch"><b>Parakeet Ultra</b>'+(loading?'<div class="bar" role="progressbar" aria-label="Download simulado do Parakeet" aria-valuenow="0"><i></i></div><small id="percent">0%</small>':'<small>'+(ready?'Pronto para usar':'Transcrição local · português')+'</small>')+'</div><button>'+(ready?(voice===1?'Selecionado':'Usar'):loading?'Cancelar':'Baixar (630 MB)')+'</button>'
+ $('#package').innerHTML='<div class="stretch"><b>Parakeet Ultra</b>'+(loading?'<div class="bar" role="progressbar" aria-label="Simulated Parakeet download" aria-valuenow="0"><i></i></div><small id="percent">0%</small>':'<small>'+(ready?'Ready to use':'Local transcription · Portuguese')+'</small>')+'</div><button>'+(ready?(voice===1?'Selected':'Use'):loading?'Cancel':'Download (630 MB)')+'</button>'
  if(refocus)$('#package button').focus()
  $('#package button').onclick=()=>{
   if(ready){voice=1;voices($('.story'),$('.exhibit'));valid();$('#package button').focus();return}
@@ -332,30 +332,30 @@ function refreshDownload(){
 }
 function voices(story,art){
  if(!$('#listen')){
-  story.insertAdjacentHTML('beforeend','<button id="listen"></button><small>Simulação local. Nenhum áudio é gravado ou enviado.</small>')
+  story.insertAdjacentHTML('beforeend','<button id="listen"></button><small>Local simulation. No audio is recorded or sent.</small>')
   $('#listen').onclick=()=>{
-   if(!grants.has(3)){notify('Ative o microfone na etapa Permissões');return}
-   voiceLive=!voiceLive;$('#listen').textContent=voiceLive?'Parar teste':'Experimentar a voz';water(0);wake()
+   if(!grants.has(3)){notify('Enable the microphone in the Permissions step');return}
+   voiceLive=!voiceLive;$('#listen').textContent=voiceLive?'Stop test':'Try voice';water(0);wake()
   }
-  $('#listen').textContent='Experimentar a voz'
+  $('#listen').textContent='Try voice'
  }
- const row=(i,name,desc)=>'<div class="row"><div class="stretch"><b>'+name+'</b><small>'+desc+'</small></div><button data-voice="'+i+'">'+(voice===i?'Selecionado':'Usar')+'</button></div>'
- art.innerHTML='<canvas class="aqua" width="920" height="248" aria-label="Onda de voz simulada"></canvas>'+row(0,'Apple Speech','No Mac · recomendado')+'<div class="row" id="package"></div>'+row(2,'Nuvem','Com sua chave de API')+'<div class="row"><div class="stretch">Modo silencioso</div><button class="toggle" aria-label="Modo silencioso" aria-pressed="'+muted+'"></button></div><small>Parakeet Ultra · FluidInference / Moondream / NVIDIA · CC BY 4.0</small>'
+ const row=(i,name,desc)=>'<div class="row"><div class="stretch"><b>'+name+'</b><small>'+desc+'</small></div><button data-voice="'+i+'">'+(voice===i?'Selected':'Use')+'</button></div>'
+ art.innerHTML='<canvas class="aqua" width="920" height="248" aria-label="Simulated voice waveform"></canvas>'+row(0,'Apple Speech','On Mac · recommended')+'<div class="row" id="package"></div>'+row(2,'Cloud','With your API key')+'<div class="row"><div class="stretch">Silent mode</div><button class="toggle" aria-label="Silent mode" aria-pressed="'+muted+'"></button></div><small>Parakeet Ultra · FluidInference / Moondream / NVIDIA · CC BY 4.0</small>'
  all('[data-voice]').forEach(b=>b.onclick=()=>{voice=+b.dataset.voice;voices(story,art);valid();all('[data-voice]').find(k=>+k.dataset.voice===voice).focus();tone(570)})
  $('.toggle').onclick=e=>{muted=!muted;e.currentTarget.setAttribute('aria-pressed',muted)}
  refreshDownload();water(0)
 }
 const drafts=new Map()
-const roles=['Decisão','Texto','Voz']
+const roles=['Decision','Text','Voice']
 const grip='<svg viewBox="0 0 16 20">'+[4,10,16].map(y=>'<circle cx="5" cy="'+y+'" r="1.6"/><circle cx="11" cy="'+y+'" r="1.6"/>').join('')+'</svg>'
 function directory(story,art){
- if(!$('.explain'))story.insertAdjacentHTML('beforeend','<small class="explain">Os provedores podem receber texto e imagens da tela. Aqui, toda chave e conexão é simulada.</small>')
+ if(!$('.explain'))story.insertAdjacentHTML('beforeend','<small class="explain">Providers may receive text and screen images. All keys and connections here are simulated.</small>')
  const list=groups[role]
- art.innerHTML='<div class="options"><div class="rail">'+roles.map((r,i)=>'<button aria-pressed="'+(i===role)+'">'+r+'</button>').join('')+'</div><button class="circle" aria-label="Adicionar provedor">+</button></div><div id="list"></div>'
+ art.innerHTML='<div class="options"><div class="rail">'+roles.map((r,i)=>'<button aria-pressed="'+(i===role)+'">'+r+'</button>').join('')+'</div><button class="circle" aria-label="Add provider">+</button></div><div id="list"></div>'
  all('.rail button').forEach((b,i)=>b.onclick=()=>{role=i;directory(story,art);all('.rail button')[i].focus();ripple()})
  $('.options .circle').onclick=()=>{
-  const names=['QuebraGalho','QuebraGalho (Anthropic)','Compatível com OpenAI','Compatível com Anthropic']
-  $('#list').innerHTML='<div class="catalog">'+names.map(n=>'<button>'+n+'</button>').join('')+'<button class="link">Cancelar</button></div>'
+  const names=['QuebraGalho','QuebraGalho (Anthropic)','Compatible with OpenAI','Compatible with Anthropic']
+  $('#list').innerHTML='<div class="catalog">'+names.map(n=>'<button>'+n+'</button>').join('')+'<button class="link">Cancel</button></div>'
   $('.catalog button').focus()
   all('.catalog button').forEach((b,i)=>b.onclick=()=>{
    if(i===4){directory(story,art);$('.options .circle').focus()}
@@ -363,8 +363,8 @@ function directory(story,art){
   })
  }
  function edit(name,add=false){
-  const saved=drafts.get(name),kind=saved?.kind??name,custom=kind.startsWith('Compatível')
-  $('#list').innerHTML='<div class="row"><b class="stretch">'+kind+'</b><button id="cancel">Voltar à lista</button></div><div class="form">'+(custom?'<div class="flex"><input id="customName" maxlength="36" placeholder="Nome" aria-label="Nome"><input id="address" placeholder="Endereço da API" aria-label="Endereço da API"></div>':'')+'<div class="flex"><input readonly value="Chave de demonstração" aria-label="Chave de demonstração"><button id="models">Modelos</button></div><div class="choices flex"></div><div class="flex"><button id="save">Salvar</button><button id="probe">Testar conexão</button></div>'+(name==='Jev 1.16'?'<button id="paid" class="link">Testar com chamada real (pode custar centavos)</button>':'')+'</div>'
+  const saved=drafts.get(name),kind=saved?.kind??name,custom=kind.startsWith('Compatible')
+  $('#list').innerHTML='<div class="row"><b class="stretch">'+kind+'</b><button id="cancel">Back to list</button></div><div class="form">'+(custom?'<div class="flex"><input id="customName" maxlength="36" placeholder="Name" aria-label="Name"><input id="address" placeholder="API address" aria-label="API address"></div>':'')+'<div class="flex"><input readonly value="Demo key" aria-label="Demo key"><button id="models">Models</button></div><div class="choices flex"></div><div class="flex"><button id="save">Save</button><button id="probe">Test connection</button></div>'+(name==='Jev 1.16'?'<button id="paid" class="link">Test with a real call (may incur a small charge)</button>':'')+'</div>'
   if(custom){
    $('#customName').value=saved?name:''
    $('#address').value=saved?.address??''
@@ -372,34 +372,34 @@ function directory(story,art){
   if(saved)$('#models').textContent=saved.model
   ;($('#customName')||$('#models')).focus()
   $('#models').onclick=()=>{
-   $('.choices').innerHTML='<button>Modelo A</button><button>Modelo B</button>'
+   $('.choices').innerHTML='<button>Model A</button><button>Model B</button>'
    all('.choices button').forEach(b=>b.onclick=()=>{$('#models').textContent=b.textContent;$('.choices').replaceChildren();$('#models').focus()})
   }
   $('#save').onclick=()=>{
    const label=custom?$('#customName').value.trim()||kind:name
-   if(custom&&(add||label!==name)&&groups.flat().includes(label)){notify('Escolha outro nome');return}
+   if(custom&&(add||label!==name)&&groups.flat().includes(label)){notify('Choose another name');return}
    if(add){role=1;if(!groups[1].includes(label))groups[1].push(label)}
    else if(name!==label){list[list.indexOf(name)]=label;drafts.delete(name);provider.delete(name)}
    drafts.set(label,{kind,address:$('#address')?.value,model:$('#models').textContent})
-   provider.add(label);directory(story,art);valid();all('.edit')[groups[role].indexOf(label)].focus();notify('Configuração simulada');tone(660)
+   provider.add(label);directory(story,art);valid();all('.edit')[groups[role].indexOf(label)].focus();notify('Simulated configuration');tone(660)
   }
   $('#cancel').onclick=()=>{directory(story,art);$('.options .circle').focus()}
-  $('#probe').onclick=()=>notify('Configuração local verificada · simulação')
-  if($('#paid'))$('#paid').onclick=()=>notify('Simulação offline · nenhuma cobrança')
+  $('#probe').onclick=()=>notify('Local configuration verified · simulation')
+  if($('#paid'))$('#paid').onclick=()=>notify('Offline simulation · no charge')
  }
  function move(from,to){
   to=clamp(to,0,list.length-1)
   list.splice(to,0,list.splice(from,1)[0]);directory(story,art)
   const row=all('#list .row')[to];row.querySelector('.grip').focus()
-  notify(list[to]+' · '+(to?'Reserva '+to:'Principal'))
+  notify(list[to]+' · '+(to?'Fallback '+to:'Primary'))
   tween(row,[{transform:'translateY('+(from-to)*65+'px)'},{transform:'none'}])
  }
  list.forEach((name,index)=>{
   const row=document.createElement('div');row.className='row'
-  row.innerHTML='<button class="grip" aria-label="Ordenar">'+grip+'</button><div class="stretch"><b></b><small>'+(index?'Reserva '+index:'Principal')+'</small></div>'+(provider.has(name)?'<b class="ok">Pronto</b>':'<small>Falta a chave</small>')+'<button class="edit">Configurar</button>'
+  row.innerHTML='<button class="grip" aria-label="Reorder">'+grip+'</button><div class="stretch"><b></b><small>'+(index?'Fallback '+index:'Primary')+'</small></div>'+(provider.has(name)?'<b class="ok">Ready</b>':'<small>Key required</small>')+'<button class="edit">Configure</button>'
   row.querySelector('b').textContent=name
-  row.querySelector('.grip').setAttribute('aria-label','Ordenar '+name)
-  row.querySelector('.edit').setAttribute('aria-label','Configurar '+name)
+  row.querySelector('.grip').setAttribute('aria-label','Reorder '+name)
+  row.querySelector('.edit').setAttribute('aria-label','Configure '+name)
   row.querySelector('.edit').onclick=()=>edit(name)
   const handle=row.querySelector('.grip')
   handle.onkeydown=e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();move(index,index+(e.key==='ArrowUp'?-1:1))}}
@@ -410,7 +410,7 @@ function directory(story,art){
   }
   $('#list').append(row)
  })
- $('#list').insertAdjacentHTML('beforeend','<small>Arraste pela alça ou use as setas para mudar a ordem.</small>')
+ $('#list').insertAdjacentHTML('beforeend','<small>Drag the handle or use the arrow keys to reorder.</small>')
 }
 function press(i,down){
  const cap=all('.key')[i]
@@ -419,13 +419,13 @@ function press(i,down){
  if(down)tone(i?220:310,.031,.09,.62)
 }
 function keys(story,art){
- art.innerHTML='<div class="keys"><button class="key" aria-label="Option">⌥</button><button class="key space">Espaço</button></div><div class="flex"><input id="binding" aria-label="Atalho"><button id="apply">Aplicar</button></div><div class="row"><small>Ativo · <span id="registered"></span></small></div>'
+ art.innerHTML='<div class="keys"><button class="key" aria-label="Option">⌥</button><button class="key space">Space</button></div><div class="flex"><input id="binding" aria-label="Shortcut"><button id="apply">Apply</button></div><div class="row"><small>Active · <span id="registered"></span></small></div>'
  const field=$('#binding');field.value=shortcut
  function apply(){
-  if(!/^(option|control|command)\+(space|[a-z])$/i.test(field.value)){notify('Use Option+Space, Command+V ou Control+B');return}
+  if(!/^(option|control|command)\+(space|[a-z])$/i.test(field.value)){notify('Use Option+Space, Command+V or Control+B');return}
   shortcut=field.value;$('#registered').textContent=shortcut
   const [a,b]=shortcut.toLowerCase().split('+')
-  $('.key').textContent={option:'⌥',control:'⌃',command:'⌘'}[a];$('.space').textContent=b==='space'?'Espaço':b.toUpperCase()
+  $('.key').textContent={option:'⌥',control:'⌃',command:'⌘'}[a];$('.space').textContent=b==='space'?'Space':b.toUpperCase()
   $('.key').setAttribute('aria-label',a);go.disabled=false
  }
  apply();field.oninput=()=>go.disabled=field.value!==shortcut;$('#apply').onclick=apply
@@ -453,8 +453,8 @@ function keyEvent(e,down){
 addEventListener('keydown',e=>keyEvent(e,true));addEventListener('keyup',e=>keyEvent(e,false))
 addEventListener('blur',()=>{press(0,false);press(1,false)})
 function demo(story,art){
- story.insertAdjacentHTML('beforeend','<button id="test">Testar “abre a Calculadora”</button>')
- art.innerHTML='<div class="calc"><output>0</output><div class="pad">'+[...'789÷456×123−0,=+'].map(s=>'<i>'+s+'</i>').join('')+'</div></div>'+cursor
+ story.insertAdjacentHTML('beforeend','<button id="test">Test “open Calculator”</button>')
+ art.innerHTML='<div class="calc"><output>0</output><div class="pad">'+[...'789÷456×123−0.=+'].map(s=>'<i>'+s+'</i>').join('')+'</div></div>'+cursor
  const calc=$('.calc'),arrow=$('.cursor'),output=$('output')
  calc.style.opacity=tested?1:.48;arrow.style.transform='translate(55px,254px)';output.textContent=tested?'42':'0'
  $('#test').onclick=()=>{

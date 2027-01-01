@@ -352,6 +352,11 @@ public enum SpokenMessages: Sendable {
         _ error: Error,
         preferredLanguages: [String] = SpeechLanguage.preferredReplyLanguages()
     ) -> String? {
+        if let cut = error as? GenerationCutOff, cut.cause == .responseCapacityExceeded {
+            return isPortuguese(preferredLanguages)
+                ? "A resposta ultrapassou o limite de segurança e foi interrompida."
+                : "The response exceeded the safety limit and was interrupted."
+        }
         if error is GenerationCutOff || (error as? ChatGPTSubscriptionError) == .cutResponse {
             if isEuropeanPortuguese(preferredLanguages) {
                 return "A resposta do modelo terminou antes de estar completa."

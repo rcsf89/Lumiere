@@ -107,7 +107,7 @@ struct DirectWriteAnyAppTests {
         let writing: [GenerationEvent] = ["Primeira linha\n", "Segunda linha"].map { .textDelta($0) }
             + [.finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 6, total: .zero))]
         let generator = FakeGeneratorProvider(rules: [{ isWritingRequest($0) ? writing : [.textDelta("done\n")] }])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: generator)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: generator).usingImmediateFixtureModelClock()
         let executor = FakeStepExecutor(customHandler: { ActionExecutionResult(step: $0, outcome: .success, duration: .zero) })
         let lines = Lines()
         let coordinator = SessionCoordinator(

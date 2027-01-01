@@ -213,7 +213,15 @@ public struct RoutingContext: Sendable {
 }
 
 /// Routing result produced for a finalized user transcript.
+/// Terminal, local Windows menu metadata only. No target, payload, action,
+/// language, or authority can be recovered from or stored in this descriptor.
+public enum LocalMenuNotice: Equatable, Sendable {
+    case blockedBeforeCommand, effectUnverified
+}
+
 public enum TurnRoute: Sendable {
+    /// The coordinator owns localized UI/speech and reports no action completion.
+    case menuNotice(LocalMenuNotice)
     /// Local FastPath route with deterministic steps and an optional short spoken reply.
     case local(steps: [ActionStep], spokenReply: String? = nil)
     /// Single-batch decision route (e.g., Jev) with resolved steps and an optional spoken reply.
@@ -680,6 +688,26 @@ extension StopOnlyListening {
     }
 }
 
+/// Presentation-only ownership of a specific step's highlight/pointer. A later
+/// step must not inherit marks or a cleanup from an older scope.
+public protocol StepScopedMarkDisplaying: Overlay {
+    func bindVisualMark(_ scope: VisualMarkScope)
+    func endVisualMark(_ scope: VisualMarkScope)
+}
+
+/// A native renderer may bind a queued answer to its originating input gesture.
+public protocol TurnScopedReplyDisplaying: Overlay {
+    func bindReplyTurn(admission: UInt64, generation: UInt64, policy: SessionProviderPolicy?)
+    func showTurnState(state: AgentState, detail: String?, admission: UInt64, generation: UInt64) async
+    func showAnswer(_ text: String, isComplete: Bool, admission: UInt64, generation: UInt64) async
+}
+
+extension TurnScopedReplyDisplaying {
+    public func showTurnState(state: AgentState, detail: String?, admission: UInt64, generation: UInt64) async {
+        await show(state: state, detail: detail)
+    }
+}
+
 /// Voice I/O port consumed by `SessionCoordinator`.
 ///
 /// The `VoicePipeline` conforms directly to this port.
@@ -696,11 +724,17 @@ public protocol VoiceIO: Sendable {
     func stopListening() async
     /// Speaks a short phrase. Must stop cooperatively when cancelled or when `stopSpeaking()` is called.
     func speak(_ text: String, voice: String?, locale: String) async throws
+    /// Production pipelines recheck the presentation ticket after asynchronous preparation.
+    func speak(_ text: String, voice: String?, locale: String, permission: ReplySpeechPermission) async throws
     /// Stops any in-flight speech playback immediately.
     func stopSpeaking() async
 }
 
 extension VoiceIO {
+    public func speak(_ text: String, voice: String?, locale: String, permission: ReplySpeechPermission) async throws {
+        guard permission.isCurrent, !Task.isCancelled else { return }
+        try await speak(text, voice: voice, locale: locale)
+    }
     /// Default error source for conformers that never fail while listening: a stream
     /// that simply never yields, so consumers can subscribe unconditionally.
     public var errors: AsyncStream<LumiereError> {
@@ -713,10 +747,47 @@ protocol ObjectiveVoiceCapture: VoiceIO {
     func startListening(locale: String, format: AudioFormat, captureID: UUID) async throws
 }
 
-extension VoicePipeline: VoiceIO, ObjectiveVoiceCapture {
+/// Local failure provenance only: the opening ID is not a transcript admission,
+/// objective ticket, provider identity or permission to operate a microphone.
+struct VoiceOpeningFailure: Sendable {
+    let openingID: UUID
+    let error: LumiereError
+}
+
+/// The real pipeline can acknowledge the exact opening and stamp its failures.
+/// Legacy/mock VoiceIO errors remain separately supported without this contract.
+protocol OpeningScopedVoiceCapture: ObjectiveVoiceCapture {
+    var openingFailures: AsyncStream<VoiceOpeningFailure> { get }
+    func startScopedListening(locale: String, format: AudioFormat, captureID: UUID?, openingID: UUID) async throws
+    func stopScopedListening(openingID: UUID) async
+}
+
+/// Scope and order for microphone events from a coordinator-owned opening.
+/// The token does not replace transcript authorization or grant an input action.
+struct VoiceOpeningEvent: Sendable {
+    let openingID: UUID
+    let event: VoiceEvent
+}
+
+/// Additive, so legacy/fake ports and the external invocation panel keep their
+/// original VoiceEvent stream. Scoped microphone events use one ordered stream.
+protocol OpeningScopedVoiceEvents: OpeningScopedVoiceCapture {
+    var openingEvents: AsyncStream<VoiceOpeningEvent> { get }
+}
+
+extension VoicePipeline: VoiceIO, ObjectiveVoiceCapture, OpeningScopedVoiceCapture, OpeningScopedVoiceEvents {
     func startListening(locale: String, format: AudioFormat, captureID: UUID) async throws {
         try await start(locale: locale, format: format, captureID: captureID)
-        guard isListeningNow else { throw CancellationError() }
+        guard isListeningForCapture(captureID) else { throw CancellationError() }
+    }
+
+    func startScopedListening(locale: String, format: AudioFormat, captureID: UUID?, openingID: UUID) async throws {
+        try await start(locale: locale, format: format, captureID: captureID, openingID: openingID)
+        guard isListeningForOpening(openingID, captureID: captureID) else { throw CancellationError() }
+    }
+
+    func stopScopedListening(openingID: UUID) async {
+        await stopListeningForOpening(openingID)
     }
 
     public func startListening(locale: String, format: AudioFormat) async throws {

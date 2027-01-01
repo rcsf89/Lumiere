@@ -65,7 +65,10 @@ public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
         while true {
-            if foregroundWindowSummary()?.pid == app.pid { return true }
+            if Task.isCancelled { return false }
+            if let front = foregroundWindow(), app.pid > 0, front.pid == app.pid,
+               let expected = app.bundleID, front.appRef.bundleID == expected,
+               isExactForegroundWindow(.init(pid: front.pid, token: handleValue(front.handle), frame: front.frame)) { return true }
             if clock.now >= deadline { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -246,6 +249,7 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
             return .local(steps: steps, spokenReply: searched ? SpokenMessages.searchedInBrowser() : nil)
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
+        case let .menuNotice(notice, _): return .menuNotice(notice)
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
         // The person invoked the assistant on purpose: a request set aside is
         // answered, never met with silence.
@@ -394,13 +398,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let locale: String
         let vision: Bool
         let providerPolicy: SessionProviderPolicy
+        let replyVoice: VoicePipeline
         let listeningMonitor = WindowsSessionMonitorLifetime()
     }
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
     /// Protects the current claim and revocation. Never held across an await.
     private let sessionLock = NSLock()
-    private let stateLock = NSLock()
+    private let replySpeechGate: ReplySpeechGate
     private var session: SessionCoordinator?
     private var sessionResources: SessionResources?
     private var building: [Foundation.UUID: WindowsSessionBoundary] = [:]
@@ -411,7 +416,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Access only with sessionLock held, alongside the session claim.
     private var settingsChanging: Bool { settingsTests.isSaving }
     private var sessionGeneration: UInt64 = 0
-    private var silentMode: Bool
     /// WTS session availability (lock/disconnect/logoff fence), guarded by
     /// `sessionLock`. Orthogonal to whether a coordinator currently exists:
     /// becoming available again never builds one by itself.
@@ -462,7 +466,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             // No download, model load or microphone access while building the shell.
             self.offlinePortugalDecoder = WindowsWhisperActivation.bundledDecoderIfAvailable()
         }
-        self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
+        self.replySpeechGate = uiHost?.replySpeechGate ?? ReplySpeechGate(textOnly: UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey))
 
         let hostPolicy: WindowsInputHostPolicy = uiHost == nil ? .headless : .requiresHost
         let gate = WindowsAssemblySessionGate()
@@ -542,6 +546,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard snapshot.available, (admission?.isCurrent ?? true),
               sessionGate.acceptsActivation(epoch: snapshot.epoch) else { return nil }
         return snapshot.epoch
+    }
+
+    private func nativeInputValidity(_ admission: WindowsExplicitActivationTicket?) -> (@Sendable () -> Bool)? {
+        guard let admission else { return nil }
+        return { admission.isCurrent }
     }
 
     /// Clears the microphone suspension latches for one explicit user
@@ -647,6 +656,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 sessionGate.setAvailable(false)
             }
             uiHost?.setMicrophoneCheckEligible(false)
+            uiHost?.retireNativeReplyLatency()
             sessionGate.clearCurrentBoundary()
             sessionGeneration &+= 1
             settingsTests.revokeTest()
@@ -758,7 +768,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let configuration = Self.providerSettingsSnapshot(configurationStore).configuration
         let azure = Self.azureBinding(for: configuration)
         let localVoiceID = WindowsSapiPortugalPreference.storedID()
-        let locale = SpeechLanguage.currentLocale()
+        // Decide transport once, before model preparation. A failed local
+        // request never enters the remote provider branch.
+        let localInput = configuration.sessionProviderPolicy == .localOnly ||
+            (!azure.stt && !configuration.providers.contains {
+                $0.enabled && $0.effectiveKind == .speechToText
+            })
+        let speech = SpeechLanguage.current()
+        let locale = localInput ? speech.localRecognitionLocale() : speech.locale()
         let hasConfiguredSpeechOutput = configuration.providers.contains {
             $0.enabled && $0.effectiveKind == .textToSpeech && configuration.sessionProviderPolicy.select($0) != nil
         }
@@ -789,7 +806,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // session. The last check is performed after COM resolves the element.
         let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
             requireWindowScopedSnapshots: true, inputHostPolicy: accessibility.inputHostPolicy,
-            mutationAllowed: { boundary.isActive && availabilityGate.isAvailable })
+            mutationAllowed: { boundary.isActive && availabilityGate.isAvailable },
+            typedActionLease: { try sessionInput.borrowTypedActionLease() })
         let (router, modelSupportsImages) = await makeRouter(registry: registry, boundary: boundary,
             input: sessionInput, accessibility: reader)
         let selected = configuration.desktopTextSelection().providers.first { $0.enabled && $0.effectiveKind == .generator }
@@ -815,12 +833,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let observer = ScreenObserver(accessibilityReader: reader, screenSource: screen, configuration: observation)
         let journal = ActionJournal(retainsUndo: false)
         let recentRequest = RecentRequest()
-        let resources = SessionResources(boundary: boundary, screen: screen, observer: observer,
-                                         journal: journal, recentRequest: recentRequest, locale: locale, vision: vision,
-                                         providerPolicy: configuration.sessionProviderPolicy)
         let executor = ActionExecutor(
             input: sessionInput,
-            applications: applications,
+            applications: WindowsKnownFolderSessionController(base: applications, input: sessionInput),
             accessibility: reader,
             eventBus: eventBus,
             applicationResolver: catalog,
@@ -831,14 +846,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         )
         let speechToText: any SpeechToTextProvider
         let textToSpeech: (any TextToSpeechProvider)?
-        if configuration.sessionProviderPolicy == .localOnly {
-            // No remote recognition is consulted for a local session.
-            speechToText = OfflinePortugalSpeechProvider(decoder: WindowsLocalSpeechEngine.decoder(whisper: offlinePortugalDecoder))
+        if localInput {
+            speechToText = WindowsLocalSpeechEngine.provider(whisper: offlinePortugalDecoder)
         } else if azure.stt {
             let azureRegion = azure.region
             let azureKey = await savedAzureKey(azure)
             if AzureSpeechPortugalConfiguration.isValidRegion(azureRegion), let azureKey {
-                let transport = WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil))
+                let transport = WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(
+                    keepAlive: .standard,
+                    // Renewal HEADs bypass this wrapper, so the boundary is
+                    // re-checked inside the keep-alive before every HEAD:
+                    // a revoked session sends nothing more.
+                    keepAliveEnvironment: { KeepAliveEnvironment(sessionActive: boundary.isActive) }))
                 speechToText = AzureSpeechPortugalSTTProvider(
                     configuration: AzureSpeechPortugalConfiguration(
                         region: azureRegion,
@@ -860,7 +879,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             let azureVoice = azure.voice
             let azureKey = await savedAzureKey(azure)
             if AzureSpeechPortugalConfiguration.isValidRegion(azureRegion), let azureKey {
-                let transport = WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil))
+                let transport = WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(
+                    keepAlive: .standard,
+                    // Renewal HEADs bypass this wrapper, so the boundary is
+                    // re-checked inside the keep-alive before every HEAD:
+                    // a revoked session sends nothing more.
+                    keepAliveEnvironment: { KeepAliveEnvironment(sessionActive: boundary.isActive) }))
                 textToSpeech = AzureSpeechPortugalTTSProvider(
                     configuration: AzureSpeechPortugalConfiguration(
                         region: azureRegion,
@@ -914,18 +938,31 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 // Cheap cached probe, no `sessionLock`: this coordinator's
                 // own boundary (revoked at lock, never revived) and the
                 // assembly's WTS availability mirror.
-                isSessionActive: { boundary.isActive && availabilityGate.isAvailable }
+                isSessionActive: { boundary.isActive && availabilityGate.isAvailable },
+                replySpeechGate: replySpeechGate,
+                replyOutputPolicy: configuration.sessionProviderPolicy,
+                replyAdmissionCurrent: { [uiHost] admission in uiHost?.replyTicketIsCurrent(admission) ?? true },
+                currentSpokenAnswerFailureNotice: liveSpokenAnswerFailureNotice(),
+                currentDisplayLanguage: { [order = uiHost?.interfaceLanguageOrder ?? headlessLanguageOrder] in order.confirmed }
             ),
             configuration: sessionConfiguration(locale: locale),
             applicationResolver: catalog
         )
+        let resources = SessionResources(boundary: boundary, screen: screen, observer: observer,
+                                         journal: journal, recentRequest: recentRequest, locale: locale, vision: vision,
+                                         providerPolicy: configuration.sessionProviderPolicy, replyVoice: voice)
         return (coordinator, resources)
     }
 
     private func buildRegistry(configuration snapshot: ProvidersConfiguration, boundary: WindowsSessionBoundary) async -> ProviderRegistry {
         let factory = ProviderFactory(
             secretStore: WindowsSessionSecrets(boundary: boundary, store: secrets),
-            transport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(keepAlive: nil)),
+            transport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport(
+                    keepAlive: .standard,
+                    // Renewal HEADs bypass this wrapper, so the boundary is
+                    // re-checked inside the keep-alive before every HEAD:
+                    // a revoked session sends nothing more.
+                    keepAliveEnvironment: { KeepAliveEnvironment(sessionActive: boundary.isActive) })),
             claudeCodePool: boundary.claudePool(policy: snapshot.sessionProviderPolicy),
             localTransport: WindowsSessionTransport(boundary: boundary, base: URLSessionTransport.forLoopbackModels())
         )
@@ -1000,25 +1037,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }
         engine.onSpeculation = { event in WindowsTrace.log(event.logLine) }
-        // Closed-menu commands ("ecrã inteiro"): verified UIA menu lookup and press with boundary + host-policy fence.
+        // Implicit closed-menu discovery stays blocked, even for an inherited window. Explicit, visible menu elements use the action executor.
         let menuCommand = WindowsMenuCommand(
             reader: accessibility,
             hostPolicy: accessibility.inputHostPolicy,
             isActive: { boundary.isActive && gate.isAvailable }
         )
         engine.menuCommand = menuCommand
-        // Chromium browsers whose tab strip cannot be read use verified native tab search on Windows.
-        let tabSearchSurface = WindowsTabSearchSurface(
-            reader: accessibility,
-            input: input,
-            hostPolicy: accessibility.inputHostPolicy,
-            isActive: { boundary.isActive && gate.isAvailable }
-        )
-        engine.tabSearch = TabSearch(
-            menu: menuCommand,
-            surface: tabSearchSurface,
-            onReport: { report in WindowsTrace.log(report.logLine) }
-        )
+        // A final transcript and session/window identity are not a grant to
+        // change a focused control. Named tabs visible in the authorised tree
+        // still use the ordinary gated action executor. If the strip cannot
+        // be verified, do not instantiate a native reader/input adapter or
+        // substitute a planner, a URL, a menu lookup, or raw key events.
+        engine.visibleTabsOnly = true
         // The planner is told which of the apps named in the request exist here and whether they are open.
         engine.citedApplications = CitedApplicationFinder(
             applications: resolver, openBundleIDs: { WindowsApplicationController.openIdentities() })
@@ -1049,14 +1080,28 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return destination == stored
     }
 
+    private static func spokenAnswerFailureNotice(language: InterfaceLanguage) -> String {
+        InterfaceText.localized(
+            "Não foi possível ler a resposta em voz alta. Verifica a voz nas Definições e a saída de som do Windows.",
+            english: "Couldn't read this answer aloud. Check the voice in Settings and your Windows audio output.",
+            language: language)
+    }
+
+    private func liveSpokenAnswerFailureNotice() -> (@Sendable () -> String)? {
+        // Capture the acknowledged ordering object, not the UI host, an
+        // optimistic persisted preference or the session's original language.
+        // Headless callers retain their existing static configuration fallback.
+        guard let order = uiHost?.interfaceLanguageOrder else { return nil }
+        return { Self.spokenAnswerFailureNotice(language: order.confirmed) }
+    }
+
     private func sessionConfiguration(locale: String) -> SessionCoordinatorConfiguration {
         // The extra notice is displayed only; it is never synthesised or sent to a provider.
         return SessionCoordinatorConfiguration(
-            defaultLocale: locale, silentMode: isSilentMode,
+            defaultLocale: locale, // The live reply gate, not a session snapshot, controls speech.
             requireVerifiedActionWindow: true, requiresVerifiedUndo: true,
-            spokenAnswerFailureNotice: InterfaceText.localized(
-                "Não foi possível ler a resposta em voz alta. Verifica a voz nas Definições e a saída de som do Windows.",
-                english: "Couldn't read this answer aloud. Check the voice in Settings and your Windows audio output.")
+            spokenAnswerFailureNotice: Self.spokenAnswerFailureNotice(language: .current()),
+            retiresScopedVoiceOnExplicitReplacement: true
         )
     }
 
@@ -1100,6 +1145,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         guard let epoch = activationEpoch(admission: admission) else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // The desktop shell owns preview presentation before lazy session construction. A
+        // direct/non-GUI caller must never treat an unsupported dry run as permission to act.
+        guard WindowsTypedPlanPreview.parse(text) == nil, WindowsLatencyCommand.parse(text) == nil else { return }
         // This written shortcut is local even if malformed. Never send its text
         // to an LLM or start a coordinator, voice capture or a screen capture.
         if let guide = WindowsReadOnlyGuide.parse(trimmed) {
@@ -1126,6 +1174,26 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
 
+        // The extra observation permission is one typed task, one original physical window.
+        // Never reinterpret a refused local command as an ordinary provider prompt.
+        var request = trimmed
+        var livePermit: (window: WindowCaptureIdentity, valid: @Sendable () -> Bool)?
+        if let command = WindowsLiveVisionCommand.parse(text) {
+            guard let admission, admission.isCurrent, let ticket = objectiveAdmission, ticket != 0,
+                  let host = uiHost else { return }
+            guard case let .request(body) = command, let scope = host.localGuideScope(ticket) else {
+                host.presentLiveVisionUnavailable(admission: ticket)
+                return
+            }
+            request = body
+            livePermit = (scope, { [sessionGate] in
+                admission.isCurrent && sessionGate.acceptsActivation(epoch: epoch)
+                    && WindowsInteractiveDesktop.isCurrent()
+                    && host.localGuideScope(ticket) == scope
+            })
+            guard livePermit?.valid() == true else { return }
+        }
+
         // Explicit activation: building the coordinator starts voice
         // monitoring, which may open the microphone, so clear the
         // suspension latches before `ensureSession` (available only).
@@ -1143,16 +1211,44 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let now = Date()
         let transcript = Transcript(
             id: Foundation.UUID(),
-            text: trimmed,
+            text: request,
             isFinal: true,
             locale: resources.locale,
             startedAt: now,
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID
         )
+        // A newer real input may have been admitted during the final claim-to-actor hop.
+        // Carry the original native admission through that hop and any re-entrant
+        // pre-turn checks; the coordinator also rejects descending native ticket order.
+        let explicitInputCurrent = nativeInputValidity(admission)
+        if let permit = livePermit {
+            let (screen, observer, boundary) = (resources.screen, resources.observer, resources.boundary)
+            guard permit.valid(), resources.vision, screen.isCaptureAllowed,
+                  let generation = try? boundary.captureGate.ticket() else {
+                if let ticket = objectiveAdmission { uiHost?.presentLiveVisionUnavailable(admission: ticket) }
+                return
+            }
+            let pass = WindowsLiveVisionPass(proof: .init(window: permit.window, generation: generation),
+                authorized: {
+                    permit.valid() && screen.isCaptureAllowed && (try? boundary.captureGate.ticket()) == generation
+                }, interested: { await observer.acceptsTaskVisualSamples },
+                changed: { check in await observer.hintVerifiedVisualChange(isCurrent: check) })
+            await withTaskCancellationHandler {
+                defer { pass.stop() }
+                await RequestVisualLifetime.$onRetire.withValue({ pass.stop() }) {
+                    await WindowsLiveVisionPass.$current.withValue(pass) {
+                        await session.runTurn(transcript: transcript, objectiveAdmission: objectiveAdmission,
+                                              explicitInputCurrent: explicitInputCurrent)
+                    }
+                }
+            } onCancel: { pass.stop() }
+            return
+        }
         // A direct API invocation has no native ticket and therefore no progress pulse.
         await session.runTurn(transcript: transcript,
-            objectiveAdmission: objectiveAdmission.flatMap { $0 == 0 ? nil : $0 })
+            objectiveAdmission: objectiveAdmission.flatMap { $0 == 0 ? nil : $0 },
+            explicitInputCurrent: explicitInputCurrent)
     }
 
     /// Starts a voice listening turn. Gated on Windows-session availability
@@ -1163,7 +1259,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await startListening(epoch: epoch, admission: admission)
     }
 
-    private func startListening(epoch: UInt64, admission: WindowsExplicitActivationTicket?, objectiveAdmission: UInt64? = nil) async {
+    private func startListening(epoch: UInt64, admission: WindowsExplicitActivationTicket?, objectiveAdmission: UInt64? = nil, replyAdmission: UInt64? = nil) async {
         // Explicit activation (also the toggle-to-start path): clear the
         // suspension latches before building/beginning, in the same epoch.
         guard (admission?.isCurrent ?? true),
@@ -1176,7 +1272,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                   sessionResources?.boundary.isActive == true else { return nil }
             return session
         }
-        await session?.beginListening(locale: nil, objectiveAdmission: objectiveAdmission)
+        await session?.beginListening(locale: nil, objectiveAdmission: objectiveAdmission, replyAdmission: replyAdmission,
+                                      explicitInputCurrent: nativeInputValidity(admission))
     }
 
     public func vetoContinuousScroll(admission: UInt64, turn: Foundation.UUID, up: Bool) async {
@@ -1193,7 +1290,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     /// Listening when idle/thinking, stopped when listening.
-    public func toggleListening(admission: WindowsExplicitActivationTicket? = nil, objectiveAdmission: UInt64? = nil) async {
+    public func toggleListening(admission: WindowsExplicitActivationTicket? = nil, objectiveAdmission: UInt64? = nil, replyAdmission: UInt64? = nil) async {
         guard let epoch = activationEpoch(admission: admission) else { return }
         let current = sessionLock.withLock { () -> SessionCoordinator? in
             guard sessionAvailable, sessionGate.acceptsActivation(epoch: epoch) else { return nil }
@@ -1202,11 +1299,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if let current, await current.isStartingOrListening {
             guard (admission?.isCurrent ?? true),
                   sessionGate.acceptsActivation(epoch: epoch) else { return }
-            // Stop the same coordinator, never a successor looked up after
-            // the await. Explicit Stop itself remains exempt from admission.
-            await current.interrupt(source: .ui)
+            // A delayed toggle must not interrupt a newer native capture.
+            // Revalidate state and ticket on the exact coordinator actor.
+            await current.interruptListeningForNativeGesture(objectiveAdmission: objectiveAdmission, replyAdmission: replyAdmission,
+                                                              explicitInputCurrent: nativeInputValidity(admission))
         } else {
-            await startListening(epoch: epoch, admission: admission, objectiveAdmission: objectiveAdmission)
+            await startListening(epoch: epoch, admission: admission, objectiveAdmission: objectiveAdmission, replyAdmission: replyAdmission)
         }
     }
 
@@ -1230,9 +1328,25 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return idle && isSessionAvailable
     }
 
+    /// A diagnostic can inspect/mutate only the currently admitted *existing* coordinator.
+    /// No lazy factory, settings or ports are accessed. A retired result is never displayed.
+    public func applyLatencyControl(_ control: SessionLatencyControl,
+                                    admission: any SessionLatencyControlAdmission) async -> SessionLatencyControlResult {
+        let claim = sessionLock.withLock { () -> (SessionCoordinator, UInt64)? in
+            guard sessionAvailable, let session, sessionResources?.boundary.isActive == true else { return nil }
+            return (session, sessionGeneration)
+        }
+        guard let (current, generation) = claim, !Task.isCancelled else { return .unavailable }
+        let result = await current.applyLatencyControl(control, admission: admission)
+        let stillCurrent = sessionLock.withLock {
+            sessionAvailable && sessionGeneration == generation && session === current && sessionResources?.boundary.isActive == true
+        }
+        return stillCurrent && !Task.isCancelled ? result : .unavailable
+    }
+
     /// The shell calls this only after the person explicitly stopped real work.
     public func hasOpenVoiceRequest() async -> Bool {
-        await currentSession()?.isStartingOrListening == true
+        await currentSession()?.hasOpenVoiceRequest == true
     }
 
     /// True when the saved configuration has at least one enabled provider.
@@ -1243,7 +1357,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Current silent-mode flag (settings window toggle).
     public var isSilentMode: Bool {
-        stateLock.withLock { silentMode }
+        replySpeechGate.selection.textOnly
+    }
+
+    /// Never constructs an assembly/session and never stops input or a later, permitted utterance.
+    public func stopRevokedReply() {
+        speakers.stopRevokedReply() // synchronous native stop for a revoked WASAPI slot
+        let voice = sessionLock.withLock { sessionResources?.replyVoice }
+        if let voice { Task { await voice.stopRevokedReply() } }
     }
 
     /// The settings window serializes flat string/bool keys; this reads a
@@ -1370,6 +1491,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "localWhisperAvailable": offlinePortugalDecoder != nil && WindowsWhisperLocalPreference.permitsBundledBase(),
             "localParakeetAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "localFluidAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
+            "localRegionalDualAvailable": WindowsLocalSpeechEngine.dualRuntimeAvailable,
             "localSpeechEngine": WindowsLocalSpeechEngine.displayedEngine(),
             "localTransducerRuntimeAvailable": WindowsLocalSpeechEngine.runtimeAvailable,
             "sttModel": speech?.model ?? "",
@@ -1396,6 +1518,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let memoryGB = hardware.physicalMemoryBytes / 1_000_000_000
         let osVersion = "\(hardware.osVersion.major).\(hardware.osVersion.minor).\(hardware.osVersion.patch)"
         object["hardwareSummary"] = "\(hardware.chip) - \(hardware.architecture) - \(memoryGB) GB - \(hardware.osName) \(osVersion)"
+        // Stable display identity travels with this fixed local state; neither
+        // value is a channel configuration or a request to check for updates.
+        object["updateChannelStatusKind"] = "signedChannelNotConfigured"
         object["updateChannelStatus"] = WindowsUpdateEngine.unconfiguredChannelStatus
         object["permissionsSummary"] = await permissionsSummary()
         // The on-disk snapshot above is for a new session. Do not relabel an
@@ -1463,8 +1588,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     /// Localise only app-owned display strings, never provider names, user data or wire values.
-    private func settingsText(_ source: String) -> String {
-        InterfaceText.localized(source, language: .current(in: interfaceDefaults))
+    /// Persistence can briefly stage a candidate locale which is later rolled back.
+    /// GUI and headless Settings render from the last acknowledged state only.
+    private var settingsDisplayLanguage: InterfaceLanguage {
+        (uiHost?.interfaceLanguageOrder ?? headlessLanguageOrder).confirmed
+    }
+
+    private func settingsText(_ source: String) -> WindowsSettingsCaption {
+        .reviewed(source: source, language: settingsDisplayLanguage)
     }
 
     private static let interfaceRequestKey = "interfaceLanguageRequestID"
@@ -1528,13 +1659,23 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         guard let settingsEpoch = activationEpoch(admission: admission) else { return }
+        // A Save must not paint an unrelated or newer dialog. Missing/invalid
+        // IDs suppress only its paint, never alter its admission or data path.
+        let presentationID=WindowsSettingsSavePresentation.id(object["settingsSavePresentationID"])
+        func reportSave(message: WindowsSettingsCaption, ok: Bool, terminal: Bool = true) {
+            guard let presentationID else { return }
+            uiHost?.settingsSetSaveReceipt(requestID: presentationID, message: message, ok: ok, terminal: terminal)
+        }
         guard sessionLock.withLock({
             guard sessionAvailable, sessionGate.acceptsActivation(epoch: settingsEpoch) else { return false }
             let cancelledTest = settingsTests.hasTest
-            guard settingsTests.beginSave() else { return false }
+            guard settingsTests.beginSave() else {
+                reportSave(message: WindowsSettingsSavePresentation.busy(in: settingsDisplayLanguage), ok: false)
+                return false
+            }
             uiHost?.setMicrophoneCheckEligible(false)
             if cancelledTest {
-                uiHost?.settingsSetTestResult(message: settingsText("Teste cancelado devido à alteração das definições."), ok: false)
+                reportSave(message: settingsText("Teste cancelado devido à alteração das definições."), ok: false, terminal: false)
             }
             return true
         }) else { return }
@@ -1570,7 +1711,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             // swift-corelibs Foundation may defer writing defaults on Windows.
             // Provider JSON and credentials use their own existing writers.
             let flushed = defaults.synchronize()
-            uiHost?.settingsSetTestResult(message: settingsText(flushed ? message :
+            reportSave(message: settingsText(flushed ? message :
                 "O fornecedor foi guardado, mas não foi possível confirmar a gravação das preferências."), ok: flushed)
         }
         await stop()
@@ -1579,14 +1720,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // An older full form may echo the committed code; it cannot replace a newer
         // language-only gesture. Invalid or stale echoes abort the rest of that save.
         guard !hasInterfaceLanguage || requestedLanguage == InterfaceLanguage.current(in: interfaceDefaults) else {
-            uiHost?.settingsSetTestResult(message: settingsText("Não consegui guardar a preferência. Mantive a anterior."), ok: false)
+            reportSave(message: settingsText("Não consegui guardar a preferência. Mantive a anterior."), ok: false)
             return
         }
         // Never translate an unknown profile, external path or wrong-typed draft to base.
         // Perform this check after revocations and Stop, before any provider writes.
         guard (object["whisperModelProfile"] == nil || requestedWhisperProfile == .base),
               (object["whisperModelDirectory"] == nil || requestedWhisperDirectory == "") else {
-            uiHost?.settingsSetTestResult(message: settingsText("Este perfil ou pasta não corresponde ao modelo de voz incluído. Não foram guardados."), ok: false)
+            reportSave(message: settingsText("Este perfil ou pasta não corresponde ao modelo de voz incluído. Não foram guardados."), ok: false)
             return
         }
         // A fresh install is allowed to create defaults. A corrupt, inaccessible
@@ -1596,7 +1737,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         do {
             configuration = try configurationStore.loadIfPresent() ?? ProvidersConfiguration(sessionProviderPolicy: .localOnly)
         } catch {
-            uiHost?.settingsSetTestResult(message: settingsText("Não foi possível ler a configuração guardada. O ficheiro foi preservado; restaura uma cópia válida antes de guardar novamente."), ok: false)
+            reportSave(message: settingsText("Não foi possível ler a configuração guardada. O ficheiro foi preservado; restaura uma cópia válida antes de guardar novamente."), ok: false)
             return
         }
         // The native UI omits this field when it was not explicitly changed.
@@ -1606,7 +1747,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if object["microphoneEndpointID"] != nil {
             guard let raw = object["microphoneEndpointID"] as? String,
                   raw.isEmpty || WindowsMicrophonePreference.available(raw) else {
-                uiHost?.settingsSetTestResult(message: settingsText("O microfone escolhido está indisponível. Escolhe outro ou escreve o pedido."), ok: false)
+                reportSave(message: settingsText("O microfone escolhido está indisponível. Escolhe outro ou escreve o pedido."), ok: false)
                 return
             }
             requestedMicrophone = raw
@@ -1614,7 +1755,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         var requestedLocalVoiceID: String?
         if object["sapiPortugalVoiceID"] != nil {
             guard let raw = object["sapiPortugalVoiceID"] as? String else {
-                uiHost?.settingsSetTestResult(message: settingsText("A seleção de voz local é inválida."), ok: false); return
+                reportSave(message: settingsText("A seleção de voz local é inválida."), ok: false); return
             }
             let previous = WindowsSapiPortugalPreference.storedID()
             let installed: [WindowsSapiPortugalVoice]
@@ -1624,16 +1765,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 installed = await WindowsSapiPortugalVoices.installed()
             }
             guard WindowsSapiPortugalPreference.accepts(raw, previous: previous, installed: installed) else {
-                uiHost?.settingsSetTestResult(message: settingsText("A voz local PT-PT selecionada já não está disponível."), ok: false); return
+                reportSave(message: settingsText("A voz local PT-PT selecionada já não está disponível."), ok: false); return
             }
             requestedLocalVoiceID = raw
         }
-        if Self.boolValue(object, "silentMode") != isSilentMode {
-            let value = Self.boolValue(object, "silentMode")
-            stateLock.withLock { silentMode = value }
-            UserDefaults.standard.set(value, forKey: Self.silentModeDefaultsKey)
-            await currentSession()?.setSilentMode(value)
-        }
+        // A stale full Settings draft may never override the dedicated live response control.
         if let raw = object["speechLanguage"] as? String, let language = SpeechLanguage(rawValue: raw) {
             UserDefaults.standard.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
         }
@@ -1649,7 +1785,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // Without the person's yes to the risk nothing about the provider changes.
         let label = Self.stringValue(object, "providerType")
         guard let policy = Self.draftPolicy(object) else {
-            uiHost?.settingsSetTestResult(message: settingsText("Modo de fornecedor desconhecido. Nada foi alterado nos fornecedores."), ok: false)
+            reportSave(message: settingsText("Modo de fornecedor desconhecido. Nada foi alterado nos fornecedores."), ok: false)
             return
         }
         // The field is absent unless the person explicitly changes the local STT selector.
@@ -1658,7 +1794,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             guard let raw = object["localSpeechEngine"] as? String,
                   policy == .localOnly,
                   WindowsLocalSpeechEngine.canSelect(raw) else {
-                uiHost?.settingsSetTestResult(message: settingsText("Este motor local não está disponível nesta versão. Nada foi alterado nos fornecedores."), ok: false)
+                reportSave(message: settingsText("Este motor local não está disponível nesta versão. Nada foi alterado nos fornecedores."), ok: false)
                 return
             }
             requestedEngine = raw
@@ -1673,14 +1809,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let voice = Self.stringValue(object, "azureSpeechVoice").trimmingCharacters(in: .whitespacesAndNewlines)
         if cloud && !region.isEmpty {
             guard AzureSpeechPortugalConfiguration.isValidRegion(region) else {
-                uiHost?.settingsSetTestResult(message: settingsText("Região Azure Speech inválida. Nada foi guardado."), ok: false); return
+                reportSave(message: settingsText("Região Azure Speech inválida. Nada foi guardado."), ok: false); return
             }
             if region != azure.region { azure.secretRef = nil }
             azure.region = region
         }
         if cloud && !voice.isEmpty {
             guard let selected = AzureNeuralVoice.resolve(voice) else {
-                uiHost?.settingsSetTestResult(message: settingsText("Voz Azure desconhecida. Nada foi guardado."), ok: false); return
+                reportSave(message: settingsText("Voz Azure desconhecida. Nada foi guardado."), ok: false); return
             }
             azure.voice = selected
         }
@@ -1691,7 +1827,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 azure.secretRef = SecretRef(name: "az" + String(UInt64.random(in: 100_000_000_000_000_000...999_999_999_999_999_999)))
                 newAzureKey = Secret(rawAzure)
             } else if await savedAzureKey(azure) == nil {
-                uiHost?.settingsSetTestResult(message: settingsText("Não existe uma chave Azure Speech para esta região. Nada foi guardado."), ok: false); return
+                reportSave(message: settingsText("Não existe uma chave Azure Speech para esta região. Nada foi guardado."), ok: false); return
             }
         }
         configuration.windowsAzureSpeech = azure
@@ -1700,7 +1836,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             var selected: ConfiguredProvider?
             if label != "none" {
                 guard let entry = Self.localEntry(from: object) else {
-                    uiHost?.settingsSetTestResult(message: settingsText(Self.localValidationNotice), ok: false)
+                    reportSave(message: settingsText(Self.localValidationNotice), ok: false)
                     return
                 }
                 selected = entry
@@ -1713,7 +1849,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 configuration.providers.append(selected)
             }
             do { try await commitProviderAndSpeech(configuration, newKey: newAzureKey, prior: priorAzure) } catch {
-                uiHost?.settingsSetTestResult(message: settingsText("Não foi possível guardar a configuração do fornecedor."), ok: false)
+                reportSave(message: settingsText("Não foi possível guardar a configuração do fornecedor."), ok: false)
                 return
             }
             if let requestedMicrophone {
@@ -1730,20 +1866,22 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         guard policy == .configured else {
-            uiHost?.settingsSetTestResult(message: settingsText("O modo local não permite fornecedores remotos. Nada foi enviado."), ok: false)
+            reportSave(message: settingsText("O modo local não permite fornecedores remotos. Nada foi enviado."), ok: false)
             return
         }
         guard Self.isSelectableProvider(label), !model.isEmpty else {
-            uiHost?.settingsSetTestResult(message: settingsText("Escolha um fornecedor e indique o modelo. Nada foi enviado."), ok: false)
+            reportSave(message: settingsText("Escolha um fornecedor e indique o modelo. Nada foi enviado."), ok: false)
             return
         }
         if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
-            uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.interfaceMessage(), ok: false)
+            reportSave(message: WindowsSettingsCaption.fixed(language: settingsDisplayLanguage) {
+                ClaudeCodeError.riskNotAccepted.interfaceMessage(language: $0)
+            }, ok: false)
             return
         }
         guard var provider = buildConfiguredProvider(from: object),
               ConfigurationValidator.validate(provider) == nil else {
-            uiHost?.settingsSetTestResult(message: settingsText("Endereço ou configuração do fornecedor inválidos."), ok: false)
+            reportSave(message: settingsText("Endereço ou configuração do fornecedor inválidos."), ok: false)
             return
         }
         let previous = configuration
@@ -1755,7 +1893,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 let models = sessionLock.withLock { goCatalog?.requestID == requestID ? goCatalog?.models : nil }
                 if wantsRemoteImages { provider.capabilities.insert(.imageInput) }
                 guard let fitted = models?.selectingGoModel(for: provider) else {
-                    uiHost?.settingsSetTestResult(message: settingsText("Actualiza a lista em «Modelos Go» e escolhe um modelo disponível."), ok: false)
+                    reportSave(message: settingsText("Actualiza a lista em «Modelos Go» e escolhe um modelo disponível."), ok: false)
                     return
                 }
                 provider = fitted
@@ -1768,7 +1906,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 if !keyText.isEmpty {
                     guard let ref = Self.savedReference(for: saved, in: previous),
                           let existing = try? await secrets.secret(for: ref), existing == Secret(keyText) else {
-                        uiHost?.settingsSetTestResult(message: settingsText("Mudaste a chave. Consulta «Modelos Go» com a nova chave antes de guardar."), ok: false)
+                        reportSave(message: settingsText("Mudaste a chave. Consulta «Modelos Go» com a nova chave antes de guardar."), ok: false)
                         return
                     }
                     keyText = ""
@@ -1781,12 +1919,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 provider.limits = saved.limits
                 provider.capabilities = saved.capabilities
             } else {
-                uiHost?.settingsSetTestResult(message: settingsText("Carrega em «Modelos Go» e escolhe um modelo do teu plano antes de guardar. Se mudaste a chave, consulta a lista novamente."), ok: false)
+                reportSave(message: settingsText("Carrega em «Modelos Go» e escolhe um modelo do teu plano antes de guardar. Se mudaste a chave, consulta a lista novamente."), ok: false)
                 return
             }
         }
         if wantsRemoteImages && (!provider.capabilities.contains(.imageInput) || Self.imageDestination(provider) == nil) {
-            uiHost?.settingsSetTestResult(message: settingsText("Este modelo não anuncia suporte para imagens ou não tem um destino HTTPS explícito. Desactiva o envio de capturas ou escolhe outro modelo."), ok: false)
+            reportSave(message: settingsText("Este modelo não anuncia suporte para imagens ou não tem um destino HTTPS explícito. Desactiva o envio de capturas ou escolhe outro modelo."), ok: false)
             return
         }
         // Never consult the vault by the form's label or trust its hasApiKey flag.
@@ -1794,7 +1932,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         let knownRef = Self.savedReference(for: provider, in: previous)
         if !keyText.isEmpty {
             guard provider.type != .claudeCodeSubscription, provider.baseURL?.scheme?.lowercased() == "https" else {
-                uiHost?.settingsSetTestResult(message: settingsText("Só é possível associar uma chave a um endereço HTTPS explícito."), ok: false)
+                reportSave(message: settingsText("Só é possível associar uma chave a um endereço HTTPS explícito."), ok: false)
                 return
             }
             // Write-once, non-secret slot id. A failed save or change of origin
@@ -1802,7 +1940,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             provider.secretRef = Self.freshCredentialReference()
         } else {
             guard knownRef != nil || !Self.hasSavedBinding(for: provider, in: previous) else {
-                uiHost?.settingsSetTestResult(message: settingsText(Self.changedOriginNotice), ok: false)
+                reportSave(message: settingsText(Self.changedOriginNotice), ok: false)
                 return
             }
             provider.secretRef = knownRef
@@ -1821,7 +1959,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if Self.boolValue(object, "shareForDecision"), let service = Self.sharedKeyService(forProviderLabel: label) {
                 var decision = configuration.entry(turningOn: .decision, of: service, plan: provider.openCodePlan)
                 guard provider.sharesOrigin(with: decision) else {
-                    uiHost?.settingsSetTestResult(message: settingsText("A decisão usa outra origem. A chave não foi partilhada."), ok: false)
+                    reportSave(message: settingsText("A decisão usa outra origem. A chave não foi partilhada."), ok: false)
                     return
                 }
                 decision.secretRef = provider.secretRef
@@ -1838,7 +1976,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if sttEnabled, !sttModel.isEmpty, !keepsSpeech {
             // Derive speech from the resolved generator, never from a second form address.
             guard let base = provider.baseURL, base.scheme?.lowercased() == "https" else {
-                uiHost?.settingsSetTestResult(message: settingsText("A transcrição remota exige um destino HTTPS explícito."), ok: false)
+                reportSave(message: settingsText("A transcrição remota exige um destino HTTPS explícito."), ok: false)
                 return
             }
             configuration.providers.append(ConfiguredProvider(
@@ -1854,24 +1992,24 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             ))
         }
         guard (try? ConfigurationValidator.validate(configuration)) != nil else {
-            uiHost?.settingsSetTestResult(message: settingsText("A configuração do fornecedor é inválida. A chave não foi alterada."), ok: false)
+            reportSave(message: settingsText("A configuração do fornecedor é inválida. A chave não foi alterada."), ok: false)
             return
         }
         if !keyText.isEmpty, let ref = provider.secretRef {
             do {
                 guard !previous.providers.contains(where: { $0.secretRef == ref }), try await secrets.secret(for: ref) == nil else {
-                    uiHost?.settingsSetTestResult(message: settingsText("Não foi criada uma referência livre para a chave. Tente novamente."), ok: false)
+                    reportSave(message: settingsText("Não foi criada uma referência livre para a chave. Tente novamente."), ok: false)
                     return
                 }
                 try await secrets.setSecret(Secret(keyText), for: ref)
             } catch {
-                uiHost?.settingsSetTestResult(message: settingsText("Não foi possível guardar a chave no Gestor de Credenciais."), ok: false)
+                reportSave(message: settingsText("Não foi possível guardar a chave no Gestor de Credenciais."), ok: false)
                 return
             }
         }
         do { try await commitProviderAndSpeech(configuration, newKey: newAzureKey, prior: priorAzure) } catch {
             if !keyText.isEmpty, let ref = provider.secretRef { try? await secrets.removeSecret(for: ref) }
-            uiHost?.settingsSetTestResult(message: settingsText("Não foi possível guardar a configuração do fornecedor."), ok: false)
+            reportSave(message: settingsText("Não foi possível guardar a configuração do fornecedor."), ok: false)
             return
         }
         if let requestedMicrophone {
@@ -1899,22 +2037,27 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Populates only the visible Go selector on an explicit click. No inference,
     /// automatic model choice, account balance request or cross-provider key use.
-    public func listGoModels(json: String) async {
+    public func listGoModels(json: String, admission: WindowsExplicitActivationTicket? = nil) async {
+        guard let epoch = activationEpoch(admission: admission) else { return }
         guard let data = json.data(using: .utf8),
               let form = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         let requestID = Self.stringValue(form, "catalogRequestID")
         guard !requestID.isEmpty, requestID.utf8.count <= 20,
               requestID.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
         guard let boundary = sessionLock.withLock({ () -> WindowsSessionBoundary? in
+            let observed = sessionGate.snapshot
+            guard sessionAvailable, observed.available, epoch == observed.epoch else { return nil }
             goCatalog = nil
             defer { refreshMicrophoneCheckLocked() }
-            return settingsTests.beginTest(generation: sessionGeneration)
-        }) else {
-            uiHost?.settingsSetGoModels(requestID: requestID, idsJSON: "[]", message: settingsText("A guardar definições. Volta a abrir a lista quando terminar."))
-            return
-        }
+            guard let test = settingsTests.beginAuthorizedTest(generation: sessionGeneration,
+                available: sessionAvailable && observed.available, expectedEpoch: epoch, observedEpoch: observed.epoch) else {
+                uiHost?.settingsSetGoModels(requestID: requestID, idsJSON: "[]", message: settingsText("A guardar definições. Volta a abrir a lista quando terminar."))
+                return nil
+            }
+            return test
+        }) else { return }
         defer { sessionLock.withLock { settingsTests.finishTest(boundary); refreshMicrophoneCheckLocked() } }
-        func report(_ message: String, models: [ProviderModelInfo] = []) {
+        func report(_ message: WindowsSettingsCaption, models: [ProviderModelInfo] = []) {
             let ids = models.map(\.id)
             guard let data = try? JSONSerialization.data(withJSONObject: ids),
                   let json = String(data: data, encoding: .utf8) else { return }
@@ -1960,20 +2103,25 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             }.prefix(512))
             report(settingsText(choices.isEmpty ? "O plano não devolveu modelos de texto compatíveis." :
                        "Só catálogo: não valida subscrição, quota nem custos. Testa a ligação."), models: choices)
-        case .unavailable(let result): report(result.messagePtBR)
+        case .unavailable(let result): report(.opaque(result.messagePtBR))
         }
     }
 
     /// Tests the provider described by the settings JSON without saving it,
     /// then reports the pt-BR result back to the settings window. A key typed
     /// into the (unsaved) password field is overlaid for this request only.
-    public func testConnection(json: String) async {
+    public func testConnection(json: String, admission: WindowsExplicitActivationTicket? = nil, settingsRequestID: UInt64 = 0) async {
+        guard let epoch = activationEpoch(admission: admission) else { return }
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         guard let boundary = sessionLock.withLock({ () -> WindowsSessionBoundary? in
+            let observed = sessionGate.snapshot
+            guard sessionAvailable, observed.available, epoch == observed.epoch else { return nil }
             defer { refreshMicrophoneCheckLocked() }
-            guard let test = settingsTests.beginTest(generation: sessionGeneration) else {
-                uiHost?.settingsSetTestResult(message: settingsText("A guardar definições. Volte a testar quando terminar."), ok: false)
+            guard let test = settingsTests.beginAuthorizedTest(generation: sessionGeneration,
+                available: sessionAvailable && observed.available, expectedEpoch: epoch, observedEpoch: observed.epoch) else {
+                uiHost?.settingsSetConnectionReceipt(requestID: settingsRequestID,
+                    message: settingsText("A guardar definições. Volte a testar quando terminar."), ok: false)
                 return nil
             }
             return test
@@ -1981,10 +2129,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         defer { sessionLock.withLock { settingsTests.finishTest(boundary); refreshMicrophoneCheckLocked() } }
         // Post only a result still belonging to this precise test; a new test/save may
         // have superseded it while a key lookup, HTTP request or auth status was pending.
-        func report(_ message: String, ok: Bool = false) {
+        func report(_ message: WindowsSettingsCaption, ok: Bool = false) {
             sessionLock.withLock {
                 guard settingsTests.accepts(boundary), !Task.isCancelled else { return }
-                uiHost?.settingsSetTestResult(message: message, ok: ok)
+                uiHost?.settingsSetConnectionReceipt(requestID: settingsRequestID, message: message, ok: ok)
             }
         }
 
@@ -2004,8 +2152,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             let tester = ProviderConnectionTester(
                 secretStore: WindowsSessionSecrets(boundary: boundary, store: DraftSecretStore(draft: nil)),
                 transport: WindowsSessionTransport(boundary: boundary, base: direct))
-            let result = await tester.test(entry)
-            report(result.messagePtBR, ok: result.isSuccess)
+            // The person's explicit local test may also inspect whether the selected
+            // model is already resident. This is metadata only, never a warm-up.
+            let result = await tester.test(entry, includeLocalResidency: true)
+            let message = result.localModelResidency.map { residency in
+                WindowsSettingsCaption.fixed(language: settingsDisplayLanguage) { residency.interfaceMessage(language: $0) }
+            } ?? .opaque(result.messagePtBR)
+            report(message, ok: result.isSuccess)
             return
         }
 
@@ -2018,7 +2171,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return
         }
         if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
-            report(ClaudeCodeError.riskNotAccepted.interfaceMessage())
+            report(WindowsSettingsCaption.fixed(language: settingsDisplayLanguage) {
+                ClaudeCodeError.riskNotAccepted.interfaceMessage(language: $0)
+            })
             return
         }
         guard boundary.isActive, !Task.isCancelled else { return }
@@ -2061,7 +2216,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             claudeCodeDiscovery: ClaudeCodeDiscovery(runner: WindowsSettingsCommandRunner(
                 boundary: boundary, base: FoundationClaudeCodeLauncher())))
         let result = await tester.test(entry)
-        report(result.messagePtBR, ok: result.isSuccess)
+        report(.opaque(result.messagePtBR), ok: result.isSuccess)
     }
 
     /// The person's yes to using their Claude plan here, asked once, with the notice the Mac app shows. "No" is the default.
@@ -2070,7 +2225,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         if consent.isAccepted { return true }
         // This is a physical, visual consent prompt. Resolve its reviewed strings by
         // occurrence; leave both the terms and the default negative answer unchanged.
-        let language = InterfaceLanguage.current(in: interfaceDefaults)
+        let language = settingsDisplayLanguage
         let base = ["pt-PT"]
         let title = InterfaceText.localized(id: "6634358b12a8967d", fallback: ClaudeCodeRiskNotice.title(preferredLanguages: base), language: language)
         let body = InterfaceText.localized(id: "de8355ee62f0d5c3", fallback: ClaudeCodeRiskNotice.body(preferredLanguages: base), language: language)

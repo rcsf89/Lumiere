@@ -15,6 +15,12 @@ private struct ScratchDefaults {
     /// A fresh handle on the same domain: what the next launch of the app would see.
     var defaults: UserDefaults { UserDefaults(suiteName: name)! }
 
+    func write(_ change: (UserDefaults) -> Void) {
+        let writer = defaults
+        change(writer)
+        materializeLinuxFixtureDefaults(writer)
+    }
+
     func remove() {
         #if canImport(Darwin)
         defaults.removePersistentDomain(forName: name)
@@ -43,10 +49,10 @@ struct VoiceInputSettingsTests {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        VoiceInputSettings(reduceNoise: false).save(to: scratch.defaults)
+        scratch.write { VoiceInputSettings(reduceNoise: false).save(to: $0) }
         #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == false)
 
-        VoiceInputSettings(reduceNoise: true).save(to: scratch.defaults)
+        scratch.write { VoiceInputSettings(reduceNoise: true).save(to: $0) }
         #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == true)
     }
 
@@ -54,7 +60,7 @@ struct VoiceInputSettingsTests {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        VoiceInputSettings(reduceNoise: true).save(to: scratch.defaults)
+        scratch.write { VoiceInputSettings(reduceNoise: true).save(to: $0) }
 
         // `true` is stored, so it must win over the default (`false`).
         #expect(scratch.defaults.object(forKey: VoiceInputSettings.reduceNoiseKey) as? Bool == true)
@@ -65,7 +71,7 @@ struct VoiceInputSettingsTests {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        scratch.defaults.set("sim", forKey: VoiceInputSettings.reduceNoiseKey)
+        scratch.write { $0.set("sim", forKey: VoiceInputSettings.reduceNoiseKey) }
 
         #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == false)
     }
@@ -167,9 +173,9 @@ struct VoicePipelineSavedChoiceTests {
 
         for saved in [true, false, true, nil] as [Bool?] {
             if let saved {
-                scratch.defaults.set(saved, forKey: VoiceInputSettings.reduceNoiseKey)
+                scratch.write { $0.set(saved, forKey: VoiceInputSettings.reduceNoiseKey) }
             } else {
-                scratch.defaults.removeObject(forKey: VoiceInputSettings.reduceNoiseKey)
+                scratch.write { $0.removeObject(forKey: VoiceInputSettings.reduceNoiseKey) }
             }
             try await pipeline.start(locale: "pt-BR", format: testFormat)
             await pipeline.stop()

@@ -18,6 +18,8 @@ public enum RedactionCategory: String, Sendable, Hashable, Codable, CaseIterable
     case postalAddress
     case personName
     case monetaryAmount
+    case bankAccount
+    case mobilePayment
     case userDefined
 }
 
@@ -80,10 +82,11 @@ public struct PrivacyRedactionConfiguration: Sendable, Hashable, Codable {
         enabledCategories: [
             .paymentCard, .secureFieldValue, .apiKey, .privateKey, .bearerToken, .basicAuth,
             .credentialedURL, .jwt, .sessionCookie, .otp, .governmentID, .userDefined,
+            .bankAccount, .mobilePayment,
         ],
         lockedCategories: [
             .paymentCard, .secureFieldValue, .apiKey, .privateKey, .bearerToken, .basicAuth,
-            .credentialedURL, .jwt, .sessionCookie, .otp,
+            .credentialedURL, .jwt, .sessionCookie, .otp, .bankAccount, .mobilePayment,
         ],
         additionalSensitiveTerms: [],
         strictMode: false
@@ -151,7 +154,7 @@ public struct PrivacyRedactor: Sendable {
 
     private static let mandatoryCategories: Set<RedactionCategory> = [
         .paymentCard, .secureFieldValue, .apiKey, .privateKey, .bearerToken, .basicAuth,
-        .credentialedURL, .jwt, .sessionCookie, .otp,
+        .credentialedURL, .jwt, .sessionCookie, .otp, .bankAccount, .mobilePayment,
     ]
 
     private static let strictOptionalCategories: Set<RedactionCategory> = [
@@ -160,7 +163,7 @@ public struct PrivacyRedactor: Sendable {
 
     private static let orderedCategories: [RedactionCategory] = [
         .privateKey, .credentialedURL, .jwt, .bearerToken, .basicAuth, .sessionCookie,
-        .apiKey, .otp, .paymentCard, .governmentID, .emailAddress, .phoneNumber,
+        .apiKey, .otp, .bankAccount, .mobilePayment, .paymentCard, .governmentID, .emailAddress, .phoneNumber,
         .postalAddress, .personName, .monetaryAmount, .userDefined,
     ]
 
@@ -249,6 +252,19 @@ public struct PrivacyRedactor: Sendable {
             let redacted: RedactedText
             if category == .paymentCard {
                 redacted = redactPaymentCards(in: working)
+            } else if category == .bankAccount {
+                redacted = PortugueseIdentifiers.redactIBANs(in: working)
+            } else if category == .mobilePayment {
+                redacted = PortugueseIdentifiers.redactMBWay(in: working)
+            } else if category == .governmentID {
+                // Labelled fragments first; the legacy canonical matcher remains
+                // unchanged for unlabelled text. Keep this category optional
+                // according to the existing enabled/locked configuration.
+                let labelled = SecretPatternMatcher.redactLabelledGovernmentIDs(in: working)
+                let canonical = redactPattern(SecretPatternMatcher.governmentIDRegex, category: category, in: labelled.text)
+                let citizen = PortugueseIdentifiers.redactCitizenCards(in: canonical.text)
+                let nif = PortugueseIdentifiers.redactNIFs(in: citizen.text)
+                redacted = RedactedText(text: nif.text, report: labelled.report.merged(canonical.report).merged(citizen.report).merged(nif.report))
             } else if let regex = compiledPattern(for: category) {
                 redacted = redactPattern(regex, category: category, in: working)
             } else {
@@ -328,14 +344,24 @@ public struct PrivacyRedactor: Sendable {
         return RedactedAccessibilitySnapshot(snapshot: redactedSnapshot, report: report)
     }
 
-    /// Produces normalized masks for OCR regions whose text matches enabled sensitive categories.
-    public func planImageRedactions(_ regions: [RecognizedTextRegion]) -> ImageRedactionPlan {
+    /// Produces normalized masks for OCR regions whose text matches enabled
+    /// sensitive categories. A failed geometry/budget check refuses the
+    /// entire plan; the caller must withhold the image. No empty result can
+    /// stand in for unavailable, cancelled or incomplete OCR.
+    public func planImageRedactions(_ regions: [RecognizedTextRegion]) throws -> ImageRedactionPlan {
+        try OCRImageGeometry.validate(regions)
         var masks: [RedactionMask] = []
+        var seen = Set<RedactionMask>()
         for region in regions {
+            // Do not deduplicate input strings before redacting. A repeated
+            // bounding rectangle can carry different evidence.
             let redacted = redactText(region.text)
             guard redacted.report.replacements > 0 else { continue }
             for category in redacted.report.categories.sorted(by: { $0.rawValue < $1.rawValue }) {
-                masks.append(RedactionMask(rect: region.frame, category: category))
+                let mask = RedactionMask(rect: region.frame, category: category)
+                guard seen.insert(mask).inserted else { continue }
+                guard masks.count < OCRImageGeometry.maximumMasks else { throw OCRImageGeometryError.maskLimitExceeded }
+                masks.append(mask)
             }
         }
         return ImageRedactionPlan(masks: masks)
@@ -367,6 +393,8 @@ public struct PrivacyRedactor: Sendable {
         case .personName: return "<redacted:person>"
         case .monetaryAmount: return "<redacted:monetary-amount>"
         case .userDefined: return "<redacted:user-defined>"
+        case .bankAccount: return "<redacted:iban>"
+        case .mobilePayment: return "<redacted:mb-way>"
         }
     }
 
@@ -388,7 +416,7 @@ public struct PrivacyRedactor: Sendable {
         case .postalAddress: return SecretPatternMatcher.postalAddressRegex
         case .personName: return SecretPatternMatcher.personNameRegex
         case .monetaryAmount: return SecretPatternMatcher.monetaryAmountRegex
-        case .paymentCard, .secureFieldValue, .userDefined: return nil
+        case .paymentCard, .secureFieldValue, .userDefined, .bankAccount, .mobilePayment: return nil
         }
     }
 
@@ -523,7 +551,7 @@ private struct RedactionPrefilter {
         case .paymentCard:
             // The pattern needs at least 12 digits: 11 digit groups plus the final digit.
             return digitCount >= 12
-        case .governmentID, .phoneNumber, .postalAddress:
+        case .governmentID, .phoneNumber, .postalAddress, .bankAccount, .mobilePayment:
             return digitCount > 0
         case .emailAddress:
             return hasAt

@@ -439,7 +439,10 @@ enum PlannerRoundPolicy {
 
     /// Said when the one new round asked after an unreadable step had an unreadable step too.
     static func unreadableAgainMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        SpokenMessages.isPortuguese(preferredLanguages)
+        if SpokenMessages.isEuropeanPortuguese(preferredLanguages) {
+            return "O modelo de texto voltou a enviar um passo que não consegui interpretar. Parei sem executar o resto do pedido."
+        }
+        return SpokenMessages.isPortuguese(preferredLanguages)
             ? "O modelo de texto mandou de novo um passo que não consegui ler. Parei sem fazer o resto do pedido."
             : "The text model sent a step I could not read again. I stopped without doing the rest of the request."
     }
@@ -455,7 +458,8 @@ enum PlannerRoundPolicy {
 
     /// Said when a step failed after the long text was written: the text is there, the rest is not.
     static func failedAfterWritingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        SpokenMessages.isPortuguese(preferredLanguages)
+        if SpokenMessages.isEuropeanPortuguese(preferredLanguages) { return "Escrevi o texto, mas o passo seguinte falhou." }
+        return SpokenMessages.isPortuguese(preferredLanguages)
             ? "Escrevi o texto, mas o passo seguinte não deu certo."
             : "I wrote the text, but the step after it did not work."
     }

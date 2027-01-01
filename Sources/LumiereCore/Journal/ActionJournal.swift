@@ -79,14 +79,29 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         case duration, recordedAt, interruptSource, undoStrategy, undone, inputLevel
     }
 
+    // Only the history projection is minimized. Repeat guards, physical approval
+    // and dispatch continue to inspect the actual destination at point of use.
+    private static func historyLine(_ line: String?) -> String? {
+        guard let line else { return nil }
+        return line.hasPrefix("open-url ") ? "open-url" : Redactor.withoutDiagnosticWebURL(line)
+    }
+
+    private static func historyOutcome(_ outcome: ActionOutcome) -> ActionOutcome {
+        switch outcome {
+        case let .failed(reason): return .failed(reason: Redactor.withoutDiagnosticWebURL(reason))
+        case let .skipped(reason): return .skipped(reason: Redactor.withoutDiagnosticWebURL(reason))
+        case .success, .cancelled: return outcome
+        }
+    }
+
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         stepID = try container.decode(UUID.self, forKey: .stepID)
         origin = try container.decode(ActionOrigin.self, forKey: .origin)
         risk = try container.decodeIfPresent(RiskLevel.self, forKey: .risk)
-        redactedLine = try container.decodeIfPresent(String.self, forKey: .redactedLine)
-        outcome = try container.decode(ActionOutcome.self, forKey: .outcome)
+        redactedLine = Self.historyLine(try container.decodeIfPresent(String.self, forKey: .redactedLine))
+        outcome = Self.historyOutcome(try container.decode(ActionOutcome.self, forKey: .outcome))
         effectApplied = try container.decode(Bool.self, forKey: .effectApplied)
         duration = try container.decode(Duration.self, forKey: .duration)
         recordedAt = try container.decode(Date.self, forKey: .recordedAt)
@@ -103,8 +118,8 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         try container.encode(stepID, forKey: .stepID)
         try container.encode(origin, forKey: .origin)
         try container.encodeIfPresent(risk, forKey: .risk)
-        try container.encodeIfPresent(redactedLine, forKey: .redactedLine)
-        try container.encode(outcome, forKey: .outcome)
+        try container.encodeIfPresent(Self.historyLine(redactedLine), forKey: .redactedLine)
+        try container.encode(Self.historyOutcome(outcome), forKey: .outcome)
         try container.encode(effectApplied, forKey: .effectApplied)
         try container.encode(duration, forKey: .duration)
         try container.encode(recordedAt, forKey: .recordedAt)
@@ -126,9 +141,9 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
 
     /// A safe single-line summary without raw typed, set, or restored user text.
     public var redactedSummary: String {
-        let actionLabel = redactedLine ?? "<non-canonical-action>"
+        let actionLabel = Self.historyLine(redactedLine) ?? "<non-canonical-action>"
         let outcomeLabel: String
-        switch outcome {
+        switch Self.historyOutcome(outcome) {
         case .success:
             outcomeLabel = "success"
         case let .failed(reason):
@@ -157,8 +172,8 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
             "stepID": stepID,
             "origin": origin,
             "risk": risk as Any,
-            "redactedLine": redactedLine as Any,
-            "outcome": outcome,
+            "redactedLine": Self.historyLine(redactedLine) as Any,
+            "outcome": Self.historyOutcome(outcome),
             "effectApplied": effectApplied,
             "duration": duration,
             "recordedAt": recordedAt,
@@ -191,8 +206,8 @@ public struct JournalEntry: Identifiable, Hashable, Codable, Sendable, CustomStr
         self.stepID = stepID
         self.origin = origin
         self.risk = risk
-        self.redactedLine = redactedLine
-        self.outcome = outcome
+        self.redactedLine = Self.historyLine(redactedLine)
+        self.outcome = Self.historyOutcome(outcome)
         self.effectApplied = effectApplied ?? (outcome == .success)
         self.duration = duration
         self.recordedAt = recordedAt
@@ -256,6 +271,9 @@ public actor ActionJournal {
     private var totalRetainedBytes = 0
     /// Non-Codable, dump-safe in-memory store for `setValue` undo payloads.
     private var undoPayloads: [UUID: Secret] = [:]
+    /// Redacted observability timeline of journalled steps (ring buffer).
+    private var timeline = TimelineBuffer()
+    private let timelineStart = ContinuousClock.now
 
     /// Creates an empty in-memory journal bounded by both entry count and retained byte size.
     public init(
@@ -323,8 +341,27 @@ public actor ActionJournal {
         totalRetainedBytes += estimated
 
         evictIfNeeded()
+        let elapsed = timelineStart.duration(to: ContinuousClock.now).components
+        let nanos = UInt64(max(0, elapsed.seconds)) &* 1_000_000_000
+            &+ UInt64(max(0, elapsed.attoseconds) / 1_000_000_000)
+        timeline.append(
+            kind: .stepFinished,
+            label: entry.redactedSummary,
+            fields: [
+                "origin": step.origin.rawValue,
+                "effectApplied": String(didApply),
+                "durationMs": String(duration.components.seconds * 1_000
+                    + duration.components.attoseconds / 1_000_000_000_000_000),
+            ],
+            monotonicNanos: nanos, wallTime: recordedAt)
         return entry
     }
+
+    /// Retained timeline events for this journal, oldest first.
+    public func timelineEvents() -> [TimelineEvent] { timeline.events }
+
+    /// JSON export of the journal timeline (redacted, drop count explicit).
+    public func timelineExportJSON() throws -> Data { try timeline.exportJSON() }
 
     /// A coordinator write is allowed only while its original turn and
     /// session are admitted, including after the actor hop to this journal.
@@ -422,6 +459,7 @@ public actor ActionJournal {
         entryBytesByID.removeAll()
         undoPayloads.removeAll()
         totalRetainedBytes = 0
+        timeline.clear()
     }
 
     /// Produces a safe action line that never includes user text from `typeText` or `setValue`.

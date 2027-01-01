@@ -371,6 +371,18 @@ struct TurnRouterDecisionTests {
         #expect(steps[0].provenance != nil)
     }
 
+    @Test func normalizedDecisionCannotProducePointFromCollapsedOrOutOfScopeBox() {
+        let frame = Rect(x: -160, y: -30, width: 160, height: 90)
+        #expect(DecisionBatchBuilder.globalPoint(fromNormalizedBox: .init(x: 0, y: 0, width: 1, height: 1),
+                                                 frameInPoints: frame) == .init(x: -80, y: 15))
+        #expect(DecisionBatchBuilder.globalPoint(fromNormalizedBox: .init(x: 1, y: 0, width: 0, height: 1),
+                                                 frameInPoints: frame) == nil)
+        #expect(DecisionBatchBuilder.globalPoint(fromNormalizedBox: .init(x: 0, y: 1, width: 1, height: 0),
+                                                 frameInPoints: frame) == nil)
+        #expect(DecisionBatchBuilder.globalPoint(fromNormalizedBox: .init(x: 0, y: 0, width: 1, height: 1),
+                                                 frameInPoints: .init(x: 1.0e30, y: 0, width: 1, height: 1)) == nil)
+    }
+
     @Test func normalizedBoxConvertsAt2xScale() async throws {
         // Urgent, scale 2x: 2880×1800 px frame in 1440×900 points.
         // Normalized center (0.25, 0.5) -> (360, 450) points, not pixels.
@@ -410,7 +422,7 @@ struct TurnRouterDecisionTests {
             .textDelta("click @e12\ndone\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(decisionProvider: provider, generator: generator)
+        let router = TurnRouterEngine(decisionProvider: provider, generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshotWithButton(),
@@ -437,7 +449,7 @@ struct TurnRouterDecisionTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(decisionProvider: provider, generator: generator)
+        let router = TurnRouterEngine(decisionProvider: provider, generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshotWithButton(),
@@ -459,7 +471,7 @@ struct TurnRouterDecisionTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(decisionProvider: provider, generator: generator)
+        let router = TurnRouterEngine(decisionProvider: provider, generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshotWithButton(),
@@ -478,7 +490,7 @@ struct TurnRouterDecisionTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(decisionProvider: provider, generator: generator)
+        let router = TurnRouterEngine(decisionProvider: provider, generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("Lumiere, manda um e-mail para o time"),
             snapshot: nil,
@@ -499,7 +511,7 @@ struct TurnRouterDecisionTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator)
+        let router = TurnRouterEngine(generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("manda um e-mail para o time"),
             snapshot: snapshot,
@@ -528,7 +540,7 @@ struct TurnRouterDecisionTests {
                 .finished(GenerationUsage(model: "fake", total: .zero)),
             ]
         )
-        let textRouter = TurnRouterEngine(generator: textOnly)
+        let textRouter = TurnRouterEngine(generator: textOnly).usingImmediateFixtureModelClock()
         _ = try await textRouter.route(
             transcript: RoutingFixtures.transcript("manda um e-mail para o time"),
             snapshot: snapshot,
@@ -572,7 +584,7 @@ struct TurnRouterDecisionTests {
             .textDelta("click @e12\ndone\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator)
+        let router = TurnRouterEngine(generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("manda um e-mail para o time"),
             snapshot: snapshotWithButton(),
@@ -597,7 +609,7 @@ struct TurnRouterDecisionTests {
             .textDelta("click @e12\ndone\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let bareRouter = TurnRouterEngine(generator: bareGenerator)
+        let bareRouter = TurnRouterEngine(generator: bareGenerator).usingImmediateFixtureModelClock()
         let bareDecision = try await bareRouter.route(
             transcript: RoutingFixtures.transcript("manda um e-mail para o time"),
             snapshot: snapshotWithButton(),
@@ -633,7 +645,7 @@ struct TurnRouterDecisionTests {
             .textDelta("click @e12\ndone\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(decisionProvider: textOnlyDecision, generator: generator)
+        let router = TurnRouterEngine(decisionProvider: textOnlyDecision, generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshotWithButton(),
@@ -692,7 +704,7 @@ struct TurnRouterDecisionTests {
             .textDelta("click @e12\ndone\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(decisionProvider: provider, generator: generator)
+        let router = TurnRouterEngine(decisionProvider: provider, generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshot,
@@ -755,7 +767,7 @@ struct TurnRouterDecisionTests {
             configuration: TurnRouterConfiguration(decisionTimeout: .milliseconds(5)),
             decisionProvider: slow,
             generator: generator
-        )
+        ).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("acha o botão de enviar"),
             snapshot: snapshot,
@@ -803,7 +815,7 @@ struct TurnRouterDecisionTests {
         let clock = ManualDecisionClock()
         var router = TurnRouterEngine(decisionProvider: provider, generator: FakeGeneratorProvider(events: [
             .textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero)),
-        ]))
+        ])).usingImmediateFixtureModelClock()
         router.decisionClock = clock.routerClock
         let engine = router
         let snapshot = snapshotWithButton()
@@ -847,7 +859,7 @@ struct TurnRouterDecisionTests {
             configuration: .default,
             decisionProvider: gated,
             generator: generator
-        )
+        ).usingImmediateFixtureModelClock()
         router.decisionClock = manualClock.routerClock
 
         let snapshot = snapshotWithButton()
@@ -898,7 +910,7 @@ struct TurnRouterDecisionTests {
             configuration: .default,
             decisionProvider: stubborn,
             generator: generator
-        )
+        ).usingImmediateFixtureModelClock()
         router.decisionClock = manualClock.routerClock
 
         let snapshot = snapshotWithButton()
@@ -962,7 +974,7 @@ struct TurnRouterDecisionTests {
             configuration: TurnRouterConfiguration(decisionTimeout: budget),
             decisionProvider: stubborn,
             generator: generator
-        )
+        ).usingImmediateFixtureModelClock()
         router.decisionClock = manualClock.routerClock
 
         let snapshot = snapshotWithButton()
@@ -1068,7 +1080,7 @@ struct TurnRouterDecisionTests {
             .textDelta("click @e12\ntype \"oi\" @e9\ndone\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator)
+        let router = TurnRouterEngine(generator: generator).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: RoutingFixtures.transcript("manda um e-mail para o time"),
             snapshot: snapshot,
@@ -1114,7 +1126,7 @@ struct TurnRouterDecisionTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let portRouter: any TurnRouter = TurnRouterEngine(decisionProvider: provider, generator: generator)
+        let portRouter: any TurnRouter = TurnRouterEngine(decisionProvider: provider, generator: generator).usingImmediateFixtureModelClock()
         let context = RoutingContext(
             snapshot: snapshotWithButton(),
             screenImage: sampleScreenImage()

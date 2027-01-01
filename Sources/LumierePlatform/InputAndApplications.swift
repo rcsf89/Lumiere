@@ -5,6 +5,16 @@ import LumiereCore
 /// must not be attempted by retry/fallback in the same turn.
 public enum InputDispatchRefusal: Error, Equatable, Sendable {
     case hostUnavailable, windowChanged, unverifiedUndo
+    /// The native event batch had no accepted events (or none were submitted).
+    /// Do not try another dispatch route after this explicit refusal.
+    case noEventsAccepted
+}
+
+/// One or more native events may already have reached the input stream,
+/// including an earlier accepted batch of this same operation. This is a
+/// terminal uncertainty, never authority to repeat, undo or guess a suffix.
+public enum InputDispatchUncertainty: Error, Equatable, Sendable {
+    case effectUnconfirmed
 }
 
 /// In-memory evidence of the exact native window whose snapshot a step was judged against.
@@ -21,6 +31,27 @@ public struct ActionWindowEvidence: Sendable {
 
 public enum ActionWindowContext {
     @TaskLocal public static var current: ActionWindowEvidence? = nil
+}
+
+/// Visual marks are presentation only: this token does not authorize input,
+/// capture, approvals or provider calls. It originates with the managed step,
+/// never by sampling a newer native ticket in a delayed render callback.
+public struct VisualMarkScope: Hashable, Sendable {
+    public let admission: UInt64
+    public let generation: UInt64
+    public let step: UInt64
+    public init(admission: UInt64, generation: UInt64, step: UInt64) {
+        self.admission=admission; self.generation=generation; self.step=step
+    }
+    public var valid: Bool { admission != 0 && generation != 0 && step != 0 }
+    public func isNewer(than other: Self) -> Bool {
+        if admission != other.admission { return admission > other.admission }
+        if generation != other.generation { return generation > other.generation }
+        return step > other.step
+    }
+}
+public enum VisualMarkContext {
+    @TaskLocal public static var current: VisualMarkScope? = nil
 }
 
 /// A low-level input primitive injected by the platform input driver.
@@ -100,6 +131,21 @@ public protocol ApplicationController: Sendable {
     /// Opens a URL with one application (the browser the request just opened), or in the URL's default
     /// handler when that application does not open such URLs.
     func open(url: URL, with application: AppRef) async throws
+}
+
+/// Independently observed foreground folder result; no path or directory content crosses this boundary.
+/// A native dispatch with unknown effect is terminal and must never be attempted a second time.
+public enum KnownFolderOpenResult: Sendable, Hashable {
+    case alreadyOpen
+    case confirmed(application: AppRef, window: WindowCaptureIdentity)
+    case notSent
+    case unsupported
+    case unconfirmed
+}
+
+/// Optional platform contract, invoked only for a locally admitted exact known-folder request.
+public protocol KnownFolderApplicationController: ApplicationController {
+    func open(knownFolder: KnownSystemFolder) async -> KnownFolderOpenResult
 }
 
 public extension ApplicationController {

@@ -6,7 +6,7 @@ import LumierePlatform
 /// cancellation that wins before the continuation is attached cannot lose the resume.
 final class SettleWaiter: @unchecked Sendable {
     let id: UUID
-    var baselineFrameReceptionSequence: UInt64?
+    var lastFrameReceptionSequence: UInt64?
     var baselineAccessibilityChangeAt: Date
     var lastUnstableFrameAt: ContinuousClock.Instant
     var settleVersion: UInt64 = 0
@@ -14,7 +14,9 @@ final class SettleWaiter: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<ObservationSettleEvidence, Never>?
     private var completion: ObservationSettleEvidence?
-    private var quietTasks: [UUID: Task<Void, Never>] = [:]
+    // Access only while holding SettleSignalCenter.lock. At most one timer for the entire stable burst.
+    var quietTask: Task<Void, Never>?
+    var latestQuietRatio: Double?
 
     init(
         id: UUID,
@@ -23,7 +25,7 @@ final class SettleWaiter: @unchecked Sendable {
         startedAt: ContinuousClock.Instant
     ) {
         self.id = id
-        self.baselineFrameReceptionSequence = baselineFrameReceptionSequence
+        self.lastFrameReceptionSequence = baselineFrameReceptionSequence
         self.baselineAccessibilityChangeAt = baselineAccessibilityChangeAt
         self.lastUnstableFrameAt = startedAt
     }
@@ -39,23 +41,6 @@ final class SettleWaiter: @unchecked Sendable {
         lock.unlock()
     }
 
-    func addQuietTask(_ task: Task<Void, Never>, id: UUID) {
-        lock.lock()
-        guard completion == nil else {
-            lock.unlock()
-            task.cancel()
-            return
-        }
-        quietTasks[id] = task
-        lock.unlock()
-    }
-
-    func removeQuietTask(id: UUID) {
-        lock.lock()
-        quietTasks.removeValue(forKey: id)
-        lock.unlock()
-    }
-
     @discardableResult
     func complete(evidence: ObservationSettleEvidence) -> Bool {
         lock.lock()
@@ -66,12 +51,7 @@ final class SettleWaiter: @unchecked Sendable {
         completion = evidence
         let attachedContinuation = continuation
         continuation = nil
-        let tasks = Array(quietTasks.values)
-        quietTasks.removeAll()
         lock.unlock()
-        for task in tasks {
-            task.cancel()
-        }
         attachedContinuation?.resume(returning: evidence)
         return true
     }
@@ -105,106 +85,100 @@ final class SettleSignalCenter: @unchecked Sendable {
         lock.unlock()
     }
 
+    // Removal under the registry lock elects exactly one winner. Cancel a sleeper and resume
+    // a continuation only AFTER releasing the lock (cancellation handlers can run inline).
     @discardableResult
     func complete(_ waiter: SettleWaiter, evidence: ObservationSettleEvidence) -> Bool {
         lock.lock()
-        if waiters[waiter.id] === waiter {
-            waiters.removeValue(forKey: waiter.id)
-        }
+        guard waiters[waiter.id] === waiter else { lock.unlock(); return false }
+        waiters.removeValue(forKey: waiter.id)
+        let timer = waiter.quietTask
+        waiter.quietTask = nil
         lock.unlock()
+        timer?.cancel()
         return waiter.complete(evidence: evidence)
     }
 
     func handleFrame(_ frame: ScreenFrame, receptionSequence: UInt64, stableThreshold: Double, quietWindow: Duration) {
         let now = clock.now
         var completions: [(SettleWaiter, ObservationSettleEvidence)] = []
+        var cancellations: [Task<Void, Never>] = []
 
         lock.lock()
         for (id, waiter) in waiters {
-            guard receptionSequence != waiter.baselineFrameReceptionSequence, let ratio = frame.changeRatio else { continue }
-            if !ratio.isFinite || ratio > stableThreshold {
+            if let last = waiter.lastFrameReceptionSequence, receptionSequence <= last { continue }
+            waiter.lastFrameReceptionSequence = receptionSequence
+            guard let ratio = frame.changeRatio, ratio.isFinite, (0...1).contains(ratio), ratio <= stableThreshold else {
+                // Missing/invalid evidence also breaks a stable run. A timer from that run must
+                // never fire later with the old ratio, even if cancellation loses a scheduling race.
                 waiter.lastUnstableFrameAt = now
-                waiter.settleVersion += 1
-            } else {
-                let quietElapsed = waiter.lastUnstableFrameAt.duration(to: now)
-                if quietElapsed >= quietWindow {
-                    waiters.removeValue(forKey: id)
-                    completions.append((waiter, .frameDiff(changeRatio: ratio)))
-                } else {
-                    scheduleQuietCompletion(
-                        waiter: waiter,
-                        version: waiter.settleVersion,
-                        evidence: .frameDiff(changeRatio: ratio),
-                        after: quietWindow - quietElapsed
-                    )
+                waiter.settleVersion &+= 1
+                waiter.latestQuietRatio = nil
+                if let timer = waiter.quietTask {
+                    cancellations.append(timer)
+                    waiter.quietTask = nil
+                }
+                continue
+            }
+            waiter.latestQuietRatio = ratio
+            let due = waiter.lastUnstableFrameAt.advanced(by: quietWindow)
+            if now >= due {
+                waiters.removeValue(forKey: id)
+                if let timer = waiter.quietTask { cancellations.append(timer); waiter.quietTask = nil }
+                completions.append((waiter, .frameDiff(changeRatio: ratio)))
+            } else if waiter.quietTask == nil {
+                let version = waiter.settleVersion
+                waiter.quietTask = Task { [clock] in
+                    do {
+                        let remaining = clock.now.duration(to: due)
+                        if remaining > .zero { try await clock.sleep(for: remaining) }
+                        self.finishQuiet(waiter, version: version)
+                    } catch { /* A newer frame, stop or deadline won. */ }
                 }
             }
         }
         lock.unlock()
 
-        for (waiter, evidence) in completions {
-            waiter.complete(evidence: evidence)
-        }
+        for timer in cancellations { timer.cancel() }
+        for (waiter, evidence) in completions { waiter.complete(evidence: evidence) }
     }
 
-    private func scheduleQuietCompletion(
-        waiter: SettleWaiter,
-        version: UInt64,
-        evidence: ObservationSettleEvidence,
-        after delay: Duration
-    ) {
-        let taskID = UUID()
-        let task = Task {
-            do {
-                if delay > .zero {
-                    try await clock.sleep(for: delay)
-                }
-                completeIfVersion(waiter, version: version, evidence: evidence)
-            } catch {
-                // Cancellation means a newer unstable frame or another settlement signal won the race.
-            }
-            waiter.removeQuietTask(id: taskID)
-        }
-        waiter.addQuietTask(task, id: taskID)
-    }
-
-    @discardableResult
-    private func completeIfVersion(
-        _ waiter: SettleWaiter,
-        version: UInt64,
-        evidence: ObservationSettleEvidence
-    ) -> Bool {
+    private func finishQuiet(_ waiter: SettleWaiter, version: UInt64) {
         lock.lock()
-        guard waiters[waiter.id] === waiter, waiter.settleVersion == version else {
-            lock.unlock()
-            return false
-        }
+        guard waiters[waiter.id] === waiter, waiter.settleVersion == version,
+              let ratio = waiter.latestQuietRatio else { lock.unlock(); return }
         waiters.removeValue(forKey: waiter.id)
+        waiter.quietTask = nil
         lock.unlock()
-        return waiter.complete(evidence: evidence)
+        waiter.complete(evidence: .frameDiff(changeRatio: ratio))
     }
 
     func handleAccessibilityChange(_ change: AccessibilityChange) {
-        var completions: [SettleWaiter] = []
+        var completions: [(SettleWaiter, Task<Void, Never>?)] = []
         lock.lock()
         for (id, waiter) in waiters where change.at >= waiter.baselineAccessibilityChangeAt {
             waiters.removeValue(forKey: id)
-            completions.append(waiter)
+            completions.append((waiter, waiter.quietTask))
+            waiter.quietTask = nil
         }
         lock.unlock()
-
-        for waiter in completions {
+        for (waiter, timer) in completions {
+            timer?.cancel()
             waiter.complete(evidence: .accessibilityChange(kind: change.kind))
         }
     }
 
     func completeAll(evidence: ObservationSettleEvidence) {
         lock.lock()
-        let all = Array(waiters.values)
+        let all = waiters.values.map { waiter in
+            let timer = waiter.quietTask
+            waiter.quietTask = nil
+            return (waiter, timer)
+        }
         waiters.removeAll()
         lock.unlock()
-
-        for waiter in all {
+        for (waiter, timer) in all {
+            timer?.cancel()
             waiter.complete(evidence: evidence)
         }
     }

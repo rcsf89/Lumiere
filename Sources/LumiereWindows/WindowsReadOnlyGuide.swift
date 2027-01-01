@@ -7,40 +7,64 @@ enum WindowsReadOnlyGuide {
     enum Request: Equatable, Sendable { case invalid, target(name: String, group: String?) }
     enum Response: Equatable, Sendable { case unavailable, ambiguous, marked(Rect) }
 
-    static func parse(_ text: String) -> Request? {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Typed protocol tokens, not translations selected by the current UI or voice language.
+    // The local router must consume any recognised marker even when its arguments are invalid.
+    private static let slashMarkers = ["/guia", "/guide", "/guía", "/repérer", "/zeigen", "/ガイド", "/定位"]
+    private static let phrase = "mostra-me onde fica"
+
+    private static func startsMarker(_ lower: String, _ marker: String) -> Bool {
+        guard lower.hasPrefix(marker) else { return false }
+        guard let next = lower.dropFirst(marker.count).unicodeScalars.first else { return true }
+        // IMEs often adjoin a target to the CJK token: keep it local but reject
+        // the missing separator. Longer Latin words such as /guias stay ordinary input.
+        if marker == "/ガイド" || marker == "/定位" { return true }
+        return !CharacterSet.alphanumerics.contains(next)
+    }
+
+    private static func badScalar(_ s: Unicode.Scalar) -> Bool {
+        s.properties.generalCategory == .format || CharacterSet.controlCharacters.contains(s) ||
+            (CharacterSet.whitespacesAndNewlines.contains(s) && s.value != 32)
+    }
+
+    static func parse(_ raw: String) -> Request? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Do not normalise or lower-case ordinary input just to rule out a typed shortcut.
+        guard let first = trimmed.first, first == "/" || first == "／" || first == "M" || first == "m" else { return nil }
+        let text = trimmed.precomposedStringWithCanonicalMapping
         let lower = text.lowercased()
-        let matches: (String) -> Bool = { candidate in
-            guard lower.hasPrefix(candidate) else { return false }
-            guard let next = lower.dropFirst(candidate.count).unicodeScalars.first else { return true }
-            // Only a longer word (e.g. /guias) is not the local marker.
-            return !CharacterSet.alphanumerics.contains(next)
-        }
-        guard let prefix = ["/guia", "mostra-me onde fica"].first(where: matches) else {
-            // Reserve malformed spellings of the spaced command too.
-            let words = lower.unicodeScalars.split { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }
-            let folded = words.map(String.init).joined(separator: " ")
-            let marker = "mostra-me onde fica"
-            if folded.hasPrefix(marker) {
-                let next = folded.dropFirst(marker.count).unicodeScalars.first
-                if next.map({ !CharacterSet.alphanumerics.contains($0) }) ?? true { return .invalid }
+        let marker = slashMarkers.first { startsMarker(lower, $0) } ?? (startsMarker(lower, phrase) ? phrase : nil)
+        guard let marker else {
+            // Reserve common malformed boundaries; never normalise them into a usable command.
+            // In particular a full-width slash or a space/formatting mark after the slash is invalid.
+            if first == "/" || first == "／" {
+                let tail = String(lower.dropFirst()).unicodeScalars.drop(while: {
+                    CharacterSet.whitespacesAndNewlines.contains($0) || badScalar($0)
+                }).filter { $0.properties.generalCategory != .format }
+                let candidate = "/" + String(String.UnicodeScalarView(tail))
+                if slashMarkers.contains(where: { startsMarker(candidate, $0) }) { return .invalid }
+            } else {
+                let words = lower.unicodeScalars.split { CharacterSet.whitespacesAndNewlines.contains($0) || badScalar($0) }
+                if startsMarker(words.map(String.init).joined(separator: " "), phrase) { return .invalid }
             }
             return nil
         }
-        let suffix = text.dropFirst(prefix.count)
+
+        let suffix = text.dropFirst(marker.count)
         guard text.count <= 220, suffix.isEmpty || suffix.first == ":" || suffix.first == " ",
-              !text.unicodeScalars.contains(where: {
-                  CharacterSet.controlCharacters.contains($0) || (CharacterSet.whitespacesAndNewlines.contains($0) && $0.value != 32)
-              }) else { return .invalid }
-        var rest = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-        if rest.first == ":" { rest.removeFirst() }
+              !raw.unicodeScalars.contains(where: badScalar) else { return .invalid }
+        var rest = String(suffix).trimmingCharacters(in: .whitespaces)
+        if rest.first == ":" {
+            rest.removeFirst()
+            rest = rest.trimmingCharacters(in: .whitespaces)
+        }
+        guard rest.first != ":", rest.first != "：", !rest.contains("＞") else { return .invalid }
         let parts = rest.components(separatedBy: " > ").map { $0.trimmingCharacters(in: .whitespaces) }
         guard (1...2).contains(parts.count), parts.allSatisfy({ !$0.isEmpty && $0.count <= 100 && !$0.contains(">") }) else { return .invalid }
         return .target(name: parts.last!, group: parts.count == 2 ? parts.first : nil)
     }
 
     private static func key(_ name: String?) -> String {
-        (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
     static func resolve(_ request: Request, in tree: AccessibilitySnapshot, scope: WindowCaptureIdentity) -> Response {

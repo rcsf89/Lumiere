@@ -42,6 +42,38 @@ struct ListeningReadinessTests {
         await harness.coordinator.stop()
     }
 
+    #if os(Windows)
+    @Test func startupVoiceDiagnosticsAreLocalizedAndOpaque() async {
+        for reason in VoiceInputFailureReason.allCases {
+            #expect(Set(InterfaceLanguage.allCases.map { reason.interfaceMessage(language: $0) }).count == 7)
+            #expect(VoiceInputFailureReason.recognize(reason.error) == reason)
+        }
+        let secret = "C:\\private\\model secret"
+        #expect(VoiceInputFailureReason.recognize(LumiereError.providerUnavailable("voice-input:" + secret)) == nil)
+        for language in InterfaceLanguage.allCases {
+            for reason in [VoiceInputFailureReason.engineMissing, .modelUnavailable, .microphoneUnavailable, .microphoneDenied] {
+                let router = FakeTurnRouter { _, _ in .ignore }
+                let harness = LoopTestHarness(router: router, voice: FakeVoiceIO(opening: {
+                    throw reason.error
+                }), currentDisplayLanguage: { language })
+                await harness.coordinator.beginListening()
+                #expect(await harness.coordinator.state == .error)
+                #expect(await harness.overlay.states.last?.1 == reason.interfaceMessage(language: language))
+                #expect(await harness.overlay.states.allSatisfy { $0.0 != .listening })
+                #expect(await router.warmUpCount == 0)
+                await harness.coordinator.stop()
+            }
+            let harness = LoopTestHarness(router: FakeTurnRouter { _, _ in .ignore }, voice: FakeVoiceIO(opening: {
+                throw LumiereError.providerUnavailable(secret)
+            }), currentDisplayLanguage: { language })
+            await harness.coordinator.beginListening()
+            #expect(await harness.overlay.states.last?.1 == runtimeExpected(.noVoice, legacy: SessionCoordinator.voiceUnavailableMessage, language: language))
+            #expect(await harness.overlay.states.last?.1?.contains(secret) == false)
+            await harness.coordinator.stop()
+        }
+    }
+    #endif
+
     @Test("Shutdown fences a late microphone open and never restarts observation")
     func stoppedWhileStarting() async {
         let latch = LoopLatch()

@@ -190,6 +190,7 @@ extension ScreenIntentResolver {
         let isBrowser = KnownApplications.isBrowser(snapshot.app.bundleID)
         let strips = TabStrip.strips(in: snapshot).filter { !isBrowser || !$0.isInPage }
         let matches = TabStrip.tabs(named: name, in: strips)
+        guard matches.count <= 1 else { return .ambiguousTabClose(name: name) }
         guard matches.count == 1, let close = try? KeyCombo(key: "w", modifiers: [.command]) else { return .needsPlanner }
         return .actions([Self.pressTab(matches[0]), .press(close)])
     }

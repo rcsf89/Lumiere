@@ -54,7 +54,7 @@ struct OrdinalRouterWiringTests {
     @Test func aClearOrdinalIsClickedLocallyWithoutCallingAnyModel() async throws {
         let decider = jev()
         let writer = generator()
-        let router = TurnRouterEngine(decisionProvider: decider, generator: writer)
+        let router = TurnRouterEngine(decisionProvider: decider, generator: writer).usingImmediateFixtureModelClock()
         let decision = try await route(router, "clica no segundo resultado", OrdinalFixtures.resultList(), generation: 7)
         guard case let .steps(steps, _, route) = decision else {
             Issue.record("expected local steps, got \(decision)")
@@ -71,7 +71,7 @@ struct OrdinalRouterWiringTests {
     @Test func aSearchWithoutASiteIsTypedLocallyWithoutThePlanner() async throws {
         let decider = jev()
         let writer = generator()
-        let router = TurnRouterEngine(decisionProvider: decider, generator: writer)
+        let router = TurnRouterEngine(decisionProvider: decider, generator: writer).usingImmediateFixtureModelClock()
         let decision = try await route(router, "pesquisa receita de bolo", OrdinalFixtures.inAnApp(OrdinalFixtures.resultList()))
         guard case let .steps(steps, _, route) = decision else {
             Issue.record("expected local steps, got \(decision)")
@@ -87,7 +87,7 @@ struct OrdinalRouterWiringTests {
 
     @Test func anAmbiguousOrdinalStillGoesToTheDecisionModel() async throws {
         let decider = jev()
-        let router = TurnRouterEngine(decisionProvider: decider, generator: generator())
+        let router = TurnRouterEngine(decisionProvider: decider, generator: generator()).usingImmediateFixtureModelClock()
         let decision = try await route(router, "clica no primeiro resultado", OrdinalFixtures.resultList(adFirst: true))
         if case let .steps(steps, _, .local) = decision {
             #expect(!steps.contains { $0.action == .click(target: .element(OrdinalFixtures.id("r1")), button: .left, count: 1) },
@@ -98,7 +98,9 @@ struct OrdinalRouterWiringTests {
 
     @Test func aSearchFieldThatHoldsTextStillGoesToThePlanner() async throws {
         let writer = generator()
-        let router = TurnRouterEngine(decisionProvider: jev(), generator: writer)
+        var router = TurnRouterEngine(decisionProvider: jev(), generator: writer)
+        // This immediate fake isolates routing from the test runner's elapsed time.
+        router.textModelWaitClock = ManualWaitClock().waitClock
         let field = OrdinalFixtures.element("s2", .textField, nil, x: 300, y: 140, width: 400,
                                             placeholder: "Pesquisar receitas", value: "bolo de milho")
         let decision = try await route(router, "pesquisa receita de bolo", OrdinalFixtures.inAnApp(OrdinalFixtures.page([field])))

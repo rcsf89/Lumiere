@@ -50,6 +50,9 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     public var speakReplies: Bool
     /// Whether planner `ask` controls automatically reopen listening.
     public var reopenListeningOnAsk: Bool
+    /// Explicit-request shell: physical ownership survives event-admission
+    /// retirement until exact Stop/replacement cleanup. Legacy defaults off.
+    public var retiresScopedVoiceOnExplicitReplacement: Bool
     /// Highlight style sent to the overlay before executing element actions.
     public var highlightStyle: HighlightStyle
     /// Upper bound for terminal cleanup (observer teardown / spoken notice) once the turn
@@ -99,9 +102,11 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         answerShortcut: String? = nil,
         requireVerifiedActionWindow: Bool = false,
         requiresVerifiedUndo: Bool = false,
-        spokenAnswerFailureNotice: String? = nil
+        spokenAnswerFailureNotice: String? = nil,
+        retiresScopedVoiceOnExplicitReplacement: Bool = false
     ) {
         self.spokenAnswerFailureNotice = spokenAnswerFailureNotice
+        self.retiresScopedVoiceOnExplicitReplacement = retiresScopedVoiceOnExplicitReplacement
         self.requiresVerifiedUndo = requiresVerifiedUndo
         self.answerShortcut = answerShortcut
         self.requireVerifiedActionWindow = requireVerifiedActionWindow
@@ -183,6 +188,17 @@ public actor SessionCoordinator {
         /// so platforms without a lock signal keep today's behaviour. The probe must be
         /// cheap and non-blocking: it is read on the actor at every generation fence.
         public var isSessionActive: @Sendable () -> Bool
+        /// Optional live reply presentation policy, independent of input, locale and provider.
+        public var replySpeechGate: ReplySpeechGate?
+        /// Saved and activated policy only. Unknown is never described as local or as a transmission.
+        public var replyOutputPolicy: SessionProviderPolicy?
+        /// Read-only presentation gate, not authority to execute an action.
+        public var replyAdmissionCurrent: (@Sendable (UInt64) -> Bool)?
+        /// Optional display-only resolver for the current acknowledged interface
+        /// language. Never used as speech, model context or action authority.
+        public var currentSpokenAnswerFailureNotice: (@Sendable () -> String)?
+        /// Consult only for UI captions; no speech, provider or command authority.
+        public var currentDisplayLanguage: (@Sendable () -> InterfaceLanguage)?
 
         public init(
             router: any TurnRouter,
@@ -202,12 +218,22 @@ public actor SessionCoordinator {
             mediaPlayback: (any MediaPlaybackProbing)? = nil,
             recentRequest: RecentRequest = RecentRequest(),
             measureVoice: (@Sendable ([UInt64]) -> MeasuredVoice?)? = nil,
-            isSessionActive: @escaping @Sendable () -> Bool = { true }
+            isSessionActive: @escaping @Sendable () -> Bool = { true },
+            replySpeechGate: ReplySpeechGate? = nil,
+            replyOutputPolicy: SessionProviderPolicy? = nil,
+            replyAdmissionCurrent: (@Sendable (UInt64) -> Bool)? = nil,
+            currentSpokenAnswerFailureNotice: (@Sendable () -> String)? = nil,
+            currentDisplayLanguage: (@Sendable () -> InterfaceLanguage)? = nil
         ) {
             self.router = router
             self.recentRequest = recentRequest
             self.measureVoice = measureVoice
             self.isSessionActive = isSessionActive
+            self.replySpeechGate = replySpeechGate
+            self.replyOutputPolicy = replyOutputPolicy
+            self.replyAdmissionCurrent = replyAdmissionCurrent
+            self.currentSpokenAnswerFailureNotice = currentSpokenAnswerFailureNotice
+            self.currentDisplayLanguage = currentDisplayLanguage
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -335,7 +361,41 @@ public actor SessionCoordinator {
 
     private let dependencies: Dependencies
     private var configuration: SessionCoordinatorConfiguration
-    private let timingBus = LoopTimingBus()
+    // No implicit timing observer in the Windows app: do not make an event or
+    // hop to a second actor until someone has explicitly requested the stream.
+    private var timingBus: LoopTimingBus?
+    // Off by default. Contains bounded numeric samples, never timestamps, prompts or pixels in output.
+    private var latencyWindow: SessionLatencyWindow?
+    public func beginLatencyDiagnostics(capacity: Int = 128) {
+        latencyWindow = SessionLatencyWindow(capacity: capacity)
+    }
+    public func latencyDiagnostics() -> SessionLatencySnapshot? { latencyWindow?.snapshot() }
+    public func clearLatencyDiagnostics() { latencyWindow = nil }
+    /// One actor-isolated mutation/read. No suspension between validating idle
+    /// status and executing inside the desktop's immutable admission.
+    public func applyLatencyControl(_ control: SessionLatencyControl,
+                                    admission: any SessionLatencyControlAdmission) -> SessionLatencyControlResult {
+        guard isIdleForTraining, dependencies.isSessionActive(), !Task.isCancelled else { return .unavailable }
+        return admission.performIfCurrent {
+            switch control {
+            case .start:
+                latencyWindow = SessionLatencyWindow(capacity: 128)
+                return .started
+            case .stop:
+                latencyWindow = nil
+                return .stopped
+            case .show:
+                guard let latencyWindow else { return .disabled }
+                return .report(latencyWindow.snapshot())
+            }
+        } ?? .unavailable
+    }
+    // A prior body can return even before its deferred end runs (timeout, Stop, or session close).
+    // Only re-evaluate the live generation fence for an explicitly active diagnostic.
+    @inline(__always) private func markLatency(_ metric: SessionLatencyMetric, generation: UInt64) {
+        guard latencyWindow != nil, canContinueGeneration(generation) else { return }
+        latencyWindow?.mark(metric, generation: generation)
+    }
     private var interruptDetector: ExecutionInterruptDetector
     private let applicationResolver: (any FastPathApplicationResolving)?
 
@@ -361,21 +421,40 @@ public actor SessionCoordinator {
 
     private var activeTurnID: UUID?
     private var activeObjectiveAdmission: UInt64?
+    private var activeReplyAdmission: UInt64?
+    private var replySpeechGeneration = ReplySpeechGenerationLease()
     private struct ExplicitVoiceObjective {
         let captureID: UUID
         let generation: UInt64
-        let ticket: UInt64
+        let ticket: UInt64?
+        let replyTicket: UInt64
     }
     private var listeningObjective: ExplicitVoiceObjective?
     // In-memory ordering fence, not a provider timestamp or a transcript history.
     // A typed correction wins even when it answers a pending question without opening a new turn.
     private var latestTypedIntent = UUID()
+    // Native desktop input tickets are minted synchronously on the UI thread.
+    // Actor arrival can be reordered by lazy setup, permissions or provider startup.
+    // Do not mistake a delayed older gesture (or duplicate) for a correction.
+    private var newestNativeInputAdmission: UInt64 = 0
+
+    private func claimNativeInput(_ admission: UInt64?) -> Bool {
+        guard let admission, admission != 0 else { return true } // unticketed/API path
+        guard admission > newestNativeInputAdmission else { return false }
+        newestNativeInputAdmission = admission
+        return true
+    }
     private var activeTurnGeneration: UInt64 = 0 {
         didSet {
             // The token belongs to the old turn until invalidation is emitted.
             if let id = activeTurnID { objectiveProgress(.invalidated, turnID: id) }
             activeObjectiveAdmission = nil
+            activeReplyAdmission = nil
+            replySpeechGeneration.revoke()
+            replySpeechGeneration = ReplySpeechGenerationLease()
             listeningObjective = nil
+            expectedVoiceFailureOpening = nil
+            retireVoiceLifecycleOpening()
             scrollVeto = nil
         }
     }
@@ -472,6 +551,8 @@ public actor SessionCoordinator {
     private var isExecutingStep: Bool { !executionClaims.isEmpty }
     /// The last of what is drawn for a step while it already runs (`drawBehind`).
     private var drawing: Task<Void, Never>?
+    private var visualStepSequence: UInt64 = 0 // presentation only; never recorded or executed
+    private var activeVisualMark: VisualMarkScope?
     private var finishedTurnIDs: Set<UUID> = []
     private var expiredTurnGenerations: Set<UInt64> = []
     /// Generation already interrupted by `interrupt(source:)`. Set synchronously in the same
@@ -497,6 +578,9 @@ public actor SessionCoordinator {
     private var interruptedResetTask: Task<Void, Never>?
     /// The words the pill shows now, so the first-Esc hint can put them back when its window closes.
     private var lastOverlayDetail: String?
+    // Presentation only; a transient Escape hint can restore the same caption
+    // using the then-acknowledged language if the original frame still owns it.
+    private var lastOverlayCaption: (any RuntimeCapsuleMessage)?
     private var escapeHintTask: Task<Void, Never>?
     private var voiceMonitorTask: Task<Void, Never>?
     private var voiceErrorMonitorTask: Task<Void, Never>?
@@ -504,20 +588,77 @@ public actor SessionCoordinator {
     private var warmUpTask: Task<Void, Never>?
     // Preparation owns no listening UI. An explicit stop or replacement also cancels the startup task.
     private var openingVoice: (id: UUID, task: Task<Void, Error>?)?
+    // Exact local lifecycle token, independent of the objective/reply ticket.
+    // It persists after a successful opening, until that opening is retired.
+    private var expectedVoiceFailureOpening: (id: UUID, generation: UInt64)?
+    // Only the real coordinator-owned ordered microphone stream uses this.
+    // It may follow its own admitted final into the request's generation,
+    // never a typed request, a replacement opening, or an explicit Stop.
+    private var monitorsScopedVoiceEvents = false
+    private var expectedVoiceLifecycleOpening: (id: UUID, generation: UInt64)?
+    // Device ownership is not an event receipt. A completed/typed turn can
+    // retire its receipt while the previously opened microphone is still live.
+    private var ownedScopedVoiceOpening: UUID?
+    private var retiringScopedVoiceOpening: (id: UUID, task: Task<Void, Never>)?
+    private var usesOwnedScopedVoiceRetirement: Bool {
+        configuration.retiresScopedVoiceOnExplicitReplacement && dependencies.voice is any OpeningScopedVoiceCapture
+    }
     public var isStartingOrListening: Bool { openingVoice != nil || state == .listening }
+    /// Used when the shell must confirm a Stop, not just inspect a pill state.
+    public var hasOpenVoiceRequest: Bool {
+        isStartingOrListening || ownedScopedVoiceOpening != nil || retiringScopedVoiceOpening != nil
+    }
 
     /// A read-only admission check for the separate desktop training window.
     /// No history or ports are touched; an apparently idle pill alone is insufficient.
     public var isIdleForTraining: Bool {
         !hasStopped && state == .idle && activeTurnTask == nil && pendingConfirmation == nil
-            && openingVoice == nil && continuousRun == nil && requestStop == nil
+            && openingVoice == nil && ownedScopedVoiceOpening == nil && retiringScopedVoiceOpening == nil
+            && continuousRun == nil && requestStop == nil
             && !isPanelListening && !isAnsweringHeld && !isExecutingStep && speakingNow == nil
             && panelSpeech == nil && verification == nil
+    }
+
+    private func retireVoiceLifecycleOpening() {
+        guard expectedVoiceLifecycleOpening != nil else { return }
+        expectedVoiceLifecycleOpening = nil
+        _ = speechStart.end() // never let old sound onset influence a successor
+    }
+
+    private func isCurrentVoiceLifecycleOpening(_ id: UUID) -> Bool {
+        guard let original = expectedVoiceLifecycleOpening, original.id == id,
+              original.generation == activeTurnGeneration else { return false }
+        return !hasStopped && !Task.isCancelled && !expiredTurnGenerations.contains(original.generation)
+            && dependencies.isSessionActive()
     }
 
     private func cancelOpeningVoice() {
         openingVoice?.task?.cancel()
         openingVoice = nil
+        expectedVoiceFailureOpening = nil
+        retireVoiceLifecycleOpening()
+    }
+
+    /// Synchronously transfer only the original owned/pending opening into one
+    /// recorded exact stop. Another open waits for this same stop; it cannot
+    /// retrospectively be selected by an old cleanup after an actor suspension.
+    private func beginScopedVoiceRetirement(pendingOpeningID: UUID? = nil) -> Task<Void, Never>? {
+        guard usesOwnedScopedVoiceRetirement, let voice = dependencies.voice as? any OpeningScopedVoiceCapture else { return nil }
+        if let retiringScopedVoiceOpening { return retiringScopedVoiceOpening.task }
+        guard let id = ownedScopedVoiceOpening ?? pendingOpeningID else { return nil }
+        if ownedScopedVoiceOpening == id { ownedScopedVoiceOpening = nil }
+        if expectedVoiceFailureOpening?.id == id { expectedVoiceFailureOpening = nil }
+        if expectedVoiceLifecycleOpening?.id == id { retireVoiceLifecycleOpening() }
+        let task = Task { [weak self] in
+            await voice.stopScopedListening(openingID: id)
+            await self?.finishScopedVoiceRetirement(id)
+        }
+        retiringScopedVoiceOpening = (id, task)
+        return task
+    }
+
+    private func finishScopedVoiceRetirement(_ id: UUID) {
+        if retiringScopedVoiceOpening?.id == id { retiringScopedVoiceOpening = nil }
     }
 
     /// The read behind a request that already ended (`verifyBehind`).
@@ -661,7 +802,9 @@ public actor SessionCoordinator {
 
     /// Subscribes to monotonic timing events for latency measurement.
     public func subscribeTiming() async -> AsyncStream<LoopTimingEvent> {
-        await timingBus.subscribe()
+        let bus = timingBus ?? LoopTimingBus()
+        timingBus = bus
+        return await bus.subscribe()
     }
 
     /// Updates silent mode at runtime.
@@ -684,23 +827,45 @@ public actor SessionCoordinator {
         guard !isStarted else { return }
         isStarted = true
 
-        let voiceEvents = dependencies.voice.events
         if monitorVoice {
-            voiceMonitorTask = Task { [weak self] in
-                for await event in voiceEvents {
-                    if Task.isCancelled { break }
-                    await self?.handleVoiceEvent(event)
+            if let source = dependencies.voice as? any OpeningScopedVoiceEvents {
+                monitorsScopedVoiceEvents = true
+                let events = source.openingEvents
+                voiceMonitorTask = Task { [weak self] in
+                    for await event in events {
+                        if Task.isCancelled { break }
+                        await self?.handleVoiceOpeningEvent(event)
+                    }
+                }
+            } else {
+                let voiceEvents = dependencies.voice.events
+                voiceMonitorTask = Task { [weak self] in
+                    for await event in voiceEvents {
+                        if Task.isCancelled { break }
+                        await self?.handleVoiceEvent(event)
+                    }
                 }
             }
         }
 
-        // Voice failures mid-listening ride the dedicated `errors` stream, not `events`:
-        // without this subscription the coordinator would stay in `.listening` forever.
-        let voiceErrors = dependencies.voice.errors
-        voiceErrorMonitorTask = Task { [weak self] in
-            for await error in voiceErrors {
-                if Task.isCancelled { break }
-                await self?.handleVoiceFailure(error)
+        // The real pipeline stamps each local opening's fatal errors. Never
+        // subscribe to both streams: its delayed bare error could retire a
+        // successor. Legacy ports retain their original unscoped contract.
+        if let source = dependencies.voice as? any OpeningScopedVoiceCapture {
+            let failures = source.openingFailures
+            voiceErrorMonitorTask = Task { [weak self] in
+                for await failure in failures {
+                    if Task.isCancelled { break }
+                    await self?.handleVoiceOpeningFailure(failure)
+                }
+            }
+        } else {
+            let voiceErrors = dependencies.voice.errors
+            voiceErrorMonitorTask = Task { [weak self] in
+                for await error in voiceErrors {
+                    if Task.isCancelled { break }
+                    await self?.handleVoiceFailure(error)
+                }
             }
         }
 
@@ -719,6 +884,7 @@ public actor SessionCoordinator {
     /// coordinator for a new session (`SessionAssembly.makeSession` already does).
     public func stop() async {
         hasStopped = true
+        latencyWindow = nil // a retired/locked desktop never retains a prior diagnostic
         cancelOpeningVoice()
         isStarted = false
         // Fence and cancel in-flight detached terminal cleanups first (L-R6-3): stop()
@@ -748,6 +914,11 @@ public actor SessionCoordinator {
         continuousRunGeneration = nil
         await dependencies.voice.stopSpeaking()
         await dependencies.voice.stopListening()
+        // Terminal coordinator shutdown can clear its own whole pipeline; no
+        // successor is admitted. Wait for any previously issued exact stop.
+        await retiringScopedVoiceOpening?.task.value
+        ownedScopedVoiceOpening = nil
+        retiringScopedVoiceOpening = nil
         launchDetachedObserverTeardown(token: nextTerminalCleanupToken())
         dependencies.executor.stopMonitoring()
         await transition(to: .idle, detail: nil)
@@ -755,8 +926,11 @@ public actor SessionCoordinator {
     }
 
     /// Triggers listening mode and runs parallel warm-up (observer + router) without blocking listening.
-    public func beginListening(locale: String? = nil, objectiveAdmission: UInt64? = nil) async {
-        guard !hasStopped, !isStartingOrListening, dependencies.isSessionActive() else { return }
+    public func beginListening(locale: String? = nil, objectiveAdmission: UInt64? = nil, replyAdmission: UInt64? = nil,
+                               explicitInputCurrent: (@Sendable () -> Bool)? = nil) async {
+        guard !hasStopped, !Task.isCancelled, !isStartingOrListening, dependencies.isSessionActive(),
+              explicitInputCurrent?() ?? true else { return }
+        guard claimNativeInput(objectiveAdmission.flatMap { $0 == 0 ? nil : $0 } ?? replyAdmission) else { return }
         let attempt = UUID()
         openingVoice = (attempt, nil)
         defer { if openingVoice?.id == attempt { openingVoice = nil } }
@@ -771,23 +945,23 @@ public actor SessionCoordinator {
 
         if activeTurnTask != nil { await cancelActiveTurnAndWait() }
         if continuousRun != nil { await dependencies.stopListener?.close() }
-        guard !hasStopped, openingVoice?.id == attempt, !Task.isCancelled else { return }
+        guard !hasStopped, openingVoice?.id == attempt, !Task.isCancelled, (explicitInputCurrent?() ?? true) else { return }
 
         panelSpeechWasCancelled = false
         let turnID = UUID(), generation = activeTurnGeneration
-        let captureID = objectiveAdmission.flatMap { ticket -> UUID? in
-            guard ticket != 0, dependencies.voice is any ObjectiveVoiceCapture else { return nil }
-            let id = UUID()
-            listeningObjective = .init(captureID: id, generation: generation, ticket: ticket)
-            return id
-        }
+        let objectiveTicket = objectiveAdmission.flatMap { $0 == 0 ? nil : $0 }
+        // Physical objective ticket and accessible reply-only ticket share input provenance,
+        // but only the physical ticket can report effects. Never mint either here.
+        let readingTicket = objectiveTicket ?? replyAdmission
+        let captureID = bindReplyCapture(generation: generation, objective: objectiveTicket, reading: readingTicket)
         activeTurnID = turnID
         activeTurnClock = TurnClock(turnID: turnID, startedAt: ContinuousClock().now)
         latestPartialText = nil
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
         await emitTiming(stage: .trigger, detail: "listen")
         guard await openVoice(attempt: attempt, generation: generation,
-                              locale: locale ?? configuration.defaultLocale, question: nil, captureID: captureID) else {
+                              locale: locale ?? configuration.defaultLocale, question: nil, captureID: captureID,
+                              explicitInputCurrent: explicitInputCurrent) else {
             if listeningObjective?.generation == generation { listeningObjective = nil }
             return
         }
@@ -809,14 +983,38 @@ public actor SessionCoordinator {
         }
     }
 
+    private func bindReplyCapture(generation: UInt64, objective: UInt64?, reading: UInt64?) -> UUID? {
+        guard let reading, reading != 0, dependencies.voice is any ObjectiveVoiceCapture else { return nil }
+        let id = UUID()
+        listeningObjective = .init(captureID: id, generation: generation, ticket: objective, replyTicket: reading)
+        return id
+    }
+
     /// The source confirms actual microphone/STT readiness on return, or throws. Never publish listening
     /// merely because a provider is being created. A prior generation cannot light up the new pill.
-    private func openVoice(attempt: UUID, generation: UInt64, locale: String, question: String?, captureID: UUID? = nil) async -> Bool {
-        guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation) else { return false }
+    private func openVoice(attempt: UUID, generation: UInt64, locale: String, question: String?, captureID: UUID? = nil,
+                           explicitInputCurrent: (@Sendable () -> Bool)? = nil) async -> Bool {
+        guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation),
+              explicitInputCurrent?() ?? true else { return false }
         let voice = dependencies.voice, format = configuration.defaultAudioFormat
+        let scoped = voice as? any OpeningScopedVoiceCapture
+        // The explicit new opening or legitimate follow-up must not claim
+        // readiness from its still-open predecessor. Await that exact cleanup.
+        if let previous = beginScopedVoiceRetirement() {
+            await previous.value
+            guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation),
+                  explicitInputCurrent?() ?? true else { return false }
+        }
+        if scoped != nil { expectedVoiceFailureOpening = (attempt, generation) }
+        if monitorsScopedVoiceEvents { expectedVoiceLifecycleOpening = (attempt, generation) }
         let task = Task {
             try Task.checkCancellation()
-            if let captureID, let voice = voice as? any ObjectiveVoiceCapture {
+            guard explicitInputCurrent?() ?? true else { throw CancellationError() }
+            if let scoped {
+                // The token is also present for unticketed/API speech, without
+                // changing its existing nil objective transcript admission.
+                try await scoped.startScopedListening(locale: locale, format: format, captureID: captureID, openingID: attempt)
+            } else if let captureID, let voice = voice as? any ObjectiveVoiceCapture {
                 try await voice.startListening(locale: locale, format: format, captureID: captureID)
             } else {
                 try await voice.startListening(locale: locale, format: format)
@@ -827,17 +1025,25 @@ public actor SessionCoordinator {
         do {
             try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation) else { return false }
+            // The input admission is only needed during startup. Once this
+            // invocation returns, capture UUID and generation own its finals.
+            guard explicitInputCurrent?() ?? true else { throw CancellationError() }
+            if usesOwnedScopedVoiceRetirement { ownedScopedVoiceOpening = attempt }
             await transition(to: .listening, detail: question, expectedGeneration: generation)
             return true
         } catch {
             guard !hasStopped, openingVoice?.id == attempt, activeTurnGeneration == generation else { return false }
+            if expectedVoiceFailureOpening?.id == attempt { expectedVoiceFailureOpening = nil }
+            if expectedVoiceLifecycleOpening?.id == attempt { retireVoiceLifecycleOpening() }
             if error is CancellationError || Task.isCancelled {
-                // In particular, if the caller cancelled just after capture opened, close the device.
-                await voice.stopListening()
+                // Only this opening's device may be closed. An idempotent
+                // start refused for B must not retire an older active A.
+                if let scoped { await scoped.stopScopedListening(openingID: attempt) }
+                else { await voice.stopListening() }
                 guard openingVoice?.id == attempt, !hasStopped, activeTurnGeneration == generation else { return false }
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
             } else {
-                await presentVoiceUnavailable(generation: generation, question: question)
+                await presentVoiceUnavailable(generation: generation, question: question, failure: error)
             }
             return false
         }
@@ -848,13 +1054,18 @@ public actor SessionCoordinator {
                 "Voice input is unavailable. You can type your request.")
     }
 
-    private func presentVoiceUnavailable(generation: UInt64, question: String? = nil) async {
+    private func presentVoiceUnavailable(generation: UInt64, question: String? = nil, failure: any Error) async {
         guard !hasStopped, canContinueGeneration(generation) else { return }
         warmUpTask?.cancel()
         warmUpTask = nil
         currentObservation = nil
         launchDetachedTeardownIfActive(generation: generation)
-        let voiceUnavailable = interfaceAppText("A entrada de voz não está disponível. Podes escrever o teu pedido.", "Voice input is unavailable. You can type your request.")
+        let generic = interfaceAppText("A entrada de voz não está disponível. Podes escrever o teu pedido.", "Voice input is unavailable. You can type your request.", language: acknowledgedDisplayLanguage)
+        #if os(Windows)
+        let voiceUnavailable = VoiceInputFailureReason.recognize(failure)?.interfaceMessage(language: acknowledgedDisplayLanguage) ?? generic
+        #else
+        let voiceUnavailable = generic
+        #endif
         let message = [question, voiceUnavailable].compactMap { $0 }.joined(separator: "\n")
         // Provider/OS errors may contain endpoints or account text. The UI and event stream receive no raw details.
         await publishFailure(LumiereError.providerUnavailable("voice-input"), detail: message,
@@ -967,7 +1178,8 @@ public actor SessionCoordinator {
         await handleTranscript(transcript, captured: false)
     }
 
-    private func handleTranscript(_ transcript: Transcript, captured: Bool) async {
+    private func handleTranscript(_ transcript: Transcript, captured: Bool, voiceOpeningID: UUID? = nil) async {
+        if let voiceOpeningID, !isCurrentVoiceLifecycleOpening(voiceOpeningID) { return }
         var admitted: ExplicitVoiceObjective?
         if let sourceID = transcript.localVoiceCaptureID {
             // A marked callback is never downgraded to ordinary speech. A buffered
@@ -983,7 +1195,7 @@ public actor SessionCoordinator {
         if !transcript.isFinal, transcript.text.contains(where: \.isLetter) { speechStart.heardWords(at: timeSource.now()) }
         let saidSince = transcript.isFinal ? speechStart.end() : nil
         await processIncomingTranscript(transcript, awaitCompletion: false, saidSince: saidSince,
-                                        voiceObjective: admitted)
+                                        voiceObjective: admitted, voiceOpeningID: voiceOpeningID)
     }
 
     /// The words heard so far ended in a request that came here by another way (`runTurn`).
@@ -1000,9 +1212,11 @@ public actor SessionCoordinator {
     /// note, window or tab of this same request was already created while the person spoke (live speech). The
     /// rest of the request may then be written straight into it, as when the turn's own Cmd+N ran.
     public func runTurn(transcript: Transcript, createdItemApplication: AppRef? = nil,
-                        objectiveAdmission: UInt64? = nil) async {
+                        objectiveAdmission: UInt64? = nil,
+                        explicitInputCurrent: (@Sendable () -> Bool)? = nil) async {
         await processIncomingTranscript(transcript, awaitCompletion: true,
-            createdItemApplication: createdItemApplication, objectiveAdmission: objectiveAdmission)
+            createdItemApplication: createdItemApplication, objectiveAdmission: objectiveAdmission,
+            explicitInputCurrent: explicitInputCurrent)
     }
 
     /// A clause said while the shortcut is still held, as a turn of its own. A plan drafted from what was said so far is
@@ -1012,20 +1226,42 @@ public actor SessionCoordinator {
         await processIncomingTranscript(transcript, awaitCompletion: true)
     }
 
+    /// The shell's earlier state query is not permission to stop a later
+    /// capture. Recheck both immutable gesture order and current listening
+    /// state on the same actor immediately before the toggle interrupt.
+    /// The separate physical Stop remains exempt from this admission rule.
+    public func interruptListeningForNativeGesture(objectiveAdmission: UInt64? = nil, replyAdmission: UInt64? = nil,
+                                                    explicitInputCurrent: (@Sendable () -> Bool)? = nil) async {
+        guard !hasStopped, !Task.isCancelled, isStartingOrListening, dependencies.isSessionActive(),
+              (explicitInputCurrent?() ?? true),
+              claimNativeInput(objectiveAdmission.flatMap { $0 == 0 ? nil : $0 } ?? replyAdmission) else { return }
+        await interrupt(source: .ui)
+    }
+
     /// Immediately cancels the active turn root task, transitions to `.interrupted`,
     /// holds that state for `interruptedDisplayDuration` (~1.5 s), then transitions to `.idle`.
     ///
     /// `keepsMicrophone`: the person is still holding the shortcut and talking (a stop said in the middle of a held
     /// request). The microphone and the recognizer belong to that hold, so they stay open; only the turn stops.
     public func interrupt(source: InterruptSource, keepsMicrophone: Bool = false) async {
+        let interruptEntered: ContinuousClock.Instant? = latencyWindow == nil ? nil : .now
         endVerification()
-        guard isInterruptibleState || activeTurnTask != nil else { return }
+        guard isInterruptibleState || activeTurnTask != nil else {
+            // An explicit Stop after a completed typed/voice turn must close
+            // an actual old owned device even when the pill is already idle.
+            if !keepsMicrophone, let retirement = beginScopedVoiceRetirement() { await retirement.value }
+            return
+        }
         let wasOpening = openingVoice != nil
+        let stoppedOpeningID = openingVoice?.id
         cancelOpeningVoice()
         // Idempotency under concurrency: the first interrupt marks the bumped generation
         // synchronously (below, before any await), so a duplicate that enters during the
         // first one's teardown awaits returns here instead of publishing a second event.
         guard lastInterruptedGeneration != activeTurnGeneration else { return }
+        // Capture the original device stop now, not a newer owner found
+        // after asynchronous overlay/teardown work.
+        let ownedVoiceStop = !keepsMicrophone ? beginScopedVoiceRetirement(pendingOpeningID: stoppedOpeningID) : nil
 
         // Interrupt fences off detached terminal cleanups still in flight (L-R5-3).
         invalidateTerminalCleanups()
@@ -1046,7 +1282,11 @@ public actor SessionCoordinator {
         warmUpTask?.cancel()
         warmUpTask = nil
 
+        let interruptedGeneration = activeTurnGeneration
         advanceTurnGeneration()
+        if let interruptEntered {
+            latencyWindow?.interruptFenced(generation: interruptedGeneration, entered: interruptEntered, fenced: .now)
+        }
         endVerification()
         lastInterruptedGeneration = activeTurnGeneration
         // A plan drafted for a request that stops here is never used; without waiting for its end.
@@ -1058,9 +1298,15 @@ public actor SessionCoordinator {
 
         resolvePendingConfirmation(.cancelled)
         taskToCancel?.cancel()
+        // Show Stop before a slow device or provider can stall teardown.
+        // Keep the native admission barrier until cleanup actually completes.
+        let stopGeneration = activeTurnGeneration
+        await dependencies.eventBus.publish(.interrupted(source))
+        await transition(to: .interrupted, detail: Self.interruptDetail(for: source), expectedGeneration: stopGeneration)
+        if activeTurnGeneration == stopGeneration { scheduleInterruptedReset() }
         // The stop-only microphone closes with the loop, before anything else may open the microphone.
         if closesStopListener { await dependencies.stopListener?.close() }
-        await endListeningForStop()
+        await endListeningForStop(of: interruptedGeneration)
 
         // Detached observer teardown with the 100 ms budget: a non-cooperative observer must
         // not hold the interrupt path hostage after state is published (L-R5-3). The token is
@@ -1075,15 +1321,13 @@ public actor SessionCoordinator {
         }
 
         diagnose("interrupted source=\(source.rawValue) reason=\(wasActive ? "duringTurn" : "idle")")
-        // Publish interruption and switch state before awaiting slow teardown so UI reflects it immediately.
-        await dependencies.eventBus.publish(.interrupted(source))
-        await transition(to: .interrupted, detail: Self.interruptDetail(for: source))
 
         let stopVoiceTask = Task {
             await self.dependencies.voice.stopSpeaking()
         }
         if !keepsMicrophone, state == .listening || wasActive {
-            await dependencies.voice.stopListening()
+            if let ownedVoiceStop { await ownedVoiceStop.value }
+            else if !usesOwnedScopedVoiceRetirement { await dependencies.voice.stopListening() }
         }
         if let taskToCancel {
             await taskToCancel.value
@@ -1095,7 +1339,6 @@ public actor SessionCoordinator {
             activeTurnClock = nil
         }
 
-        scheduleInterruptedReset()
     }
 
     /// Exposed for `InputDriver.userActivity` consumers and unit tests.
@@ -1122,22 +1365,54 @@ public actor SessionCoordinator {
         await interrupt(source: source)
     }
 
-    /// Handles a fatal listening failure from `VoiceIO.errors` (microphone/STT died
-    /// mid-listen). Publishes `.failure` and moves to `.error` through the same
-    /// `publishFailure` path as turn failures; stale errors arriving after a newer
-    /// turn opened are dropped by the generation fence captured at delivery time.
+    /// The original opening, not the current generation sampled on delivery,
+    /// owns this error. A queued failure from A cannot cancel B or show B as
+    /// failed while its real microphone/STT continues listening.
+    func handleVoiceOpeningFailure(_ failure: VoiceOpeningFailure) async {
+        // The actual source closed this opening before emitting the failure.
+        if ownedScopedVoiceOpening == failure.openingID { ownedScopedVoiceOpening = nil }
+        if expectedVoiceLifecycleOpening?.id == failure.openingID { retireVoiceLifecycleOpening() }
+        guard let original = expectedVoiceFailureOpening, original.id == failure.openingID,
+              original.generation == activeTurnGeneration, !hasStopped,
+              !expiredTurnGenerations.contains(original.generation), dependencies.isSessionActive(),
+              isStartingOrListening else { return }
+        cancelOpeningVoice() // consume the matching failure once, before suspension
+        await presentVoiceUnavailable(generation: original.generation, failure: failure.error)
+    }
+
+    /// Legacy/fake VoiceIO ports have no opening provenance. Preserve their
+    /// existing behavior; the real stamped source never uses this bare path.
     public func handleVoiceFailure(_ error: LumiereError) async {
+        guard !(dependencies.voice is any OpeningScopedVoiceCapture) else { return }
         let generation = activeTurnGeneration
         guard !hasStopped, !expiredTurnGenerations.contains(generation), isStartingOrListening else { return }
         cancelOpeningVoice()
-        await presentVoiceUnavailable(generation: generation)
+        await presentVoiceUnavailable(generation: generation, failure: error)
     }
 
-    /// Handles a `VoiceEvent` produced by `VoiceIO`.
+    /// The external invocation panel and legacy/fake VoiceIO retain bare events.
+    /// A coordinator monitoring the real scoped stream cannot bypass its fence.
     public func handleVoiceEvent(_ event: VoiceEvent) async {
+        guard !monitorsScopedVoiceEvents else { return }
+        await handleAdmittedVoiceEvent(event)
+    }
+
+    func handleVoiceOpeningEvent(_ receipt: VoiceOpeningEvent) async {
+        guard monitorsScopedVoiceEvents else { return }
+        guard isCurrentVoiceLifecycleOpening(receipt.openingID) else {
+            // A lock/revocation is terminal for this token, even if a stale
+            // stream delivery comes before the session's asynchronous teardown.
+            if expectedVoiceLifecycleOpening?.id == receipt.openingID { retireVoiceLifecycleOpening() }
+            return
+        }
+        await handleAdmittedVoiceEvent(receipt.event, openingID: receipt.openingID)
+    }
+
+    private func handleAdmittedVoiceEvent(_ event: VoiceEvent, openingID: UUID? = nil) async {
+        if let openingID, !isCurrentVoiceLifecycleOpening(openingID) { return }
         switch event {
         case let .transcript(transcript):
-            await handleTranscript(transcript, captured: true)
+            await handleTranscript(transcript, captured: true, voiceOpeningID: openingID)
         case .endpointReached:
             await emitSpeechEndedOnce(detail: "endpoint")
         case .bargeInDetected:
@@ -1187,11 +1462,11 @@ public actor SessionCoordinator {
         let previous = lastOverlayDetail
         diagnose("escape hint shown state=\(hintState.rawValue)")
         #if os(Windows)
-        let escHint = interfaceAppText("Carrega novamente em Esc para parar", "Press Esc again to stop")
+        let escHint = interfaceAppText("Carrega novamente em Esc para parar", "Press Esc again to stop", language: acknowledgedDisplayLanguage)
         #else
         let escHint = SpokenMessages.pressEscapeAgainToStop()
         #endif
-        await dependencies.overlay.show(state: hintState, detail: escHint)
+        await presentScopedState(hintState, detail: escHint, generation: activeTurnGeneration)
         escapeHintTask?.cancel()
         let clock = timeSource
         let deadline = clock.now().advanced(by: configuration.doubleEscapeWindow)
@@ -1205,7 +1480,12 @@ public actor SessionCoordinator {
     private func endEscapeAgainHint(state hintState: AgentState, sequence: UInt64, previous: String?) async {
         await drawing?.value
         guard state == hintState, stateSequence == sequence else { return }
-        await dependencies.overlay.show(state: hintState, detail: previous)
+        #if os(Windows)
+        let restored = lastOverlayCaption?.text(for: acknowledgedDisplayLanguage) ?? previous
+        #else
+        let restored = previous
+        #endif
+        await presentScopedState(hintState, detail: restored, generation: activeTurnGeneration)
     }
 
     private var isInterruptibleState: Bool {
@@ -1302,17 +1582,41 @@ public actor SessionCoordinator {
     private func processIncomingTranscript(
         _ transcript: Transcript, awaitCompletion: Bool, createdItemApplication: AppRef? = nil,
         saidSince: ContinuousClock.Instant? = nil, objectiveAdmission: UInt64? = nil,
-        voiceObjective: ExplicitVoiceObjective? = nil
+        voiceObjective: ExplicitVoiceObjective? = nil,
+        voiceOpeningID: UUID? = nil,
+        explicitInputCurrent: (@Sendable () -> Bool)? = nil
     ) async {
+        // This closure belongs to the exact native admission, not merely to
+        // whatever session happened to be current after lazy activation.
+        guard !hasStopped, !Task.isCancelled, explicitInputCurrent?() ?? true else { return }
         let inboundCaptureID = transcript.localVoiceCaptureID
+        var typedVoiceRetirement: Task<Void, Never>?
         if transcript.isFinal, transcript.origin == .typed, inboundCaptureID == nil,
            !hasStopped, !Task.isCancelled, dependencies.isSessionActive() {
+            guard claimNativeInput(objectiveAdmission) else { return }
             latestTypedIntent = UUID()
             listeningObjective = nil
+            if usesOwnedScopedVoiceRetirement {
+                let pending = openingVoice?.id
+                cancelOpeningVoice()
+                typedVoiceRetirement = beginScopedVoiceRetirement(pendingOpeningID: pending)
+            } else {
+                retireVoiceLifecycleOpening()
+            }
         }
         let incomingIntent = latestTypedIntent
+        if let typedVoiceRetirement {
+            let admittedGeneration = activeTurnGeneration
+            await typedVoiceRetirement.value
+            // A newer native/text/voice request may have won while the exact
+            // old input closed. Never sample its generation as this admission.
+            guard activeTurnGeneration == admittedGeneration, latestTypedIntent == incomingIntent,
+                  !hasStopped, !Task.isCancelled, dependencies.isSessionActive(),
+                  explicitInputCurrent?() ?? true else { return }
+        }
         func captureStillCurrent() -> Bool {
-            guard latestTypedIntent == incomingIntent else { return false }
+            guard !hasStopped, !Task.isCancelled, (explicitInputCurrent?() ?? true), latestTypedIntent == incomingIntent else { return false }
+            if let voiceOpeningID, !isCurrentVoiceLifecycleOpening(voiceOpeningID) { return false }
             guard let sourceID = inboundCaptureID else { return true }
             guard let voiceObjective else { return false } // includes imported/direct runTurn
             return sourceID == voiceObjective.captureID && voiceObjective.generation == activeTurnGeneration
@@ -1516,6 +1820,13 @@ public actor SessionCoordinator {
         // The new root task itself cancels and waits for the previous root, preserving strict
         // serial execution without reopening the startup race. Opening the new turn fences off
         // any detached terminal cleanup still in flight from the previous turn (L-R5-3).
+        guard captureStillCurrent() else { return }
+        // The same captured microphone may still deliver its endpoint or a
+        // genuine barge-in while this final's request is running. Carry only
+        // that exact, already-admitted token into its next generation.
+        let continuingVoiceOpening = voiceOpeningID.flatMap {
+            isCurrentVoiceLifecycleOpening($0) ? $0 : nil
+        }
         cancelOpeningVoice()
         invalidateTerminalCleanups()
         interruptedResetTask?.cancel()
@@ -1523,10 +1834,11 @@ public actor SessionCoordinator {
         warmUpTask?.cancel()
         warmUpTask = nil
 
-        guard captureStillCurrent() else { return }
         let voiceTicket = voiceObjective.flatMap { $0.generation == activeTurnGeneration ? $0.ticket : nil }
+        let voiceReplyTicket = voiceObjective.flatMap { $0.generation == activeTurnGeneration ? $0.replyTicket : nil }
         advanceTurnGeneration()
         let generation = activeTurnGeneration
+        if let continuingVoiceOpening { expectedVoiceLifecycleOpening = (continuingVoiceOpening, generation) }
         let previousTurnTask = activeTurnTask
         // Stop queued steps now, not after the successor's first async event.
         // Never claim to undo a native operation already dispatched.
@@ -1544,10 +1856,16 @@ public actor SessionCoordinator {
             updatedClock.speechEndedAt = ContinuousClock().now
         }
         activeTurnClock = updatedClock
+        latencyWindow?.begin(generation: generation, at: .now)
         // Both identities originate before async work: the text ticket, or the
         // native voice ticket paired to this exact captured final and generation.
         activeObjectiveAdmission = transcript.origin == .typed
             ? objectiveAdmission.flatMap { $0 == 0 ? nil : $0 } : voiceTicket
+        activeReplyAdmission = activeObjectiveAdmission ?? voiceReplyTicket
+        if let ticket = activeReplyAdmission {
+            (dependencies.overlay as? any TurnScopedReplyDisplaying)?
+                .bindReplyTurn(admission: ticket, generation: generation, policy: dependencies.replyOutputPolicy)
+        }
         objectiveProgress(.began, turnID: turnID)
         latestPartialText = nil
 
@@ -1559,20 +1877,24 @@ public actor SessionCoordinator {
         }
         let publishesBargeInInterruption = previousTurnTask != nil
         let turnTask = Task { [weak self] in
-            guard let self else { return }
-            await OpenCodeSession.$conversationID.withValue(continuedQuestion?.openCodeConversationID ?? clock.openCodeConversationID) {
-                await self.executeTurn(
-                    transcript: transcript,
-                    heard: heard,
-                    turnID: turnID,
-                    generation: generation,
-                    previousTurnTask: previousTurnTask,
-                    publishesBargeInInterruption: publishesBargeInInterruption,
-                    preparedRoute: preparedRoute,
-                    createdItemApplication: createdItemApplication,
-                    continuedQuestion: continuedQuestion,
-                    pausesPlayer: pausesPlayer
-                )
+            guard let self else { RequestVisualLifetime.onRetire?(); return }
+            // The unstructured managed root is what Stop, barge-in and the watchdog
+            // actually cancel. A parent awaiting runTurn may remain live until later.
+            await RequestVisualLifetime.duringManagedTurn {
+                await OpenCodeSession.$conversationID.withValue(continuedQuestion?.openCodeConversationID ?? clock.openCodeConversationID) {
+                    await self.executeTurn(
+                        transcript: transcript,
+                        heard: heard,
+                        turnID: turnID,
+                        generation: generation,
+                        previousTurnTask: previousTurnTask,
+                        publishesBargeInInterruption: publishesBargeInInterruption,
+                        preparedRoute: preparedRoute,
+                        createdItemApplication: createdItemApplication,
+                        continuedQuestion: continuedQuestion,
+                        pausesPlayer: pausesPlayer
+                    )
+                }
             }
         }
         activeTurnTask = turnTask
@@ -2272,6 +2594,11 @@ public actor SessionCoordinator {
     private func advanceTurnGeneration() {
         journalAdmission?.revoke()
         journalAdmission = nil
+        drawing?.cancel() // suppress queued prior-turn paint before a successor starts
+        if let scope = activeVisualMark {
+            activeVisualMark = nil
+            (dependencies.overlay as? any StepScopedMarkDisplaying)?.endVisualMark(scope)
+        }
         activeTurnGeneration &+= 1
     }
 
@@ -2315,9 +2642,11 @@ public actor SessionCoordinator {
         pausesPlayer: Bool = false
     ) async {
         defer {
+            latencyWindow?.end(generation: generation)
             if activeTurnGeneration == generation {
                 objectiveProgress(.finished, turnID: turnID)
                 activeObjectiveAdmission = nil
+                activeReplyAdmission = nil
                 activeTurnTask = nil
                 activeTurnID = nil
                 activeTurnClock = nil
@@ -2438,9 +2767,8 @@ public actor SessionCoordinator {
             // late steps: a new turn / interrupt bumps it and cancels the cleanup task, so a
             // notice left pending behind a slow teardown never speaks into the next turn.
             let text = appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
-            let speak = configuration.speakReplies && !configuration.silentMode
             let locale = configuration.defaultLocale
-            if speak {
+            if let permission = replySpeechPermission() {
                 let token = nextTerminalCleanupToken()
                 let observer = dependencies.observer
                 let voice = dependencies.voice
@@ -2451,7 +2779,7 @@ public actor SessionCoordinator {
                         token: token,
                         budget: budget,
                         teardown: { await observer.endActiveObservation() },
-                        speaksNotice: (text, voice: voice, locale: locale)
+                        speaksNotice: (text, voice: voice, locale: locale, permission: permission)
                     )
                 })
             } else {
@@ -2546,7 +2874,7 @@ public actor SessionCoordinator {
             await dependencies.router.cancelSpeculation()
             guard canContinueGeneration(generation) else { return }
             launchDetachedTeardownIfActive(generation: generation)
-            await presentNotice(Self.unverifiedUndoNotice, generation: generation)
+            await presentNotice(Self.unverifiedUndoNotice, generation: generation, interfaceNotice: .unverifiedUndoRedo)
             guard canContinueGeneration(generation) else { return }
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "undo-unavailable")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -2807,6 +3135,10 @@ public actor SessionCoordinator {
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
         turnMediaPosition = await mediaPosition(on: observation.snapshot)
         routingContext.mediaPosition = turnMediaPosition
+        // This is availability at the initial router boundary, not a capture of our own.
+        if latencyWindow != nil && routingContext.screenImage != nil {
+            markLatency(.inputToInitialRouterImage, generation: generation)
+        }
 
         let route = try await dependencies.router.route(
             transcript: transcript,
@@ -2814,8 +3146,23 @@ public actor SessionCoordinator {
             preparedRoute: preparedRoute
         )
         try Task.checkCancellation()
+        markLatency(.inputToRoute, generation: generation)
 
         switch route {
+        case let .menuNotice(outcome):
+            // A local menu outcome is not a planner answer or proof of effect.
+            await emitTiming(stage: .routeDecided, detail: "menu-notice")
+            guard canContinueGeneration(generation) else { return nil }
+            let display: RuntimeInterfaceNotice = switch outcome {
+            case .blockedBeforeCommand: .menuCommandBlocked
+            case .effectUnverified: .unverifiedEffect
+            }
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentFailure(notice: display, generation: generation)
+            guard canContinueGeneration(generation) else { return nil }
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "failed", acknowledgeEffect: false)
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+            return nil
         case .ignore:
             await emitTiming(stage: .routeDecided, detail: "ignore")
             // L-R7-2: recheck generation/expiry after the await before any effect.
@@ -2881,7 +3228,10 @@ public actor SessionCoordinator {
     /// The request was to be decided again and cannot be: what failed is said, and the turn ends.
     private func endWithUntoldFailure(generation: UInt64) async {
         launchDetachedTeardownIfActive(generation: generation)
-        await presentFailure(turnUntoldFailure ?? SpokenMessages.targetChanged(), generation: generation)
+        // Only the known fallback has this meaning. A different failure stays untouched.
+        let priorFailure = turnUntoldFailure
+        await presentFailure(priorFailure ?? SpokenMessages.targetChanged(), generation: generation,
+                             interfaceNotice: priorFailure == nil ? RuntimeInterfaceNotice.targetChangedBeforeClick : nil)
         guard canContinueGeneration(generation) else { return }
         await emitTiming(stage: .turnFinished, detail: "failed")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3493,6 +3843,15 @@ public actor SessionCoordinator {
                     if case let .answering(answer) = plannedStep {
                         // A step refused on the way is what the person will be told: no answer is begun over it.
                         guard untoldRefusal == nil, unreadableLines.isEmpty else { continue }
+                        // Only the parsed incremental-answer path identifies model preview delivery.
+                        // The local router also emits whole planner answers, so neither route nor
+                        // terminal answer proves a model response. This is reception by the current
+                        // turn, even if an adopted draft had buffered the preview earlier. It is not
+                        // provider TTFT, inference duration, completion or a visible-paint timestamp.
+                        if latencyWindow != nil, !answer.text.isEmpty,
+                           activeReplyAdmission.map({ dependencies.replyAdmissionCurrent?($0) ?? true }) ?? true {
+                            markLatency(.inputToFirstPlannerPreview, generation: generation)
+                        }
                         await showAnswer(answer, isComplete: false, generation: generation)
                         continue
                     }
@@ -3504,7 +3863,8 @@ public actor SessionCoordinator {
                             // after this line runs.
                             diagnose("planner round=\(iteration) unreadable step again line=\(lineError.lineNumber); turn stopped")
                             launchDetachedTeardownIfActive(generation: generation)
-                            await presentFailure(PlannerRoundPolicy.unreadableAgainMessage(), generation: generation)
+                            await presentFailure(PlannerRoundPolicy.unreadableAgainMessage(preferredLanguages: runtimeNoticeSpeechLanguages), generation: generation,
+                                                 interfaceNotice: RuntimeInterfaceNotice.unreadableNextStep)
                             guard canContinueGeneration(generation) else { return }
                             await emitTiming(stage: .turnFinished, detail: "failed")
                             await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3540,7 +3900,7 @@ public actor SessionCoordinator {
                         shouldAskAndListen = true
                         // N2: never ask for what is never filled in; what is left of the question, or the notice.
                         let asked = withheldDataFiltered(question)
-                        let shown = AnswerText.withoutPasswords(asked.map(withheldDataPrefixed) ?? withheldDataAlone())
+                        let shown = AnswerText.withoutPasswordsOrLabelledIDs(asked.map(withheldDataPrefixed) ?? withheldDataAlone())
                         askedQuestion = shown
                         // M17: the next request is the answer to this question.
                         openQuestion = OpenQuestion(
@@ -3555,7 +3915,7 @@ public actor SessionCoordinator {
 
                     case let .control(.cannot(reason)):
                         sawTerminal = true
-                        cannotReason = AnswerText.withoutPasswords(Self.visiblePlannerReason(reason))
+                        cannotReason = AnswerText.withoutPasswordsOrLabelledIDs(Self.visiblePlannerReason(reason))
                         break
 
                     case let .control(.answer(answer)):
@@ -3758,7 +4118,8 @@ public actor SessionCoordinator {
                                 // and say what is done and that the step after it did not work.
                                 diagnose("planner round=\(iteration) failed after the long text; no new round")
                                 launchDetachedTeardownIfActive(generation: generation)
-                                await presentFailure(PlannerRoundPolicy.failedAfterWritingMessage(), generation: generation)
+                                await presentFailure(PlannerRoundPolicy.failedAfterWritingMessage(preferredLanguages: runtimeNoticeSpeechLanguages), generation: generation,
+                                                     interfaceNotice: RuntimeInterfaceNotice.failedFollowingWrite)
                                 guard canContinueGeneration(generation) else { return }
                                 await emitTiming(stage: .turnFinished, detail: "failed")
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3952,12 +4313,25 @@ public actor SessionCoordinator {
                     let attempt = UUID()
                     openingVoice = (attempt, nil)
                     defer { if openingVoice?.id == attempt { openingVoice = nil } }
+                    // Capture the existing reading identity before crossing the renderer.
+                    // A Stop/new gesture may create a different capture while this old
+                    // overlay is suspended, even if the overlay ignores cancellation.
+                    let readingTicket = activeReplyAdmission
                     // While the device opens, show the question as text, never as a live microphone.
                     if let askedQuestion {
-                        await dependencies.overlay.showAnswer(askedQuestion, isComplete: true)
+                        await presentTurnAnswer(askedQuestion, isComplete: true, generation: generation)
                     }
-                    _ = await openVoice(attempt: attempt, generation: generation,
-                                        locale: configuration.defaultLocale, question: askedQuestion)
+                    guard !hasStopped, openingVoice?.id == attempt, canContinueGeneration(generation),
+                          activeReplyAdmission == readingTicket else {
+                        diagnose("voice.reopen.superseded")
+                        return
+                    }
+                    // Automatic follow-up stays within the explicit gesture, but carries a new
+                    // capture UUID. It gains no new objective/effect permission.
+                    let captureID = bindReplyCapture(generation: generation, objective: nil, reading: readingTicket)
+                    let opened = await openVoice(attempt: attempt, generation: generation,
+                        locale: configuration.defaultLocale, question: askedQuestion, captureID: captureID)
+                    if !opened, listeningObjective?.captureID == captureID { listeningObjective = nil }
                 } else {
                     launchDetachedTeardownIfActive(generation: generation)
                     // No microphone to reopen (text mode, voice off): the question is written on the pill, which
@@ -4056,7 +4430,8 @@ public actor SessionCoordinator {
                     // `done` before a single step was tried: the request is not served, and the pill never
                     // closes in silence over that (the field log, 20/12/2026). It says what was heard: a mishearing
                     // is the usual reason (22/12/2026).
-                    await presentFailure(SpokenMessages.requestNotUnderstood(heard: transcript.text), generation: generation)
+                    await presentFailure(SpokenMessages.requestNotUnderstood(heard: transcript.text, preferredLanguages: runtimeNoticeSpeechLanguages), generation: generation,
+                                         interfaceNotice: RuntimeHeardRequestNotice(heard: transcript.text))
                     guard canContinueGeneration(generation) else { return }
                 }
                 if untoldRefusal == nil, executedSteps > 0, let withheld = takeWithheldDataNotice() {
@@ -4453,8 +4828,7 @@ public actor SessionCoordinator {
             return .stopTurnLimitReached
         }
         guard passiveReadOwner == nil else {
-            await presentFailure(appText("A leitura anterior ainda não terminou. Não enviei nenhuma ação.",
-                                         "The previous read has not finished. I did not send an action."), generation: generation, interfaceNotice: .previousReadPending)
+            await presentFailure(notice: .previousReadPending, generation: generation)
             return .stopTurnCleanly
         }
 
@@ -4462,7 +4836,7 @@ public actor SessionCoordinator {
            UnverifiedUndoPolicy.attemptsHistoryAction(step.action, target: nil, snapshot: nil) {
             // A confirmed step, repeated shortcut or model-suggested undo has no stronger evidence of
             // the app's undo stack. Refuse before even preparing input.
-            return await refuseForSafety(step, reason: Self.unverifiedUndoNotice, generation: generation)
+            return await refuseForSafety(step, reason: Self.unverifiedUndoNotice, generation: generation, interfaceNotice: .unverifiedUndoRedo)
         }
 
         // The drawn cursor of the request before is a window of ours: the check below must not find it over the target.
@@ -4583,8 +4957,19 @@ public actor SessionCoordinator {
             scroll = currentObservation.flatMap {
                 ScrollAreaChooser.choose(
                     in: $0.snapshot, surroundings: surroundings, lastClick: lastClickPoint,
-                    keeping: looping ? continuousScrollAnchor : nil
+                    keeping: looping ? continuousScrollAnchor : nil,
+                    requireStablePanel: looping && configuration.requireVerifiedActionWindow
                 )
+            }
+            if looping, configuration.requireVerifiedActionWindow {
+                // A continued scroll can never inherit a different panel, a
+                // foreground-only glance or a replacement window as its target.
+                guard !observationIsGlance,
+                      let window = currentObservation?.snapshot.windowCaptureIdentity,
+                      let scroll, scroll.boundWindow == window, scroll.area.app?.pid == window.pid,
+                      scroll.area.rawRole != "AXWindow", scroll.area.rawRole != "AXSheet" else {
+                    return await refuseForSafety(step, reason: SpokenMessages.targetChanged(), generation: generation, interfaceNotice: .targetChangedBeforeClick)
+                }
             }
             if looping, let scroll { continuousScrollAnchor = scroll.anchor }
             // The executor finds the area by its number in the last reading; the focus of a glance has none.
@@ -4625,7 +5010,7 @@ public actor SessionCoordinator {
         let approvedDropTarget = endpointHits.count > 1 ? pointHitElement(endpointHits[1]) : nil
         if configuration.requiresVerifiedUndo,
            UnverifiedUndoPolicy.attemptsHistoryAction(step.action, target: approvedTarget, snapshot: currentObservation?.snapshot) {
-            return await refuseForSafety(step, reason: Self.unverifiedUndoNotice, generation: generation)
+            return await refuseForSafety(step, reason: Self.unverifiedUndoNotice, generation: generation, interfaceNotice: .unverifiedUndoRedo)
         }
         let gateContext = await makeGateContext(
             for: step,
@@ -4792,11 +5177,17 @@ public actor SessionCoordinator {
                 return await refuseForSafety(step,
                     reason: appText("A janela aprovada mudou ou não foi possível verificar o alvo. Faz um novo pedido para mudar de aplicação.",
                                     "The approved window changed or could not be verified. Make a new request to change application."),
-                    generation: generation)
+                    generation: generation, interfaceNotice: .approvedWindowChanged)
             }
         } else { windowEvidence = nil }
 
         // 3. Serial execution in .acting state.
+        // A Windows caption describes work in progress, not an observed effect.
+        // Never expose typed content, key chords, coordinates, target IDs or links.
+        #if os(Windows)
+        let detail: String? = nil
+        let caption: RuntimeActionCaption? = RuntimeActionCaption(action: step.action)
+        #else
         let detail: String?
         if case .openApplication = step.action,
            let displayName = gateContext.resolvedApplicationDisplayName,
@@ -4805,19 +5196,42 @@ public actor SessionCoordinator {
         } else {
             detail = ActionJournal.sanitizedActionLine(for: step.action)
         }
+        let caption: RuntimeActionCaption? = nil
+        #endif
         // Typing does not wait for what is drawn, which protects nothing: the field is checked again before every key.
         let drawsBehind = if case .typeText = step.action { true } else { false }
-        await transition(to: .acting, detail: detail, expectedGeneration: generation, drawsBehind: drawsBehind)
+        await transition(to: .acting, detail: detail, expectedGeneration: generation, drawsBehind: drawsBehind, capsuleMessage: caption)
+        // The transition crossed an await; an interrupted turn must not enqueue
+        // a new highlight/intent after its generation was already retired.
+        guard !Task.isCancelled, canContinueGeneration(generation) else { return .stopTurnInterrupted }
 
+        let markOverlay = dependencies.overlay as? any StepScopedMarkDisplaying
+        let markScope: VisualMarkScope?
+        if let markOverlay, let admission = activeReplyAdmission, admission != 0, generation != 0,
+           visualStepSequence < UInt64.max {
+            visualStepSequence += 1
+            let scope = VisualMarkScope(admission: admission, generation: generation, step: visualStepSequence)
+            markScope = scope
+            activeVisualMark = scope
+            markOverlay.bindVisualMark(scope) // immutable visual identity after the action gate
+        } else { markScope = nil }
+        defer {
+            if let markScope {
+                if activeVisualMark == markScope { activeVisualMark = nil }
+                markOverlay?.endVisualMark(markScope)
+            }
+        }
         if let frame = scroll?.visible ?? resolvedElement?.frame {
             let (overlay, style) = (dependencies.overlay, configuration.highlightStyle)
             if drawsBehind {
-                drawBehind { await overlay.highlight(frame, style: style) }
+                drawBehind { await VisualMarkContext.$current.withValue(markScope) {
+                    await overlay.highlight(frame, style: style)
+                } }
             } else {
-                await overlay.highlight(frame, style: style)
+                await VisualMarkContext.$current.withValue(markScope) { await overlay.highlight(frame, style: style) }
             }
         } else if let point = Self.directPoint(for: step.action) {
-            await dependencies.overlay.showPointerIntent(at: point)
+            await VisualMarkContext.$current.withValue(markScope) { await dependencies.overlay.showPointerIntent(at: point) }
         }
 
         // What a change after the last click is told by.
@@ -4848,8 +5262,11 @@ public actor SessionCoordinator {
         let marked = ExistingTextProtection.marked(step, request: currentRequestText)
         let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
         let urlTarget = urlApplication(for: step)
-        guard var executionResult = await ActionWindowContext.$current.withValue(windowEvidence, operation: { () async -> ActionExecutionResult? in
+        guard var executionResult = await VisualMarkContext.$current.withValue(markScope, operation: {
+            await ActionWindowContext.$current.withValue(windowEvidence, operation: { () async -> ActionExecutionResult? in
             guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else { return nil }
+            // Final cooperative boundary before native dispatch; it is NOT proof an OS effect happened.
+            markLatency(.inputToActionDispatch, generation: generation)
             if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
                 return await dependencies.executor.executeLastStep(
                     marked, approvedTarget: target, approvedDropTarget: approvedDropTarget,
@@ -4862,6 +5279,7 @@ public actor SessionCoordinator {
                 approvedApplication: gateContext.focusedApp, openURLWith: urlTarget,
                 scrollPoint: scroll?.point
             )
+            })
         }) else { return .stopTurnInterrupted }
         executionClaims.remove(executionClaim)
         guard !Task.isCancelled, activeTurnGeneration == generation, dependencies.isSessionActive() else {
@@ -4873,13 +5291,13 @@ public actor SessionCoordinator {
         // A receipt belongs to one exact local action. Never credit another action's result,
         // advance a dependent step, or retry an input that may already have reached its target.
         guard executionResult.step.id == marked.id, executionResult.step.action == marked.action else {
-            await presentFailure(appText("Não consegui associar o resultado à etapa. Não avancei.",
-                                         "I could not match the result to this step. I did not continue."), generation: generation, interfaceNotice: .unmatchedReceipt)
+            await presentFailure(notice: .unmatchedReceipt, generation: generation)
             return .stopTurnCleanly
         }
         if configuration.requireVerifiedActionWindow, activeTurnGeneration == generation,
            !Task.isCancelled, executionResult.outcome == .success, executionResult.effectApplied,
-           executionResult.interruptSource == nil, verifiedTurnScope?.generation == generation {
+           executionResult.interruptSource == nil, executionResult.knownFolderReceipt == nil,
+           verifiedTurnScope?.generation == generation {
             verifiedTurnScope?.policy.navigationApplied(step.action, opened: executionResult.openedApplication,
                                                         urlApplication: urlTarget)
         }
@@ -4895,7 +5313,18 @@ public actor SessionCoordinator {
             }
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         }
-        await emitTiming(stage: .actionFinished, detail: Self.outcomeDetail(for: executionResult.outcome))
+        // Verified-done taxonomy: dispatch alone is uncertain, never a
+        // verified effect. A terminal-uncertain step (no safe automatic
+        // check left) must not earn a completed-action acknowledgement
+        // and is never blindly retried; the specific notices below and
+        // the re-observation flow remain the user-facing paths.
+        let assessment = executionResult.verifiedOutcome
+        diagnose("verified-outcome=\(assessment.outcome.rawValue) evidence=\(assessment.evidence.rawValue) next=\(assessment.nextStep.rawValue)")
+        if assessment.outcome == .uncertain, assessment.nextStep == .askOrReport {
+            activeTurnClock?.hadUnconfirmedAction = true
+        }
+        await emitTiming(stage: .actionFinished,
+                         detail: "\(Self.outcomeDetail(for: executionResult.outcome))/\(assessment.outcome.rawValue)")
 
         // 4. Record in journal regardless of outcome, but only while the
         // original permit is valid at the exact append (not just pre-await).
@@ -4929,6 +5358,42 @@ public actor SessionCoordinator {
             return .stopTurnInterrupted
         }
 
+        // The admitted fullscreen intent has a terminal local result even
+        // when Invoke was accepted. Dispatch is not evidence of window mode.
+        // Never convert an uncertain outcome to complete, planner input, a
+        // retry/undo or a new focus change. A genuine Stop takes precedence.
+        if executionResult.outcome != .cancelled, let menu = executionResult.localMenuNotice,
+           executionResult.interruptSource == nil || executionResult.interruptSource == .safety {
+            let notice: RuntimeInterfaceNotice = menu == .blockedBeforeCommand ? .menuCommandBlocked : .unverifiedEffect
+            await presentFailure(notice: notice, generation: generation)
+            return .stopTurnCleanly
+        }
+
+        // The typed folder route has explicit terminal results. Do not hand an
+        // unavailable or ambiguous receipt to the planner for a second open.
+        // A genuine person/session interrupt always takes precedence.
+        if executionResult.interruptSource == .safety,
+           executionResult.outcome != .cancelled, let receipt = executionResult.knownFolderReceipt {
+            let notice: RuntimeInterfaceNotice
+            switch receipt {
+            case .unconfirmed: notice = .knownFolderUnconfirmed
+            case .unsupported: notice = .knownFolderUnsupported
+            default: notice = .knownFolderNotSent
+            }
+            await presentFailure(notice: notice, generation: generation)
+            return .stopTurnCleanly
+        }
+
+        if executionResult.interruptSource == .safety,
+           executionResult.outcome != .cancelled, let receipt = executionResult.nativeInputReceipt {
+            // A partial input must never be shown as an untouched refusal or
+            // allowed to enter the planner's failure/replan loop. A true
+            // user/session interrupt still takes precedence.
+            let notice: RuntimeInterfaceNotice = receipt == .effectUnconfirmed ? .partialNativeInput : .noNativeInputEvents
+            await presentFailure(notice: notice, generation: generation)
+            return .stopTurnCleanly
+        }
+
         if let interruptSource = executionResult.interruptSource {
             await triggerPostExecutionInterrupt(source: interruptSource, generation: generation)
             return .stopTurnInterrupted
@@ -4938,10 +5403,33 @@ public actor SessionCoordinator {
             return .stopTurnInterrupted
         }
 
+        if executionResult.goalAlreadySatisfied && executionResult.outcome == .success &&
+            !executionResult.effectApplied && executionResult.interruptSource == nil {
+            // No-op is not a new local effect and does not authorize dependent actions.
+            // Explain the known state accurately, without a completed-action pulse.
+            noteObjectiveIncomplete(generation: generation)
+            if executionResult.knownFolderReceipt == .alreadyOpen {
+                let notice = RuntimeInterfaceNotice.knownFolderAlreadyOpen
+                await presentNotice(notice: notice, generation: generation)
+            } else if let expanded = executionResult.menuExpansionAlreadySatisfied {
+                // A verified, bounded menu receipt (never the planner's action
+                // spelling) distinguishes open/closed from item selection.
+                await presentNotice(notice: expanded ? .menuAlreadyExpanded : .menuAlreadyCollapsed, generation: generation)
+            } else if case .setValue = step.action {
+                await presentNotice(notice: .wholeValueAlreadySatisfied, generation: generation)
+            } else {
+                await presentNotice(notice: .selectionAlreadySatisfied, generation: generation)
+            }
+            return .stopTurnCleanly
+        }
+
         switch step.action {
         case .wait, .moveMouse: break // positioning or waiting is not evidence that the requested job finished
         default:
             if executionResult.outcome == .success && executionResult.effectApplied {
+                if executionResult.journalEffect == true && executionResult.interruptSource == nil {
+                    markLatency(.inputToLocalEffectReceipt, generation: generation)
+                }
                 if activeTurnClock?.appliedAction == false, let id = activeTurnID {
                     objectiveProgress(.appliedLocally, turnID: id)
                 }
@@ -4952,13 +5440,23 @@ public actor SessionCoordinator {
                 if executionResult.outcome == .success {
                     // A nominally successful no-op must not release the dependent part of a plan.
                     // This is a local receipt check: no field values, screenshots or remote state are read.
-                    await presentFailure(appText("Não consegui confirmar o efeito desta etapa. Parei sem a repetir.",
-                                                 "I could not confirm the effect of this step. I stopped without repeating it."),
-                                         generation: generation, interfaceNotice: .unverifiedEffect)
+                    await presentFailure(notice: .unverifiedEffect, generation: generation)
                     return .stopTurnCleanly
                 }
                 noteObjectiveIncomplete(generation: generation)
             }
+        }
+
+        if case .confirmed? = executionResult.knownFolderReceipt {
+            // Admitted only for a complete, single local folder phrase. The
+            // typed receipt establishes exactly one active HWND/PID/LOCATION,
+            // not permission to adopt another Explorer tab/window sharing a
+            // process, or to send further screen actions. Terminate here.
+            let notice = RuntimeInterfaceNotice.knownFolderOpened
+            await presentNotice(notice: notice, generation: generation, state: .acting)
+            guard canContinueGeneration(generation) else { return .stopTurnInterrupted }
+            await emitTiming(stage: .turnFinished, detail: "done", acknowledgeEffect: true)
+            return .stopTurnCleanly
         }
 
         // 5. Re-observe screen after action. Pieces of one direct write skip it: the focused field is the
@@ -5038,9 +5536,7 @@ public actor SessionCoordinator {
             // The input already went out. A late observation is not permission to repeat it.
             guard canContinueGeneration(generation) else { return .stopTurnInterrupted }
             currentObservation = nil
-            await presentFailure(appText("A aplicação não confirmou a alteração a tempo. Não repeti a ação.",
-                                         "The application did not confirm the change in time. I did not repeat the action."),
-                                 generation: generation, interfaceNotice: .changeNotConfirmedInTime)
+            await presentFailure(notice: .changeNotConfirmedInTime, generation: generation)
             return .stopTurnCleanly
         } catch {
             // Losing the observation invalidates every target on it. If input already went out,
@@ -5050,9 +5546,7 @@ public actor SessionCoordinator {
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve-error")
             guard canContinueGeneration(generation) else { return .stopTurnInterrupted }
             if executionResult.effectApplied {
-                await presentFailure(appText("Não consegui verificar o resultado no ecrã. Não repeti a ação.",
-                                             "I could not verify the result on screen. I did not repeat the action."),
-                                     generation: generation, interfaceNotice: .screenResultUnverified)
+                await presentFailure(notice: .screenResultUnverified, generation: generation)
                 return .stopTurnCleanly
             }
             return .failure(
@@ -5090,6 +5584,15 @@ public actor SessionCoordinator {
         _ windows: [Rect], step: ActionStep, target: ScreenElement, application: AppRef?,
         turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
     ) async -> ActionExecutionResult? {
+        if configuration.requireVerifiedActionWindow {
+            // The original click did not approve scrolling a guessed panel.
+            // There is no separate scoped "reveal item" contract in Action.scroll.
+            let visibility = currentObservation.map {
+                ScrollAreaChooser.scopedRevealVisibility(of: target.id, in: $0.snapshot)
+            } ?? .unavailable
+            diagnose("implicit reveal refused scope=bound-window visibility=\(visibility.rawValue)")
+            return nil
+        }
         guard let snapshot = currentObservation?.snapshot, let frame = target.frame,
               let area = ScrollAreaChooser.choose(
                   in: snapshot, surroundings: await dependencies.executor.pointerSurroundings(), lastClick: lastClickPoint,
@@ -5324,7 +5827,10 @@ public actor SessionCoordinator {
         continuousRunGeneration = generation
         objectiveProgress(.continuousScroll, turnID: turnID)
         continuousScrollAnchor = nil
-        continuousGlide = dependencies.executor.glidesScrolls ? ContinuousGlide(startedAt: timeSource.now()) : nil
+        // Protected Windows scrolls require a new bounded observation and
+        // local panel movement evidence before another wheel, never a glide.
+        continuousGlide = dependencies.executor.glidesScrolls && !configuration.requireVerifiedActionWindow
+            ? ContinuousGlide(startedAt: timeSource.now()) : nil
         #if os(Windows)
         let displayDetail: String
         if listening {
@@ -5431,6 +5937,14 @@ public actor SessionCoordinator {
         generation: UInt64
     ) async -> ContinuousStepOutcome {
         guard canContinueGeneration(generation) else { return .stopped }
+        if configuration.requireVerifiedActionWindow {
+            guard case .scroll(.focused, 0, _) = action else {
+                // There is no separate retained-panel contract for a continued
+                // point/element scroll; never reinterpret it as a generic wheel.
+                await presentFailure(notice: .continuousScrollUnsupported, generation: generation)
+                return .stopped
+            }
+        }
         if let veto = scrollVeto {
             guard veto.permits(action, in: currentObservation?.snapshot.windowCaptureIdentity) else {
                 noteObjectiveIncomplete(generation: generation, blocked: true)
@@ -5450,6 +5964,17 @@ public actor SessionCoordinator {
         switch result {
         case .continueTurn:
             continuousRun?.stepsRun += 1
+            if configuration.requireVerifiedActionWindow {
+                guard case let .scroll(_, _, dy) = action,
+                      let anchor = continuousScrollAnchor, let old = before?.snapshot,
+                      let current = currentObservation?.snapshot,
+                      ScrollAreaChooser.observedVerticalMovement(anchor, before: old, after: current, dy: dy) else {
+                    noteObjectiveIncomplete(generation: generation)
+                    await presentFailure(notice: .unverifiedEffect, generation: generation)
+                    return .stopped
+                }
+                return .done(screenChanged: true)
+            }
             return .done(screenChanged: ContinuousScreenChange.changed(before: before, after: currentObservation))
         case let .failure(reason, userMessage, _, _):
             _ = reason
@@ -5578,7 +6103,8 @@ public actor SessionCoordinator {
     // MARK: - Safety refusal
 
     /// Refuses `step` for safety: journal, events, the sentence on the pill and aloud, held as long as an error.
-    private func refuseForSafety(_ step: ActionStep, reason: String, generation: UInt64) async -> StepFlowResult {
+    private func refuseForSafety(_ step: ActionStep, reason: String, generation: UInt64,
+                                 interfaceNotice: RuntimeInterfaceNotice? = nil) async -> StepFlowResult {
         noteObjectiveBlocked(generation: generation)
         let code = LoopDiagnostics.blockCode(forMessage: reason)
         diagnose("step blocked action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.loggedOrigin) reason=\(code)")
@@ -5593,7 +6119,7 @@ public actor SessionCoordinator {
         )
         await dependencies.eventBus.publish(.stepFinished(step, skipped))
         await dependencies.eventBus.publish(.interrupted(.safety))
-        await transition(to: .interrupted, detail: reason, expectedGeneration: generation)
+        await transition(to: .interrupted, detail: reason, expectedGeneration: generation, capsuleMessage: interfaceNotice)
         await speakReply(reason, generation: generation)
         // The sentence says why the step was refused: it stays up as long as an error does.
         scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
@@ -5621,8 +6147,8 @@ public actor SessionCoordinator {
             case .late:
                 // The next step on this document asks again (the reading goes on in the observer).
                 diagnose("suspicious page full reading late")
-            case let .read(reading):
-                if suspiciousPage.merge(fullReading: reading?.assessment, isWhole: reading?.isWhole ?? true, for: document) {
+            case let .read(receipt):
+                if suspiciousPage.merge(receipt, for: document, from: PageInstructionReadContext(snapshot)) {
                     diagnose("suspicious page marked source=fullTree signals=[\(suspiciousPage.signals.joined(separator: ","))]")
                 }
             }
@@ -5644,8 +6170,8 @@ public actor SessionCoordinator {
     }
 
     private enum FullPageReading: Sendable {
-        /// The reading came; nil when the tree could not be read.
-        case read(PageInstructionScan?)
+        /// A current or retired reading. A genuinely unavailable current scan keeps its historical semantics.
+        case read(PageInstructionReadReceipt)
         /// It did not come within the wait.
         case late
     }
@@ -5658,7 +6184,7 @@ public actor SessionCoordinator {
         // Not a task group: a group waits for every child, and the reading cannot be cancelled once the
         // observer started it. The first of the two answers wins; the other is dropped.
         let first = ObserverValueWaiter<FullPageReading>()
-        Task { first.complete(.read(await scanner.pageInstructionScan(for: snapshot))) }
+        Task { first.complete(.read(await scanner.pageInstructionReadReceipt(for: snapshot))) }
         let timer = Task {
             try? await Task.sleep(for: limit)
             first.complete(.late)
@@ -5931,8 +6457,13 @@ public actor SessionCoordinator {
         // A withheld-data notice is emitted only once. Never consume it twice or
         // discard it when choosing the card text; keep the original (including the
         // notice) in that case. No localized copy reaches matching, audio or events.
+        // The confirmation listener and display need the same request/step
+        // IDs, summary and action, not the private local menu execution proof.
+        // Leave the actual request and its gate/installed pending state alone.
+        var observedRequest = request
+        observedRequest.step = request.step.withoutLocalMenuPurpose
         let overlayRequest: ConfirmationRequest = {
-            var visual = shown
+            var visual = observedRequest
             if shown.summary == asked.summary, let visualSummary { visual.summary = visualSummary }
             return visual
         }()
@@ -5948,12 +6479,13 @@ public actor SessionCoordinator {
             expectedTerms: SpokenApproval.terms(for: request, evaluation: evaluation, given: expectedTerms),
             continuation: voiceContinuation
         )
-        let shouldSpeak = configuration.speakReplies && !configuration.silentMode && dependencies.isSessionActive()
+        let permission = replySpeechPermission()
+        let shouldSpeak = permission != nil && dependencies.isSessionActive()
         pendingConfirmation?.aloud = shouldSpeak ? request.summary : nil
         await dependencies.stopListener?.expectAnswer(ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil))
 
         await transition(to: .awaitingConfirmation, detail: overlayRequest.summary, expectedGeneration: generation)
-        await dependencies.eventBus.publish(.confirmationRequested(request))
+        await dependencies.eventBus.publish(.confirmationRequested(observedRequest))
 
         let timeoutDuration = Self.effectiveConfirmationTimeout(
             expiresAt: request.expiresAt,
@@ -5967,8 +6499,11 @@ public actor SessionCoordinator {
         // Start confirmation prompt speech without blocking overlay/voice resolution.
         speakingNow = shouldSpeak && dependencies.isSessionActive() ? request.summary : nil
         let speechTask: Task<Void, Never>? = shouldSpeak && dependencies.isSessionActive() ? Task {
-            try? await voice.speak(request.summary, voice: nil, locale: locale)
-            questionWasRead(request.id)
+            guard let permission, permission.isCurrent, !Task.isCancelled, dependencies.isSessionActive() else { return }
+            do {
+                try await voice.speak(request.summary, voice: nil, locale: locale, permission: permission)
+                if permission.isCurrent, !Task.isCancelled, dependencies.isSessionActive() { questionWasRead(request.id) }
+            } catch { /* An output failure is not a read receipt or an approval. */ }
         } : nil
 
         // The coordinator owns the expiration timer. Overlay, voice and timeout feed an
@@ -6700,7 +7235,8 @@ public actor SessionCoordinator {
         to newState: AgentState,
         detail: String?,
         expectedGeneration: UInt64? = nil,
-        drawsBehind: Bool = false
+        drawsBehind: Bool = false,
+        capsuleMessage: (any RuntimeCapsuleMessage)? = nil
     ) async {
         if let expectedGeneration, activeTurnGeneration != expectedGeneration {
             return
@@ -6726,10 +7262,27 @@ public actor SessionCoordinator {
         if !drawsBehind { await drawing?.value }
         // A new generation can supersede this presentation even before publishing its first state.
         if activeTurnGeneration == presentationGeneration, stateSequence == sequence {
-            lastOverlayDetail = detail
+            // Resolve after the event/drawing awaits, within the original presentation fence.
+            #if os(Windows)
+            let resolveFrame: @Sendable () -> String? = { [language = dependencies.currentDisplayLanguage] in
+                capsuleMessage?.text(for: language?() ?? .current()) ?? detail
+            }
+            lastOverlayCaption = capsuleMessage
+            #else
+            let resolveFrame: @Sendable () -> String? = { detail }
+            lastOverlayCaption = nil
+            #endif
+            let shownDetail = resolveFrame()
+            lastOverlayDetail = shownDetail
             let overlay = dependencies.overlay
+            let readingTicket = activeReplyAdmission
             if drawsBehind {
-                drawBehind { await overlay.show(state: newState, detail: detail) }
+                drawBehind {
+                    // This frame may have waited behind prior drawing across a
+                    // language acknowledgment. Resolve its fixed text again here.
+                    await Self.presentScopedState(overlay: overlay, state: newState, detail: resolveFrame(),
+                                                  admission: readingTicket, generation: presentationGeneration)
+                }
             } else if let id = completionTurnID, activeTurnID == id, let generation = expectedGeneration,
                       canContinueGeneration(generation), !hasStopped,
                       activeTurnClock?.keepNoticeOrAnswer == false {
@@ -6744,17 +7297,41 @@ public actor SessionCoordinator {
                     await overlay.showCompletedTurn()
                 }
             } else {
-                await overlay.show(state: newState, detail: detail)
+                await Self.presentScopedState(overlay: overlay, state: newState, detail: shownDetail,
+                                              admission: readingTicket, generation: presentationGeneration)
             }
         }
+    }
+
+    /// Ordinary managed-turn status and notices carry the original presentation
+    /// identity across async rendering. Keep real idle, physical confirmation
+    /// and unbound system/Stop status on their previous generic path.
+    private static func presentScopedState(overlay: any Overlay, state: AgentState, detail: String?,
+                                           admission: UInt64?, generation: UInt64) async {
+        if state != .idle, state != .awaitingConfirmation,
+           let admission, let scoped = overlay as? any TurnScopedReplyDisplaying {
+            await scoped.showTurnState(state: state, detail: detail, admission: admission, generation: generation)
+        } else {
+            await overlay.show(state: state, detail: detail)
+        }
+    }
+
+    private func presentScopedState(_ state: AgentState, detail: String?, generation: UInt64) async {
+        guard activeTurnGeneration == generation else { return }
+        await Self.presentScopedState(overlay: dependencies.overlay, state: state, detail: detail,
+                                      admission: activeReplyAdmission, generation: generation)
     }
 
     /// Draws after everything already being drawn, without anybody waiting. Whatever goes on the pill later waits for
     /// `drawing` first, so nothing old is ever put over it.
     private func drawBehind(_ draw: @escaping @Sendable () async -> Void) {
         let before = drawing
+        let generation = activeTurnGeneration
         drawing = Task {
             await withTaskCancellationHandler { await before?.value } onCancel: { before?.cancel() }
+            // An uncooperative predecessor may return after Stop/new input.
+            // In that case this task has no permission to draw the old state.
+            guard !Task.isCancelled, !hasStopped, activeTurnGeneration == generation else { return }
             await draw()
         }
     }
@@ -6772,7 +7349,8 @@ public actor SessionCoordinator {
         }
         stateSequence &+= 1
         lastOverlayDetail = detail
-        await dependencies.overlay.show(state: .thinking, detail: detail)
+        lastOverlayCaption = nil
+        await presentScopedState(.thinking, detail: detail, generation: expectedGeneration)
     }
 
     private func showActing(detail: String, expectedGeneration: UInt64) async {
@@ -6785,7 +7363,8 @@ public actor SessionCoordinator {
         // A transition still in flight must not put its older words back over these.
         stateSequence &+= 1
         lastOverlayDetail = detail
-        await dependencies.overlay.show(state: .acting, detail: detail)
+        lastOverlayCaption = nil
+        await presentScopedState(.acting, detail: detail, generation: expectedGeneration)
     }
 
     // Internal so the generation handoff can be tested independently of executor/watchdog scheduling.
@@ -6843,15 +7422,58 @@ public actor SessionCoordinator {
         }
     }
 
+    /// Capture the input ticket on this actor before crossing the renderer boundary.
+    /// A native Stop or a new request can precede its Swift task by a full queue turn.
+    private func presentTurnAnswer(_ text: String, isComplete: Bool, generation: UInt64) async {
+        guard canContinueGeneration(generation) else { return }
+        if let native = dependencies.overlay as? any TurnScopedReplyDisplaying {
+            await native.showAnswer(text, isComplete: isComplete, admission: activeReplyAdmission ?? 0, generation: generation)
+        } else {
+            await dependencies.overlay.showAnswer(text, isComplete: isComplete)
+        }
+        // The native host queues drawing: this is submission, not a paint timestamp.
+        markLatency(.inputToReplySubmission, generation: generation)
+    }
+
     /// Writes the answer on the pill; returns what was shown, nil when there was nothing to show (yet).
     @discardableResult
     private func showAnswer(_ answer: PlannerAnswer, isComplete: Bool, generation: UInt64) async -> String? {
-        let text = AnswerText.visible(answer.text, isComplete: isComplete)
         await drawing?.value
-        guard !text.isEmpty, canContinueGeneration(generation) else { return nil }
+        // Previous typing feedback may outlive a speech/text mode change or Stop.
+        // Format only for this still-current generation and the latest output choice.
+        guard canContinueGeneration(generation) else { return nil }
+        let expanded = dependencies.replySpeechGate?.selection.textOnly == true
+        let reply = AnswerText.presentation(answer.text, isComplete: isComplete, expandedReading: expanded,
+                                            readingLanguage: expanded ? dependencies.currentDisplayLanguage?() : nil)
+        guard !reply.display.isEmpty, canContinueGeneration(generation) else { return nil }
         activeTurnClock?.keepNoticeOrAnswer = true
-        await dependencies.overlay.showAnswer(text, isComplete: isComplete)
-        return text
+        await presentTurnAnswer(reply.display, isComplete: isComplete, generation: generation)
+        return reply.speech
+    }
+
+    /// Fixed R11 notices follow the speech locale captured with this session,
+    /// independently of the current UI language; Mac keeps its legacy rule.
+    private var acknowledgedDisplayLanguage: InterfaceLanguage {
+        dependencies.currentDisplayLanguage?() ?? .current()
+    }
+
+    private var runtimeNoticeSpeechLanguages: [String] {
+        #if os(Windows)
+        [configuration.defaultLocale]
+        #else
+        Locale.preferredLanguages
+        #endif
+    }
+
+    private func presentFailure(notice: RuntimeInterfaceNotice, generation: UInt64) async {
+        await presentFailure(notice.speechText(preferredLanguages: runtimeNoticeSpeechLanguages),
+                             generation: generation, interfaceNotice: notice)
+    }
+
+    private func presentNotice(notice: RuntimeInterfaceNotice, generation: UInt64,
+                               state shown: AgentState = .interrupted) async {
+        await presentNotice(notice.speechText(preferredLanguages: runtimeNoticeSpeechLanguages),
+                            generation: generation, state: shown, interfaceNotice: notice)
     }
 
     private func presentFailure(portuguese: String, english: String, generation: UInt64) async {
@@ -6859,18 +7481,19 @@ public actor SessionCoordinator {
                              interfaceMessage: interfaceAppText(portuguese, english))
     }
 
-    private func presentFailure(_ message: String, generation: UInt64, interfaceNotice: RuntimeInterfaceNotice? = nil,
+    private func presentFailure(_ message: String, generation: UInt64, interfaceNotice: (any RuntimeCapsuleMessage)? = nil,
                                 interfaceMessage: String? = nil) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         activeTurnClock?.keepNoticeOrAnswer = true
         noteObjectiveIncomplete(generation: generation)
         #if os(Windows)
-        let displayMessage = interfaceNotice?.text(for: .current()) ?? interfaceMessage ?? message
+        let displayMessage = interfaceNotice?.text(for: acknowledgedDisplayLanguage) ?? interfaceMessage ?? message
         #else
         let displayMessage = message
         #endif
-        await dependencies.overlay.show(state: .error, detail: displayMessage)
+        await presentScopedState(.error, detail: displayMessage, generation: generation)
+        markLatency(.inputToReplySubmission, generation: generation)
         await speakReply(message, generation: generation)
     }
 
@@ -6878,34 +7501,53 @@ public actor SessionCoordinator {
     /// (or text mode) never hides them. `.interrupted` is read for ~3 s by the pill, `.error` for longer.
     private func presentNotice(
         _ message: String, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true,
-        interfaceMessage: String? = nil
+        interfaceNotice: RuntimeInterfaceNotice? = nil, interfaceMessage: String? = nil
     ) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         if shown == .error || shown == .interrupted { activeTurnClock?.keepNoticeOrAnswer = true }
         #if os(Windows)
-        let displayMessage = interfaceMessage ?? message
+        let displayMessage = interfaceNotice?.text(for: acknowledgedDisplayLanguage) ?? interfaceMessage ?? message
         #else
         let displayMessage = message
         #endif
-        await dependencies.overlay.show(state: shown, detail: displayMessage)
+        await presentScopedState(shown, detail: displayMessage, generation: generation)
+        markLatency(.inputToReplySubmission, generation: generation)
         if speak { await speakReply(message, generation: generation) }
+    }
+
+    private func replySpeechPermission() -> ReplySpeechPermission? {
+        guard configuration.speakReplies, !configuration.silentMode else { return nil }
+        let permit: ReplySpeechPermission
+        if let gate = dependencies.replySpeechGate {
+            guard let issued = gate.permit() else { return nil }
+            permit = issued
+        } else { permit = .unrestricted }
+        guard let admission = activeReplyAdmission, let isCurrent = dependencies.replyAdmissionCurrent else {
+            return permit // legitimate unbound/system and existing non-Windows speech
+        }
+        let generation = replySpeechGeneration
+        return permit.requiring { generation.isCurrent && isCurrent(admission) }
     }
 
     private func speakReply(_ text: String, generation: UInt64, preservingAnswer: Bool = false) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, activeTurnGeneration == generation else { return }
+        let permission = replySpeechPermission()
         await dependencies.eventBus.publish(.assistantSpeech(trimmed))
-        guard configuration.speakReplies && !configuration.silentMode else { return }
+        guard let permission, permission.isCurrent, !configuration.silentMode, dependencies.isSessionActive() else { return }
         guard !Task.isCancelled, activeTurnGeneration == generation else { return }
         speakingNow = trimmed
         do {
-            try await dependencies.voice.speak(trimmed, voice: nil, locale: configuration.defaultLocale)
+            try await dependencies.voice.speak(trimmed, voice: nil, locale: configuration.defaultLocale, permission: permission)
         } catch {
-            if preservingAnswer, let notice = configuration.spokenAnswerFailureNotice,
-               !(error is CancellationError), !Task.isCancelled, !configuration.silentMode,
-               canContinueGeneration(generation) {
-                await dependencies.overlay.showAnswer(trimmed + "\n\n" + notice, isComplete: true)
+            if preservingAnswer, !(error is CancellationError), !Task.isCancelled,
+               !configuration.silentMode, permission.isCurrent, canContinueGeneration(generation),
+               let notice = dependencies.currentSpokenAnswerFailureNotice?() ?? configuration.spokenAnswerFailureNotice,
+               // Resolving the current display language grants no permission;
+               // recheck the original speech and turn leases before presentation.
+               permission.isCurrent, canContinueGeneration(generation) {
+                await presentTurnAnswer(trimmed + "\n\n" + notice, isComplete: true, generation: generation)
             }
         }
         if activeTurnGeneration == generation, speakingNow == trimmed { speakingNow = nil }
@@ -6984,7 +7626,7 @@ public actor SessionCoordinator {
         token: UInt64,
         budget: Duration,
         teardown: @escaping @Sendable () async -> Void,
-        speaksNotice: (text: String, voice: any VoiceIO, locale: String)?
+        speaksNotice: (text: String, voice: any VoiceIO, locale: String, permission: ReplySpeechPermission)?
     ) async {
         // Actor-isolated fence: a cleanup superseded by a newer token before it even starts
         // is dropped, and a completion that wakes after a newer cleanup was minted is ignored.
@@ -7004,9 +7646,9 @@ public actor SessionCoordinator {
                         // Cancellation fence before touching the shared voice port:
                         // a cleanup invalidated while this group was starting must
                         // never speak into a newer turn (L-R6-2).
-                        guard !Task.isCancelled else { return }
+                        guard !Task.isCancelled, speaksNotice.permission.isCurrent else { return }
                         try? await speaksNotice.voice.speak(
-                            speaksNotice.text, voice: nil, locale: speaksNotice.locale
+                            speaksNotice.text, voice: nil, locale: speaksNotice.locale, permission: speaksNotice.permission
                         )
                     }
                 }
@@ -7138,7 +7780,8 @@ public actor SessionCoordinator {
             activeTurnClock?.acknowledgeAppliedAction = acknowledgeEffect && clock.appliedAction
                 && !clock.hadUnconfirmedAction && !clock.keepNoticeOrAnswer
         }
-        await timingBus.publish(clock.makeEvent(stage: stage, detail: detail))
+        // This belongs AFTER the terminal accounting above, even with no subscribers.
+        if let timingBus { await timingBus.publish(clock.makeEvent(stage: stage, detail: detail)) }
     }
 
     private func validateElementReferenceGeneration(

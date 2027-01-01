@@ -22,12 +22,15 @@ struct JevOnlyBasicsTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         #expect(!JevOnlySettings.isEnabled(environment: [:], defaults: defaults))
         defaults.set(true, forKey: "LUMIERE_JEV_ONLY")
+        materializeLinuxFixtureDefaults(defaults)
         #expect(JevOnlySettings.isEnabled(environment: [:], defaults: defaults))
         // The environment variable wins when both are present.
         #expect(!JevOnlySettings.isEnabled(environment: ["LUMIERE_JEV_ONLY": "0"], defaults: defaults))
         defaults.set("yes", forKey: "LUMIERE_JEV_ONLY")
+        materializeLinuxFixtureDefaults(defaults)
         #expect(JevOnlySettings.isEnabled(environment: [:], defaults: defaults))
         defaults.set(false, forKey: "LUMIERE_JEV_ONLY")
+        materializeLinuxFixtureDefaults(defaults)
         #expect(!JevOnlySettings.isEnabled(environment: [:], defaults: defaults))
     }
 

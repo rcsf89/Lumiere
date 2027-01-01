@@ -261,6 +261,7 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
             return .local(steps: steps, spokenReply: searched ? SpokenMessages.searchedInBrowser() : nil)
         case let .steps(steps, _, .decision): return .decision(steps: steps)
         case let .planned(stream, _): return .planner(stream: stream)
+        case let .menuNotice(notice, _): return .menuNotice(notice) // native AX port does not emit this Windows descriptor
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
         // A request made with the shortcut or the keyboard is set aside only when it is noise or half a sentence.
         // The person called on purpose, so it is answered on the pill, never with silence ("thinking" then idle

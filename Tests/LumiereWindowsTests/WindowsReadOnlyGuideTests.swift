@@ -36,6 +36,44 @@ struct WindowsReadOnlyGuideTests {
         #expect(WindowsReadOnlyGuide.parse("/guia A > B > C") == .invalid)
     }
 
+    @Test func everyTypedAliasUsesTheSameExactLocalGrammar() {
+        let cases = [
+            ("/GUIA", "Ficheiro", "Guardar"), ("/guide", "File", "Save"), ("/GUÍA", "Archivo", "Guardar"),
+            ("/REPÉRER", "Fichier", "Enregistrer"), ("/ZEIGEN", "Datei", "Speichern"),
+            ("/ガイド", "ファイル", "保存"), ("/定位", "文件", "保存")
+        ]
+        for (marker, group, name) in cases {
+            for spelling in [marker, marker.decomposedStringWithCanonicalMapping] {
+                #expect(WindowsReadOnlyGuide.parse(spelling + ": " + group + " > " + name) == .target(name: name, group: group))
+                #expect(WindowsReadOnlyGuide.parse(spelling + " " + name) == .target(name: name, group: nil))
+                for bad in ["", ":", "::" + name, "；" + name, "\t" + name, "\u{00a0}" + name,
+                            " " + group + ">" + name, " " + group + " ＞ " + name, " " + group + " > "] {
+                    #expect(WindowsReadOnlyGuide.parse(spelling + bad) == .invalid)
+                }
+            }
+        }
+        for malformed in ["／guide Save", "/ guide Save", "/gu\u{200b}ide Save", "/ガイド保存", "/定位保存"] {
+            #expect(WindowsReadOnlyGuide.parse(malformed) == .invalid)
+        }
+        for ordinary in ["/guias locais", "/guidelines", "/zeigenlassen", "guide me", "指向 保存"] {
+            #expect(WindowsReadOnlyGuide.parse(ordinary) == nil)
+        }
+    }
+
+    @Test func translatedAliasesStillRequireOneNonSensitiveTargetAndWholeScope() throws {
+        let name = "Éditer", group = "Édition"
+        let one = node("a", .button, name, parent: "t")
+        let nodes = [node("t", .toolbar, group), one]
+        let request = try #require(WindowsReadOnlyGuide.parse("/repérer: " + group.decomposedStringWithCanonicalMapping + " > ÉDITER"))
+        #expect(WindowsReadOnlyGuide.resolve(request, in: tree(nodes), scope: scope) == .marked(mark))
+        #expect(WindowsReadOnlyGuide.resolve(request, in: tree(nodes + [node("b", .button, name, parent: "t")]), scope: scope) == .ambiguous)
+        var secret = node("s", .textField, "Secret", parent: "t")
+        secret.subrole = "AXSecureTextField"
+        #expect(WindowsReadOnlyGuide.resolve(request, in: tree(nodes + [secret]), scope: scope) == .unavailable)
+        var stale = tree(nodes); stale.windowCaptureIdentity = nil
+        #expect(WindowsReadOnlyGuide.resolve(request, in: stale, scope: scope) == .unavailable)
+    }
+
     @Test func duplicateLabelNeedsAUniqueNamedAncestor() {
         let nodes = [node("tools", .toolbar, "Edição"), node("file", .group, "Ficheiro"),
                      node("a", .button, "Guardar", parent: "tools"), node("b", .button, "Guardar", parent: "file")]

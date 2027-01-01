@@ -163,14 +163,34 @@ public struct AudioPayload: Hashable, Codable, Sendable {
     }
 }
 
+/// Optional teardown for a request-scoped observation. A waiter for a run and the
+/// coordinator's managed root are different tasks; cancelling the latter must fence
+/// an optional sampler synchronously, even while the waiter is still suspended.
+public enum RequestVisualLifetime {
+    @TaskLocal public static var onRetire: (@Sendable () -> Void)?
+    public static func duringManagedTurn(isolation: isolated (any Actor)? = #isolation,
+        _ body: () async -> Void) async {
+        guard let retire = onRetire else { await body(); return }
+        await withTaskCancellationHandler(operation: {
+            defer { retire() }
+            await body()
+        }, onCancel: { retire() }, isolation: isolation)
+    }
+}
+
 /// Evidence from a window-scoped capture and its live consent generation.
 public struct VerifiedWindowCapture: Hashable, Sendable {
     public let window: WindowCaptureIdentity
     public let generation: UInt64
 
-    public init(window: WindowCaptureIdentity, generation: UInt64) {
+    /// Optional per-request permission for a typed visual burst. The whole proof is
+    /// absent from ScreenFrame CodingKeys; ObservationUpdate is transient, not Codable.
+    public let visualRequest: UUID?
+
+    public init(window: WindowCaptureIdentity, generation: UInt64, visualRequest: UUID? = nil) {
         self.window = window
         self.generation = generation
+        self.visualRequest = visualRequest
     }
 }
 

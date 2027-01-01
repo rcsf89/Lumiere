@@ -15,6 +15,10 @@ func syntheticVisionQA(_ arguments: [String]) throws -> Int {
         try emit(SyntheticVisionQA.cards())
     case ["demo"]:
         try emit(["synthetic-replies-not-model-results": try SyntheticVisionQA.score(SyntheticVisionQA.exampleAnswers)])
+    case ["grounding"]:
+        let result = SyntheticVisionQA.groundingReport()
+        try emit(result)
+        return result.failed == 0 ? 0 : 1
     case ["score"]:
         var bytes = Data()
         let limit = 16_384
@@ -29,7 +33,7 @@ func syntheticVisionQA(_ arguments: [String]) throws -> Int {
             try emit(SyntheticVisionQA.score(answers))
         } catch { throw CLIError(description: "vision-qa: invalid JSON, coordinates or fixture IDs") }
     default:
-        throw CLIError(description: "usage: vision-qa fixtures | demo | score (JSON answers on stdin)")
+        throw CLIError(description: "usage: vision-qa fixtures | demo | grounding | score (JSON answers on stdin)")
     }
     return 0
 }

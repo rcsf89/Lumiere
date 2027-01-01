@@ -583,8 +583,27 @@ final class LoopObjectiveProbe: @unchecked Sendable {
     var events: [(ObjectiveProgressEvent, UUID, UInt64)] { lock.withLock { entries } }
 }
 
-actor LoopFakeOverlay: Overlay, ObjectiveProgressDisplaying {
+final class LoopReplyProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(UInt64, UInt64, SessionProviderPolicy?)] = []
+    func append(_ admission: UInt64, _ generation: UInt64, _ policy: SessionProviderPolicy?) {
+        lock.withLock { entries.append((admission, generation, policy)) }
+    }
+    var bindings: [(UInt64, UInt64, SessionProviderPolicy?)] { lock.withLock { entries } }
+}
+
+actor LoopFakeOverlay: TurnScopedReplyDisplaying, ObjectiveProgressDisplaying {
     nonisolated let objective = LoopObjectiveProbe()
+    nonisolated let replies = LoopReplyProbe()
+    nonisolated func bindReplyTurn(admission: UInt64, generation: UInt64, policy: SessionProviderPolicy?) {
+        replies.append(admission, generation, policy)
+    }
+    private(set) var renderedReplies: [(UInt64, UInt64)] = []
+    func showAnswer(_ text: String, isComplete: Bool, admission: UInt64, generation: UInt64) async {
+        renderedReplies.append((admission, generation))
+        answers.append((text, isComplete))
+        await holdScopedAnswer?.enterAndWait()
+    }
     nonisolated func objectiveProgress(_ event: ObjectiveProgressEvent, turnID: UUID, admission: UInt64) {
         objective.append(event, turnID, admission)
     }
@@ -609,10 +628,13 @@ actor LoopFakeOverlay: Overlay, ObjectiveProgressDisplaying {
 
     private var confirmationBehavior: ConfirmationBehavior
     private let holdInterruption: LoopLatch?
+    private let holdScopedAnswer: LoopLatch?
 
-    init(confirmationBehavior: ConfirmationBehavior = .hang, holdInterruption: LoopLatch? = nil) {
+    init(confirmationBehavior: ConfirmationBehavior = .hang, holdInterruption: LoopLatch? = nil,
+         holdScopedAnswer: LoopLatch? = nil) {
         self.confirmationBehavior = confirmationBehavior
         self.holdInterruption = holdInterruption
+        self.holdScopedAnswer = holdScopedAnswer
     }
 
     func setConfirmationBehavior(_ behavior: ConfirmationBehavior) {
@@ -800,7 +822,10 @@ struct LoopTestHarness {
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
         recentRequest: RecentRequest = RecentRequest(),
-        isSessionActive: @escaping @Sendable () -> Bool = { true }
+        replyOutputPolicy: SessionProviderPolicy? = nil,
+        replyAdmissionCurrent: (@Sendable (UInt64) -> Bool)? = nil,
+        isSessionActive: @escaping @Sendable () -> Bool = { true },
+        currentDisplayLanguage: (@Sendable () -> InterfaceLanguage)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -833,7 +858,10 @@ struct LoopTestHarness {
                 newItemMenuProbe: newItemMenuProbe,
                 mediaPlayback: mediaPlayback,
                 recentRequest: recentRequest,
-                isSessionActive: isSessionActive
+                isSessionActive: isSessionActive,
+                replyOutputPolicy: replyOutputPolicy,
+                replyAdmissionCurrent: replyAdmissionCurrent,
+                currentDisplayLanguage: currentDisplayLanguage
             ),
             configuration: configuration,
             timeSource: time.source

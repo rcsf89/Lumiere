@@ -129,6 +129,8 @@ struct ReplayedTurn {
     var typedTexts: [String]
     /// What the pill showed as an error, in order.
     var shownErrors: [String]
+    /// Voice output is independent of the display locale.
+    var spokenTexts: [String]
 }
 
 /// A text model that answers each round from a script, through the real line parser, and keeps an account.
@@ -202,7 +204,9 @@ final class TimedPlannerModel: @unchecked Sendable {
     }
 
     /// Runs one turn of `request` on the real coordinator, with a screen that changes after every step.
-    func run(_ request: String, name: String = #function) async -> ReplayedTurn {
+    func run(_ request: String, name: String = #function,
+             speechLocale: String? = nil,
+             currentDisplayLanguage: (@Sendable () -> InterfaceLanguage)? = nil) async -> ReplayedTurn {
         let screen = screen
         let observer = FakeObserver(
             snapshot: screen?(nil) ?? LoopTestFixtures.snapshot(),
@@ -236,11 +240,15 @@ final class TimedPlannerModel: @unchecked Sendable {
                 context.iteration < rounds.count ? answer(round: context.iteration, context: context) : nil
             }
         )
-        let harness = LoopTestHarness(observer: observer, router: router, executor: executor)
+        var configuration = SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(120))
+        if let speechLocale { configuration.defaultLocale = speechLocale }
+        let harness = LoopTestHarness(observer: observer, router: router, executor: executor,
+                                      configuration: configuration, currentDisplayLanguage: currentDisplayLanguage)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
         _ = await waitUntil { await harness.coordinator.state == .idle }
         let executed = await harness.executor.executedSteps
         let shownErrors = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
+        let spokenTexts = await harness.voice.spokenTexts
         await harness.coordinator.stop()
 
         let typed = executed.compactMap { step -> String? in
@@ -250,7 +258,8 @@ final class TimedPlannerModel: @unchecked Sendable {
         let turn = ReplayedTurn(
             executedVerbs: executed.map { LoopDiagnostics.verb(of: $0.action) },
             typedTexts: typed,
-            shownErrors: shownErrors
+            shownErrors: shownErrors,
+            spokenTexts: spokenTexts
         )
         let summary = account
         print(

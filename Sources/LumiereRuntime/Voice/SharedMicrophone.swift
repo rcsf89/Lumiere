@@ -52,6 +52,7 @@ public actor SharedMicrophone {
         private var isCutOff = false
         /// For "pare", a microphone just opened gives all it hears, at once: nothing is cut or held to follow the one before.
         private var givesItsOwn: Bool
+        private var boundary: UInt64 = 0
 
         init(_ configuration: AudioInputConfiguration, tail: MicrophoneTail, for listener: Listener?, _ output: Output?) {
             self.configuration = configuration
@@ -68,6 +69,9 @@ public actor SharedMicrophone {
         func listen(_ listener: Listener, _ output: Output) {
             let cutOff = lock.withLock { () -> Bool in
                 guard !isCutOff else { return true }
+                // A buffer captured for the preceding listener may still be
+                // queued upstream. Apply the same cut to it as to saved audio.
+                boundary = tail.handoverBoundary
                 tail.opening(.request)
                 (self.listener, self.output, givesItsOwn) = (listener, output, false)
                 return false
@@ -122,7 +126,9 @@ public actor SharedMicrophone {
 
         /// With the lock held.
         private func give(_ heard: [MicrophoneTail.Heard]) {
-            for piece in heard where listener == .requests || piece.microphone == .request { output?.yield(piece.chunk) }
+            for piece in heard where listener == .requests || piece.microphone == .request {
+                if let fresh = piece.since(boundary) { output?.yield(fresh.chunk) }
+            }
         }
     }
 

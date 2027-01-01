@@ -71,7 +71,11 @@ private struct Stage {
 
     /// Time runs until something is handed out, and stops there.
     func untilHandedOut() async {
-        #expect(await time.run { await SignalWait.poll(every: .milliseconds(1)) { !handedOut.all.isEmpty } })
+        // Polling alone can lose the race to the clock driver and let the
+        // entire settle deadline elapse before the test sees the first reading.
+        #expect(await time.run(while: { handedOut.all.isEmpty }) {
+            await SignalWait.poll(every: .milliseconds(1)) { !handedOut.all.isEmpty }
+        })
     }
 
     /// Time runs until the wait ends by itself.

@@ -173,7 +173,17 @@ struct AppMentionTests {
         }
     }
 
-    @Test func sessionCoordinatorOpensMentionedAppDirectlyByBundleIDAndShowsLocalizedName() async throws {
+    @Test(arguments: [
+        (InterfaceLanguage.portuguese, "A abrir a aplicação"),
+        (.english, "Opening the application"),
+        (.spanish, "Abriendo la aplicación"),
+        (.french, "Ouverture de l’application"),
+        (.german, "Anwendung wird geöffnet"),
+        (.japanese, "アプリを起動中"),
+        (.chinese, "正在打开应用")
+    ])
+    func sessionCoordinatorOpensMentionedAppDirectlyByBundleIDAndShowsLocalizedName(language: InterfaceLanguage,
+                                                                                   displayCaption: String) async throws {
         let ardia = InstalledApp(displayName: "Ardia", bundleID: "com.ardia.app", path: "/Applications/Ardia.app")
         let catalog = InstalledAppsCatalog(initialApps: [ardia])
         let apps = FakeApplicationController()
@@ -197,8 +207,10 @@ struct AppMentionTests {
                 voice: MentionVoiceFake(),
                 overlay: overlay,
                 journal: ActionJournal(),
-                eventBus: EventBus()
+                eventBus: EventBus(),
+                currentDisplayLanguage: { language }
             ),
+            configuration: SessionCoordinatorConfiguration(defaultLocale: language == .portuguese ? "en-US" : "pt-PT"),
             applicationResolver: catalog
         )
         await session.start()
@@ -222,7 +234,14 @@ struct AppMentionTests {
         #expect(await gateSpy.namedByUser == [true])
 
         let actingDetails = overlay.recordedStates().filter { $0.state == .acting }.compactMap(\.detail)
+        #if os(Windows)
+        // R12 intentionally discards the associated app name and exposes only a localized verb.
+        // The resolved bundle ID remains the exact execution/gate target asserted above.
+        #expect(actingDetails == [displayCaption])
+        #expect(!actingDetails.contains { $0.contains("Ardia") || $0.contains("open \"") })
+        #else
         #expect(actingDetails.contains("open \"Ardia\""))
+        #endif
         #expect(!actingDetails.contains { $0.contains("com.ardia.app") })
     }
 }

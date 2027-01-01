@@ -8,6 +8,12 @@ private struct ScratchDefaults {
 
     var defaults: UserDefaults { UserDefaults(suiteName: name)! }
 
+    func write(_ change: (UserDefaults) -> Void) {
+        let writer = defaults
+        change(writer)
+        materializeLinuxFixtureDefaults(writer)
+    }
+
     func remove() {
         #if canImport(Darwin)
         defaults.removePersistentDomain(forName: name)
@@ -55,7 +61,7 @@ struct WakeSettingsTests {
         settings.followUpEnabled = false
         settings.setFollowUpSeconds(30)
         settings.sensitivity = .strict
-        settings.save(to: scratch.defaults)
+        scratch.write { settings.save(to: $0) }
 
         // A different system language later does not replace the saved phrases.
         let loaded = WakeSettings.load(from: scratch.defaults, preferredLanguages: ["en-US"])
@@ -67,7 +73,7 @@ struct WakeSettingsTests {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        WakeSettings(isEnabled: true, phrases: [], preferredLanguages: ["pt-BR"]).save(to: scratch.defaults)
+        scratch.write { WakeSettings(isEnabled: true, phrases: [], preferredLanguages: ["pt-BR"]).save(to: $0) }
         let loaded = WakeSettings.load(from: scratch.defaults, preferredLanguages: ["pt-BR"])
         #expect(loaded.phrases.isEmpty)
         #expect(loaded.isEnabled)
@@ -78,9 +84,9 @@ struct WakeSettingsTests {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
 
-        scratch.defaults.set("yes", forKey: WakeSettings.enabledKey)
-        scratch.defaults.set(42, forKey: WakeSettings.phrasesKey)
-        scratch.defaults.set("loud", forKey: WakeSettings.sensitivityKey)
+        scratch.write { $0.set("yes", forKey: WakeSettings.enabledKey) }
+        scratch.write { $0.set(42, forKey: WakeSettings.phrasesKey) }
+        scratch.write { $0.set("loud", forKey: WakeSettings.sensitivityKey) }
         let loaded = WakeSettings.load(from: scratch.defaults, preferredLanguages: ["pt-BR"])
         #expect(loaded.isEnabled == false)
         #expect(loaded.phrases == ["Lumiere", "Oi Lumiere"])

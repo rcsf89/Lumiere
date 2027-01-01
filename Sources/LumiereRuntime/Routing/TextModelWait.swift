@@ -118,6 +118,7 @@ public struct TextModelCallReport: Hashable, Sendable {
 
     /// A short tag for an error: its kind and HTTP status, never its message (which can quote a server).
     public static func kind(of error: Error) -> String {
+        if let cut = error as? GenerationCutOff, cut.cause == .responseCapacityExceeded { return "response-capacity" }
         if error is GenerationCutOff || (error as? ChatGPTSubscriptionError) == .cutResponse { return "response-cut" }
         guard let error = error as? LumiereError else { return "other" }
         return switch error {
@@ -172,56 +173,86 @@ enum TextModelWait {
         AsyncThrowingStream { continuation in
             let progress = Progress(startedAt: clock.now())
             let task = Task {
-                var outcome: TextModelCallReport.Outcome = .finished
-                do {
-                    try await withThrowingTaskGroup(of: Void.self) { group in
-                        group.addTask {
+                // Both children submit observations to the same arbiter. The
+                // first scheduling completion is not itself a stream outcome:
+                // a reader dropping a late event used to race a timeout throw.
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        do {
                             for try await event in upstream {
-                                guard await progress.record(event, at: clock.now()) else { return }
-                                if case let .finished(usage) = event, usage.wasCut == true {
-                                    throw GenerationCutOff()
+                                if Task.isCancelled {
+                                    await progress.cancel(at: clock.now())
+                                    return
                                 }
-                                continuation.yield(event)
-                            }
-                            await progress.finish()
-                        }
-                        group.addTask {
-                            // The deadline is read again at least every `recheck`: the first piece of text
-                            // can bring it closer (`betweenText` may be shorter than what was left of
-                            // `firstText`). Only while a call is open; nothing runs between calls.
-                            while let deadline = await progress.nextDeadline(limits) {
-                                let wake = min(deadline, clock.now().advanced(by: recheck))
-                                // Cancelled once the answer ended: leave quietly, so the group's outcome is
-                                // never this child's CancellationError (SE-0304 leaves that case unstated).
-                                do { try await clock.sleep(wake) } catch { return }
-                                if let phase = await progress.expireIfDue(limits, now: clock.now()) {
-                                    throw TextModelTimedOut(
-                                        phase: phase,
-                                        limit: phase == .firstText ? limits.firstText : limits.betweenText,
-                                        providerName: providerName
-                                    )
+                                let decision = await progress.record(event, at: clock.now(), limits: limits)
+                                switch decision {
+                                case .stop: return
+                                case .forward:
+                                    if case .terminated = continuation.yield(event) {
+                                        await progress.cancel(at: clock.now())
+                                        return
+                                    }
+                                case .terminal:
+                                    continuation.yield(event)
+                                    return
                                 }
                             }
+                            if Task.isCancelled { await progress.cancel(at: clock.now()) }
+                            else { await progress.end(at: clock.now(), limits: limits) }
+                        } catch {
+                            if Task.isCancelled { await progress.cancel(at: clock.now()) }
+                            else { await progress.fail(error, at: clock.now(), limits: limits) }
                         }
-                        // The first child to end decides: the answer finished (or failed), or a limit passed.
-                        try await group.next()
-                        group.cancelAll()
                     }
-                    if Task.isCancelled { outcome = .cancelled }
-                    continuation.finish()
-                } catch let timedOut as TextModelTimedOut {
-                    outcome = .timedOut(timedOut.phase)
-                    continuation.finish(throwing: timedOut)
-                } catch {
-                    var cancelled = Task.isCancelled || error is CancellationError
+                    group.addTask {
+                        while let deadline = await progress.nextDeadline(limits) {
+                            let wake = min(deadline, clock.now().advanced(by: recheck))
+                            do { try Task.checkCancellation(); try await clock.sleep(wake) }
+                            catch {
+                                if Task.isCancelled { await progress.cancel(at: clock.now()) }
+                                else { await progress.fail(error, at: clock.now(), limits: limits) }
+                                return
+                            }
+                            if await progress.expireIfDue(limits, now: clock.now()) != nil { return }
+                        }
+                    }
+                    await group.next()
+                    group.cancelAll()
+                }
+
+                // Both tasks have unwound. A terminal receipt/error observed
+                // before the deadline cannot be replaced by a later watchdog
+                // wake; a deadline already won cannot be replaced by EOF.
+                let resolution = await progress.resolution
+                var outcome: TextModelCallReport.Outcome
+                let failure: (any Error)?
+                switch resolution {
+                case .finished:
+                    outcome = .finished
+                    failure = nil
+                case .eof:
+                    // Retain legacy EOF semantics, without inventing a
+                    // GenerationEvent.finished (Windows requires that receipt).
+                    outcome = Task.isCancelled ? .cancelled : .finished
+                    failure = nil
+                case let .timedOut(phase):
+                    outcome = .timedOut(phase)
+                    failure = TextModelTimedOut(phase: phase,
+                        limit: phase == .firstText ? limits.firstText : limits.betweenText,
+                        providerName: providerName)
+                case let .failed(error):
+                    var cancelled = error is CancellationError
                     if case .cancelled? = error as? LumiereError { cancelled = true }
                     outcome = cancelled ? .cancelled : .failed(TextModelCallReport.kind(of: error))
-                    continuation.finish(throwing: error)
+                    failure = error
+                case .open, .cancelled:
+                    outcome = .cancelled
+                    failure = LumiereError.cancelled
                 }
                 if let report {
                     let summary = await progress.summary(at: clock.now())
-                    // The plan parser closes the request as soon as the answer's end arrives: that is a
-                    // finished answer, not a cancelled one.
+                    // The plan parser closes after an accepted terminal:
+                    // cancellation of the consumer must not change its receipt.
                     if outcome == .cancelled, summary.completed { outcome = .finished }
                     report(TextModelCallReport(
                         providerID: providerID, model: summary.model, round: round,
@@ -230,14 +261,30 @@ enum TextModelWait {
                         cachedInputTokens: summary.cached, outputTokens: summary.output
                     ))
                 }
+                if let failure { continuation.finish(throwing: failure) }
+                else { continuation.finish() }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    /// What the stream has seen so far; one place both children read, so a late piece of text and an
-    /// expiring limit are decided in one order.
-    private actor Progress {
+    /// One resolver owns every deadline, text and terminal observation.
+    /// Internal for deterministic tests of the exact actor used by guarding.
+    actor Progress {
+        enum Resolution: Sendable {
+            case open
+            case finished
+            case eof
+            case failed(any Error)
+            case timedOut(TextModelTimedOut.Phase)
+            case cancelled
+        }
+        enum Decision: Equatable, Sendable {
+            case forward
+            case terminal
+            case stop
+        }
+
         let startedAt: ContinuousClock.Instant
         private var lastText: ContinuousClock.Instant?
         private var firstText: Duration?
@@ -246,17 +293,20 @@ enum TextModelWait {
         private var reasoningEffort: String?
         private var cachedInputTokens: Int?
         private var outputTokens: Int?
-        private var finished = false
+        private(set) var resolution: Resolution = .open
         private var completed = false
-        private var expired = false
+        private var resolvedAt: ContinuousClock.Instant?
 
         init(startedAt: ContinuousClock.Instant) {
             self.startedAt = startedAt
         }
 
-        /// Records an event; false once a limit has passed (the event is then dropped).
-        func record(_ event: GenerationEvent, at now: ContinuousClock.Instant) -> Bool {
-            guard !expired else { return false }
+        /// A real deadline is exact even if the watchdog task has not been
+        /// scheduled. No late text or terminal can reopen a resolved call.
+        func record(_ event: GenerationEvent, at now: ContinuousClock.Instant,
+                    limits: TextModelWaitLimits) -> Decision {
+            _ = expireIfDue(limits, now: now)
+            guard case .open = resolution else { return .stop }
             switch event {
             case let .textDelta(text) where !text.isEmpty:
                 if firstText == nil { firstText = startedAt.duration(to: now) }
@@ -267,32 +317,56 @@ enum TextModelWait {
                 reasoningEffort = usage.reasoningEffort
                 cachedInputTokens = usage.cachedInputTokens
                 outputTokens = usage.outputTokens
-                completed = usage.wasCut != true
+                if usage.wasCut == true {
+                    resolve(.failed(GenerationCutOff()), at: now)
+                    return .stop
+                }
+                completed = true
+                resolve(.finished, at: now)
+                return .terminal
             case .textDelta:
                 break
             }
-            return true
+            return .forward
         }
 
-        func finish() {
-            finished = true
+        func end(at now: ContinuousClock.Instant, limits: TextModelWaitLimits) {
+            _ = expireIfDue(limits, now: now)
+            resolve(.eof, at: now)
         }
 
-        /// When the current limit passes; nil once the answer finished or a limit already passed.
+        func fail(_ error: any Error, at now: ContinuousClock.Instant, limits: TextModelWaitLimits) {
+            _ = expireIfDue(limits, now: now)
+            resolve(.failed(error), at: now)
+        }
+
+        func cancel(at now: ContinuousClock.Instant) {
+            resolve(.cancelled, at: now)
+        }
+
+        private func resolve(_ result: Resolution, at now: ContinuousClock.Instant) {
+            guard case .open = resolution else { return }
+            resolution = result
+            resolvedAt = now
+        }
+
         func nextDeadline(_ limits: TextModelWaitLimits) -> ContinuousClock.Instant? {
-            guard !finished, !expired else { return nil }
+            guard case .open = resolution else { return nil }
             if let lastText { return lastText.advanced(by: limits.betweenText) }
             return startedAt.advanced(by: limits.firstText)
         }
 
+        @discardableResult
         func expireIfDue(_ limits: TextModelWaitLimits, now: ContinuousClock.Instant) -> TextModelTimedOut.Phase? {
             guard let deadline = nextDeadline(limits), now >= deadline else { return nil }
-            expired = true
-            return lastText == nil ? .firstText : .stalled
+            let phase: TextModelTimedOut.Phase = lastText == nil ? .firstText : .stalled
+            resolve(.timedOut(phase), at: now)
+            return phase
         }
 
         func summary(at now: ContinuousClock.Instant) -> (model: String?, firstText: Duration?, elapsed: Duration, characters: Int, completed: Bool, effort: String?, cached: Int?, output: Int?) {
-            (model, firstText, startedAt.duration(to: now), characters, completed, reasoningEffort, cachedInputTokens, outputTokens)
+            (model, firstText, startedAt.duration(to: resolvedAt ?? now), characters, completed, reasoningEffort, cachedInputTokens, outputTokens)
         }
     }
+
 }

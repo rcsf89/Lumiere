@@ -60,7 +60,7 @@ struct ConnectionKeepAliveTests {
     private func make(_ clock: VirtualClock, _ log: PingLog, policy: KeepAlivePolicy = .standard) -> ConnectionKeepAlive {
         let start = clock.now
         return ConnectionKeepAlive(policy: policy, now: { clock.now }, sleep: { try await clock.sleep(until: $0) },
-                                   ping: { endpoint in log.add(endpoint.host, start.duration(to: clock.now)) })
+                                   ping: { endpoint in log.add(endpoint.host, start.duration(to: clock.now)); return true })
     }
 
     /// Lets the loop run until it sleeps again (or ends), without any real wait.
@@ -156,6 +156,68 @@ struct ConnectionKeepAliveTests {
         #expect(log.hosts.count == 2)
     }
 
+    @Test func lateWakeSuppressesExpiredRenewalButIncludesExactLingerBoundary() async throws {
+        for (elapsed, expected): (Int, Int) in [(89, 0), (90, 1), (119, 1), (120, 1), (121, 0), (3600, 0)] {
+            let clock = VirtualClock(), log = PingLog(), keepAlive = make(clock, log)
+            await keepAlive.noteUse(host: "one.invalid", port: 443)
+            await settle(keepAlive, clock)
+            try #require(clock.sleeping == 1)
+            clock.advance(by: .seconds(elapsed))
+            await settle(keepAlive, clock)
+            #expect(log.hosts.count == expected, "synthetic tick \(elapsed)")
+            await keepAlive.stop()
+        }
+    }
+
+    @Test func disposalIsFinalButNaturalExpiryIsNot() async {
+        let clock = VirtualClock(), log = PingLog(), keepAlive = make(clock, log)
+        // The last real request may have queued noteUse just before disposal.
+        // Deliver stop first deterministically; no real timer or endpoint exists yet.
+        await keepAlive.stop()
+        // This is a queued use delivered after the transport was disposed.
+        await keepAlive.noteUse(host: "one.invalid", port: 443)
+        await settle(keepAlive, clock); clock.advance(by: .seconds(90)); await settle(keepAlive, clock)
+        #expect(log.hosts.isEmpty && clock.sleeping == 0)
+        #expect(await keepAlive.isRunning == false)
+        await keepAlive.stop()
+    }
+
+    @Test func clockCanPassLingerWhileAnotherEndpointsPingAwaits() async throws {
+        let clock = VirtualClock(), log = PingLog()
+        let (entered, signal) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        actor Gate {
+            private var waiter: CheckedContinuation<Void, Never>?
+            func enter(_ name: String, _ signal: AsyncStream<String>.Continuation) async {
+                await withCheckedContinuation { waiter in
+                    self.waiter = waiter
+                    signal.yield(name)
+                }
+            }
+            func release() { waiter?.resume(); waiter = nil }
+        }
+        let gate = Gate(), origin = clock.now
+        let ka = ConnectionKeepAlive(policy: .standard, now: { clock.now }, sleep: { try await clock.sleep(until: $0) },
+            ping: { endpoint in
+                log.add(endpoint.host, origin.duration(to: clock.now))
+                if log.hosts.count == 1 { await gate.enter(endpoint.host, signal) }
+                return true
+            })
+        await ka.noteUse(host: "one.invalid", port: 443); await ka.noteUse(host: "two.invalid", port: 443)
+        await settle(ka, clock)
+        try #require(clock.sleeping == 1)
+        clock.advance(by: .seconds(90))
+        var it = entered.makeAsyncIterator()
+        let received = await it.next()
+        let admitted = try #require(received)
+        // One renewal was legitimately admitted. The other expires while the first is waiting.
+        clock.advance(by: .seconds(31))
+        await gate.release(); signal.finish()
+        await settle(ka, clock)
+        #expect(log.hosts == [admitted])
+        #expect(await ka.isRunning == false)
+        await ka.stop()
+    }
+
     @Test func stopCancelsAtOnce() async {
         let clock = VirtualClock()
         let log = PingLog()
@@ -172,6 +234,58 @@ struct ConnectionKeepAliveTests {
         // Measured 20/12/2026: reused after 115 s idle, closed by 120 s, on all four hosts.
         #expect(KeepAlivePolicy.standard.interval < .seconds(115))
         #expect(KeepAlivePolicy.standard.linger == .seconds(120))
+    }
+
+    @Test func renewalDelayBacksOffAndStops() {
+        let policy = KeepAlivePolicy(interval: .seconds(10), linger: .seconds(120),
+                                     maxConsecutiveFailures: 3, failureBackoffMultiplier: 2)
+        #expect(policy.renewalDelay(consecutiveFailures: 0) == .seconds(10))
+        #expect(policy.renewalDelay(consecutiveFailures: 1) == .seconds(20))
+        #expect(policy.renewalDelay(consecutiveFailures: 2) == .seconds(40))
+        #expect(policy.renewalDelay(consecutiveFailures: 3) == nil)
+        // Backoff never extends past linger; junk inputs are sanitised.
+        let capped = KeepAlivePolicy(interval: .seconds(90), linger: .seconds(120),
+                                     maxConsecutiveFailures: 0, failureBackoffMultiplier: .nan)
+        #expect(capped.maxConsecutiveFailures == 1)
+        #expect(capped.failureBackoffMultiplier == 1)
+        #expect(capped.renewalDelay(consecutiveFailures: 0) == .seconds(90))
+    }
+
+    @Test func failedRenewalsBackOffThenIdleStop() async {
+        let clock = VirtualClock(), log = PingLog(), start = clock.now
+        let policy = KeepAlivePolicy(interval: .seconds(10), linger: .seconds(600),
+                                     maxConsecutiveFailures: 3, failureBackoffMultiplier: 2)
+        let ka = ConnectionKeepAlive(policy: policy, now: { clock.now },
+            sleep: { try await clock.sleep(until: $0) },
+            ping: { endpoint in log.add(endpoint.host, start.duration(to: clock.now)); return false })
+        await ka.noteUse(host: "dead.invalid", port: 443)
+        await settle(ka, clock)
+        clock.advance(by: .seconds(10)); await settle(ka, clock)   // fail 1 at 10
+        clock.advance(by: .seconds(19)); await settle(ka, clock)
+        #expect(log.times == [.seconds(10)])
+        clock.advance(by: .seconds(1)); await settle(ka, clock)    // fail 2 at 30 (20 backoff)
+        clock.advance(by: .seconds(40)); await settle(ka, clock)   // fail 3 at 70 (40 backoff)
+        #expect(log.times == [.seconds(10), .seconds(30), .seconds(70)])
+        #expect(await ka.isRunning == false)                       // budget spent: idle stop
+        clock.advance(by: .seconds(3_600)); await settle(ka, clock)
+        #expect(log.hosts.count == 3)
+    }
+
+    @Test func revokedSessionOrConstrainedEnvironmentSendsNoHead() async {
+        for env in [KeepAliveEnvironment(sessionActive: false),
+                    KeepAliveEnvironment(batteryConstrained: true),
+                    KeepAliveEnvironment(thermalConstrained: true)] {
+            let clock = VirtualClock(), log = PingLog(), start = clock.now
+            let ka = ConnectionKeepAlive(policy: .standard, now: { clock.now },
+                sleep: { try await clock.sleep(until: $0) },
+                ping: { endpoint in log.add(endpoint.host, start.duration(to: clock.now)); return true },
+                environment: { env })
+            await ka.noteUse(host: "api.invalid", port: 443)
+            await settle(ka, clock)
+            clock.advance(by: .seconds(90)); await settle(ka, clock)
+            #expect(log.hosts.isEmpty)
+            #expect(await ka.isRunning == false)
+        }
     }
 
     @Test func theTransportCanRunWithoutKeepAlive() {

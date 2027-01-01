@@ -123,6 +123,48 @@ struct ScreenIntentRoutingTests {
         #expect(result?.actions == [Self.press("ctrl+cmd+f")])
     }
 
+    private actor ScopedMenu: WindowBoundMenuCommandReporting {
+        let outcome: MenuCommandOutcome
+        private(set) var calls = 0
+        init(_ value: MenuCommandOutcome) { outcome = value }
+        func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome {
+            calls += 1; return outcome
+        }
+    }
+
+    @Test(arguments: [MenuCommandOutcome.blockedBeforeCommand, .unconfirmed, .pressed])
+    func aScopedMenuWithoutAWindowModeReceiptReturnsOnlyAnHonestLocalNotice(_ outcome: MenuCommandOutcome) async throws {
+        var router = TurnRouterEngine()
+        let port = ScopedMenu(outcome)
+        router.menuCommand = port
+        let result = try await route(.fullScreen(enter: true), router: router, snapshot: Self.snapshot([]))
+        guard case let .menuNotice(notice, _) = result else { Issue.record("Must return local metadata only; no key, successful completion or planner reply"); return }
+        let expected: LocalMenuNotice = outcome == .blockedBeforeCommand ? .blockedBeforeCommand : .effectUnverified
+        #expect(notice == expected)
+        #expect(result?.turnRoute == .local)
+        #expect(await port.calls == 1)
+    }
+
+    @Test(arguments: [LocalMenuNotice.blockedBeforeCommand, .effectUnverified])
+    func aLocalMenuNoticeNeverReachesExecutionOrCompletion(_ notice: LocalMenuNotice) async throws {
+        let session = LoopTestHarness(router: FakeTurnRouter { _, _ in .menuNotice(notice) })
+        let c = session.coordinator
+        await c.beginLatencyDiagnostics()
+        await c.runTurn(transcript: LoopTestFixtures.asked("abre o menu em ecrã inteiro"))
+        let data = try #require(await c.latencyDiagnostics())
+        #expect(await session.gate.evaluatedSteps.isEmpty)
+        #expect(await session.executor.executedSteps.isEmpty)
+        #expect(await session.journal.count() == 0)
+        #expect(await session.overlay.completionCount == 0)
+        #expect(await session.overlay.answers.isEmpty) // a local notice, not model content
+        let actual = await session.overlay.states
+        #expect(actual.contains { $0.0 == .error && $0.1?.isEmpty == false })
+        #expect((data.metrics["inputToActionDispatch"]?.observed ?? 0) == 0)
+        #expect((data.metrics["inputToLocalEffectReceipt"]?.observed ?? 0) == 0)
+        #expect(await c.state == .idle)
+        await c.stop()
+    }
+
     @Test func anUnconfirmedMenuPressIsNeverFollowedByTheKey() async throws {
         var router = TurnRouterEngine()
         router.menuCommand = RecordingMenu(.unconfirmed)

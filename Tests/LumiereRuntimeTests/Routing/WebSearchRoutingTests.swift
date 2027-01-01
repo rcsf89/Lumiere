@@ -36,7 +36,7 @@ struct WebSearchRoutingTests {
     private static func route(_ said: String = said, on snapshot: AccessibilitySnapshot?) async throws -> Outcome {
         let decider = FakeDecisionProvider(answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])])
         let writer = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
-        let decision = try await TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false).route(
+        let decision = try await TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock().route(
             transcript: OrdinalFixtures.transcript(said), snapshot: snapshot, screenImage: nil,
             context: RouterSessionContext(sessionOpen: true, snapshotGeneration: 1), speculated: nil)
         var (actions, isLocal): ([Action], Bool) = ([], false)

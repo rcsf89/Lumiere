@@ -33,7 +33,7 @@ struct BrowserKeysBeforeReadingTests {
 
     private static func harness(_ observer: FakeObserver) -> LoopTestHarness {
         let engine = TurnRouterEngine()
-        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [-1]), preferencesStore: InMemoryConfirmationPreferencesStore())
         return LoopTestHarness(
             observer: observer,
             router: FakeTurnRouter(routeHandler: { try await engine.route(transcript: $0, context: $1) },
@@ -100,7 +100,7 @@ struct BrowserKeysBeforeReadingTests {
                     context.sensitiveFlows = flows
                     context.isWebPage = web
                     context.userRequestText = text
-                    return await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+                    return await SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [-1]), preferencesStore: InMemoryConfirmationPreferencesStore())
                         .evaluate(step: LoopTestFixtures.step(action, origin: .fastPath), context: context)
                 }
                 #expect(await verdict(Self.glance(app), [], web: true) == .allow)

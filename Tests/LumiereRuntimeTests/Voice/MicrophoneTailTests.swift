@@ -577,6 +577,24 @@ struct SharedMicrophoneTests {
         await shared.requests.stop()
     }
 
+    @Test("A delayed device buffer cannot cross a question boundary", arguments: [false, true])
+    func afterAQuestionDelayed(split: Bool) async throws {
+        let tail = MicrophoneTail(now: { moment(400) })
+        let shared = SharedMicrophone(device, tail: tail)
+        tail.keep(true)
+        _ = try await shared.commands.start(configuration)
+        tail.begin()
+        await shared.commands.stop(leavingItFor: .nextRequest)
+        let next = Ear(try await shared.requests.start(configuration))
+        // Force delivery after handover, even for samples captured before it.
+        if split { device.hear(0, 400) }
+        device.hear(split ? 400 : 0, 480)
+        device.hear(480, 560)
+        #expect(await eventually { next.heard.last == all(400, 560).last })
+        #expect(next.heard == all(400, 560))
+        await shared.requests.stop()
+    }
+
     @Test("a command is nobody's next request, and what follows it is", arguments: [("pt-BR", "pare"), ("en-US", "stop")])
     func afterACommand(locale: String, words: String) async throws {
         let now = Box(moment(0)), tail = MicrophoneTail(now: { now.value }), shared = SharedMicrophone(device, tail: tail)

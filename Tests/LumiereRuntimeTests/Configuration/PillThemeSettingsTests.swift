@@ -7,6 +7,12 @@ private struct ScratchThemeDefaults {
 
     var defaults: UserDefaults { UserDefaults(suiteName: name)! }
 
+    func write(_ change: (UserDefaults) -> Void) {
+        let writer = defaults
+        change(writer)
+        materializeLinuxFixtureDefaults(writer)
+    }
+
     func remove() {
         #if canImport(Darwin)
         defaults.removePersistentDomain(forName: name)
@@ -33,7 +39,7 @@ struct PillThemeSettingsTests {
         let scratch = ScratchThemeDefaults()
         defer { scratch.remove() }
 
-        PillThemeSettings(theme: theme).save(to: scratch.defaults)
+        scratch.write { PillThemeSettings(theme: theme).save(to: $0) }
         #expect(scratch.defaults.string(forKey: PillThemeSettings.themeKey) == theme.rawValue)
         #expect(PillThemeSettings.load(from: scratch.defaults) == PillThemeSettings(theme: theme))
     }
@@ -42,13 +48,13 @@ struct PillThemeSettingsTests {
         let scratch = ScratchThemeDefaults()
         defer { scratch.remove() }
 
-        PillThemeSettings(theme: .dark).save(to: scratch.defaults)
+        scratch.write { PillThemeSettings(theme: .dark).save(to: $0) }
         #expect(PillThemeSettings.load(from: scratch.defaults).theme == .dark)
 
-        PillThemeSettings(theme: .light).save(to: scratch.defaults)
+        scratch.write { PillThemeSettings(theme: .light).save(to: $0) }
         #expect(PillThemeSettings.load(from: scratch.defaults).theme == .light)
 
-        PillThemeSettings(theme: .liquidGlass).save(to: scratch.defaults)
+        scratch.write { PillThemeSettings(theme: .liquidGlass).save(to: $0) }
         #expect(PillThemeSettings.load(from: scratch.defaults).theme == .liquidGlass)
     }
 
@@ -56,13 +62,13 @@ struct PillThemeSettingsTests {
         let scratch = ScratchThemeDefaults()
         defer { scratch.remove() }
 
-        scratch.defaults.set("unknown-theme", forKey: PillThemeSettings.themeKey)
+        scratch.write { $0.set("unknown-theme", forKey: PillThemeSettings.themeKey) }
         #expect(PillThemeSettings.load(from: scratch.defaults).theme == .liquidGlass)
 
-        scratch.defaults.set(42, forKey: PillThemeSettings.themeKey)
+        scratch.write { $0.set(42, forKey: PillThemeSettings.themeKey) }
         #expect(PillThemeSettings.load(from: scratch.defaults).theme == .liquidGlass)
 
-        scratch.defaults.set(true, forKey: PillThemeSettings.themeKey)
+        scratch.write { $0.set(true, forKey: PillThemeSettings.themeKey) }
         #expect(PillThemeSettings.load(from: scratch.defaults).theme == .liquidGlass)
 
         #expect(PillThemeSettings.resolve(storedRawValue: nil) == .liquidGlass)

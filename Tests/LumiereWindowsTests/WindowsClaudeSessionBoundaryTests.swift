@@ -58,6 +58,20 @@ struct WindowsClaudeSessionBoundaryTests {
         #expect(launcher.launchCount == 1)
     }
 
+    @Test func typedOutputCapacityFailureSurvivesWindowsBoundaryWrapper() async throws {
+        let boundary = WindowsSessionBoundary(generation: 1)
+        let launcher = FixtureClaudeLauncher()
+        let pool = boundary.claudePool(policy: .configured, launcher: launcher)
+        #expect(boundary.activate(vision: false))
+        let (handle, _) = try await pool.checkout(launch())
+        let failure = GenerationCutOff(cause: .responseCapacityExceeded)
+        launcher.process.markOutputFailure(failure)
+        #expect(handle.outputFailure == failure)
+        await pool.finished(handle, launch: launch(), reopen: false)
+        #expect(launcher.launchCount == 1)
+        #expect(!launcher.process.isRunning)
+    }
+
     @Test func launchThatReturnsAfterRevocationIsTerminatedAndNeverReturned() async {
         let boundary = WindowsSessionBoundary(generation: 1)
         let launcher = FixtureClaudeLauncher(onLaunch: { boundary.revoke() })
@@ -94,6 +108,9 @@ private final class FixtureClaudeProcess: ClaudeCodeProcessHandle, @unchecked Se
     private let lock = NSLock()
     private var running = true
     private var sent = 0
+    private var failure: GenerationCutOff?
+    var outputFailure: GenerationCutOff? { lock.withLock { failure } }
+    func markOutputFailure(_ value: GenerationCutOff) { lock.withLock { failure = value } }
     let lines = AsyncStream<String> { continuation in
         continuation.yield("synthetic output")
         continuation.finish()

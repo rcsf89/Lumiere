@@ -68,6 +68,57 @@ struct ChatGPTSubscriptionGeneratorTests {
         #expect(error == .requestRejected(status: 403, reason: marker))
     }
 
+    @Test(arguments: [
+        #"{"type":"response.completed"}"#,
+        #"{"type":"response.completed","response":null}"#,
+        #"{"type":"response.completed","response":[]}"#,
+        #"{"type":"response.completed","response":{"status":"incomplete"}}"#,
+        #"{"type":"response.completed","response":{"status":"failed"}}"#,
+        #"{"type":"response.completed","response":{"status":"in_progress"}}"#,
+        #"{"type":"response.completed","response":{"status":null}}"#,
+        #"{"type":"response.completed","response":{"status":1}}"#,
+    ])
+    func contradictoryOrMissingCompletedReceiptIsTerminalWithoutEffortRetry(_ terminal: String) async {
+        let delta = #"{"type":"response.output_text.delta","delta":"press cmd+n\n"}"#
+        let fixture = "data: \(delta)\n\ndata: \(terminal)\n\n"
+        let transport = ScriptedSSEHTTPTransport(steps: ScriptedSSEHTTPTransport.chunkedSteps(from: fixture, byteChunkSize: 11))
+        var seen: [GenerationEvent] = []
+        do {
+            for try await event in generator(transport).generate(.hello) { seen.append(event) }
+            Issue.record("Contradictory terminal became a success")
+        } catch {
+            let cut = error as? GenerationCutOff
+            #expect(cut?.cause == .malformedTerminal)
+            #expect(cut?.precludesAutomaticRetry == true)
+        }
+        #expect(seen == [.textDelta("press cmd+n\n")])
+        #expect(transport.recordedRequests().count == 1)
+    }
+
+    @Test func malformedTerminalBeforeAnyTextIsNotAnEffortRefusalOrCredentialRejection() async {
+        let terminal = #"{"type":"response.completed","response":{"status":"incomplete"}}"#
+        let transport = ScriptedSSEHTTPTransport(steps: [.text("data: \(terminal)\n\n")])
+        let token = TokenStub()
+        let generator = ChatGPTSubscriptionGenerator(configuration: .init(model: "fixture"), tokens: token, transport: transport)
+        do {
+            for try await _ in generator.generate(.hello) { Issue.record("Malformed terminal emitted an event") }
+            Issue.record("Malformed terminal was not rejected")
+        } catch { #expect((error as? GenerationCutOff)?.cause == .malformedTerminal) }
+        #expect(transport.recordedRequests().count == 1)
+        #expect(await token.rejected.isEmpty)
+    }
+
+    @Test(arguments: [#"{}"#, #"{"status":"completed"}"#])
+    func compatibleCompletedObjectProducesExactlyOneTerminal(_ response: String) async throws {
+        let terminal = #"{"type":"response.completed","response":\#(response)}"#
+        let transport = ScriptedSSEHTTPTransport(steps: [.text("data: \(terminal)\n\n")])
+        var events: [GenerationEvent] = []
+        for try await event in generator(transport).generate(.hello) { events.append(event) }
+        #expect(events.count == 1)
+        if case .finished? = events.last {} else { Issue.record("Missing valid terminal") }
+        #expect(transport.recordedRequests().count == 1)
+    }
+
     @Test func readsCachedInputTokens() async throws {
         // The Responses API reports cache hits in `usage.input_tokens_details.cached_tokens`.
         let stream = """

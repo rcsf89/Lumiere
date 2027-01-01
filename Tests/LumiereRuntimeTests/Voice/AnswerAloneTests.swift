@@ -187,14 +187,21 @@ struct AnswerListeningTests {
     func aNoiseBefore() async throws {
         let bench = try await Bench()
         await bench.listener.expectAnswer(ExpectedAnswer())
+        // The feed processes each chunk (including finishInput) before appending
+        // the next. A silent marker therefore acknowledges the previous decision.
+        func drain(at offset: Int) async {
+            let marker = Self.sound(false, 20, from: offset)[0]
+            bench.audio.deliver(marker)
+            await bench.expect { $0.session.appendedThrough == marker.hostTimeNanos }
+        }
         for chunk in Self.sound(false, 400, from: 0) + Self.sound(true, 300, from: 400) + Self.sound(false, 800, from: 700) { bench.audio.deliver(chunk) }
-        try await Task.sleep(for: .milliseconds(50))
+        await drain(at: 1_500)
         bench.time.advance(by: .seconds(2))
-        bench.audio.deliver(Self.sound(false, 20, from: 1_500)[0])
-        try await Task.sleep(for: .milliseconds(50))
-        await bench.say("confirmar")
         bench.audio.deliver(Self.sound(false, 20, from: 1_520)[0])
-        try await Task.sleep(for: .milliseconds(50))
+        await drain(at: 1_540)
+        await bench.say("confirmar")
+        bench.audio.deliver(Self.sound(false, 20, from: 1_560)[0])
+        await drain(at: 1_580)
         #expect(bench.session.finalsAsked == 0)
         await bench.close()
     }

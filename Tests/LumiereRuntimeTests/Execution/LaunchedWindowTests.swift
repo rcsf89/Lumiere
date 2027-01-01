@@ -47,6 +47,37 @@ struct LaunchedWindowTests {
                                                  origin: .fastPath))
     }
 
+    private actor Opening: ForegroundVerifiedApplicationController {
+        let pid: Int32
+        var dispatches = 0
+        init(pid: Int32) { self.pid = pid }
+        func openAndVerify(application: String) async throws -> (app: AppRef, window: WindowCaptureIdentity) {
+            dispatches += 1
+            return (calculator, .init(pid: pid, token: 42, frame: .init(x: 0, y: 0, width: 400, height: 300)))
+        }
+        func open(application: String) async throws -> AppRef { dispatches += 1; return calculator }
+        func activate(_ app: AppRef) async throws {}
+        func open(url: URL) async throws {}
+        func runningApplications() async throws -> [AppRef] { [calculator] }
+    }
+
+    @Test func foregroundProofRejectsDifferentPIDWithoutRetry() async {
+        for pid: Int32 in [calculator.pid, 123] {
+            let controller = Opening(pid: pid)
+            let executor = ActionExecutor(input: FakeInputDriver(), applications: controller,
+                accessibility: FakeAccessibilityReader(snapshots: [screen([])], frontmost: calculator))
+            let result = await executor.executeStep(ActionStep(id: UUID(), action: .openApplication(name: "Calculadora"), origin: .fastPath))
+            #expect(await controller.dispatches == 1)
+            if pid == calculator.pid {
+                #expect(result.verifiedOutcome.outcome == .verified)
+                #expect(result.openedApplicationWasRunning == true)
+            } else {
+                #expect(result.verifiedOutcome.outcome == .uncertain)
+                #expect(result.verifiedOutcome.nextStep == .askOrReport)
+            }
+        }
+    }
+
     @Test func theWindowAndItsFocusAreWaitedFor() async {
         let reader = FakeAccessibilityReader(snapshots: [screen([])], frontmost: calculator)
         let clock = CountingClock { waits in

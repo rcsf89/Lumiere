@@ -47,7 +47,7 @@ public struct StderrLogSink: LogSink, Hashable, Sendable {
     }
 
     private static func escapedLogField(_ text: String) -> String {
-        let redacted = Redactor.redact(text)
+        let redacted = Redactor.redact(Redactor.withoutDiagnosticWebURL(text))
         var escaped = ""
         escaped.reserveCapacity(redacted.utf8.count)
         // Escape before writing to any terminal or redirected log. C0/C1
@@ -81,6 +81,24 @@ public enum Redactor: Sendable {
     /// input field before truncation, escaping, or forwarding to a diagnostic sink.
     public static func maskCredentialAssignment(_ text: String) -> String {
         ConfirmationCredentialText.hidden(text)
+    }
+
+    /// Diagnostic-only boundary. A URL may contain search terms, private paths or
+    /// identifiers under any key. Never emit its host or a partially decoded value.
+    /// This does not change action arguments, confirmation text or network requests.
+    public static func withoutDiagnosticWebURL(_ text: String) -> String {
+        var probe = text
+        for depth in 0...3 {
+            if probe.range(of: "https://", options: .caseInsensitive) != nil ||
+                probe.range(of: "http://", options: .caseInsensitive) != nil { return "<redacted-content>" }
+            guard probe.utf8.contains(37) else { return text }
+            // Bound decoding work; ambiguous mixed/malformed encodings fail closed.
+            guard probe.utf8.count <= 65_536 else { return "<redacted-content>" }
+            guard probe.range(of: "%[0-9A-Fa-f]{2}", options: .regularExpression) != nil else { return text }
+            guard depth < 3, let decoded = probe.removingPercentEncoding else { return "<redacted-content>" }
+            probe = decoded
+        }
+        return "<redacted-content>"
     }
 
     /// Redacts common credential and secret shapes without truncating the input.

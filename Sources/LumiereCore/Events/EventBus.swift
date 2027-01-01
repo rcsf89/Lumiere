@@ -11,8 +11,23 @@ public actor EventBus {
 
     /// Publishes an event to every current subscriber.
     public func publish(_ event: AgentEvent) {
+        guard !subscribers.isEmpty else { return }
+        // Some gate failures publish before an executor exists. Drop only the
+        // ephemeral local menu binding; never let an observer retain its
+        // original window/targets or consume its one-shot admission.
+        let visible: AgentEvent
+        switch event {
+        case let .stepProposed(step) where step.localVisibleMenuPurpose != nil:
+            visible = .stepProposed(step.withoutLocalMenuPurpose)
+        case let .stepFinished(step, outcome) where step.localVisibleMenuPurpose != nil:
+            visible = .stepFinished(step.withoutLocalMenuPurpose, outcome)
+        case var .confirmationRequested(request) where request.step.localVisibleMenuPurpose != nil:
+            request.step = request.step.withoutLocalMenuPurpose
+            visible = .confirmationRequested(request)
+        default: visible = event
+        }
         for continuation in subscribers.values {
-            continuation.yield(event)
+            continuation.yield(visible)
         }
     }
 

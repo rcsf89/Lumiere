@@ -140,6 +140,10 @@ public actor VoicePipeline {
     private let eventsContinuation: AsyncStream<VoiceEvent>.Continuation
     private let levelContinuation: AsyncStream<Float>.Continuation
     private let errorsContinuation: AsyncStream<LumiereError>.Continuation
+    nonisolated let openingFailures: AsyncStream<VoiceOpeningFailure>
+    private let openingFailureContinuation: AsyncStream<VoiceOpeningFailure>.Continuation
+    nonisolated let openingEvents: AsyncStream<VoiceOpeningEvent>
+    private let openingEventContinuation: AsyncStream<VoiceOpeningEvent>.Continuation
 
     /// Transcript/endpoint/barge-in events, in emission order.
     public let events: AsyncStream<VoiceEvent>
@@ -163,13 +167,42 @@ public actor VoicePipeline {
     private var startingListenToken: UInt64?
     private var listenGeneration: UInt64 = 0
     private var objectiveCaptureID: UUID?
+    // Independent of transcript/objective authorization, including unticketed
+    // callers. Never label their transcripts with this lifecycle-only token.
+    private var listeningOpeningID: UUID?
+
+    func isListeningForCapture(_ captureID: UUID) -> Bool {
+        isListening && objectiveCaptureID == captureID
+    }
+
+    func isListeningForOpening(_ openingID: UUID, captureID: UUID?) -> Bool {
+        isListening && listeningOpeningID == openingID && objectiveCaptureID == captureID
+    }
+
+    func stopListeningForOpening(_ openingID: UUID) async {
+        guard listeningOpeningID == openingID else { return }
+        // Clear this exact listening generation before the first suspension;
+        // do not stop a different opening or unrelated reply playback.
+        await tearDownListening(cancelSession: true)
+    }
 
     private func publishInput(_ input: Transcript, generation: UInt64) {
         guard acceptsInput(generation) else { return }
         var result = input
         result.localVoiceCaptureID = objectiveCaptureID // always replace untrusted provider fields
-        eventsContinuation.yield(.transcript(result))
+        emitMicrophoneEvent(.transcript(result), openingID: listeningOpeningID)
     }
+    // Scoped openings publish all microphone events (including transcripts) in
+    // order on one bounded stream. Direct/legacy listeners retain the bare stream;
+    // do not also retain another copy of a scoped transcript in that stream.
+    private func emitMicrophoneEvent(_ event: VoiceEvent, openingID: UUID?) {
+        if let openingID {
+            openingEventContinuation.yield(VoiceOpeningEvent(openingID: openingID, event: event))
+        } else {
+            eventsContinuation.yield(event)
+        }
+    }
+
     private var isSpeaking = false
     private var isMuted = false
     private var speechGeneration: UInt64 = 0
@@ -216,6 +249,12 @@ public actor VoicePipeline {
         let (events, eventsContinuation) = AsyncStream<VoiceEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let (level, levelContinuation) = AsyncStream<Float>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let (errors, errorsContinuation) = AsyncStream<LumiereError>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let (openingFailures, openingFailureContinuation) = AsyncStream<VoiceOpeningFailure>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let (openingEvents, openingEventContinuation) = AsyncStream<VoiceOpeningEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        self.openingEvents = openingEvents
+        self.openingEventContinuation = openingEventContinuation
+        self.openingFailures = openingFailures
+        self.openingFailureContinuation = openingFailureContinuation
         self.events = events
         self.level = level
         self.errors = errors
@@ -228,6 +267,8 @@ public actor VoicePipeline {
         eventsContinuation.finish()
         levelContinuation.finish()
         errorsContinuation.finish()
+        openingFailureContinuation.finish()
+        openingEventContinuation.finish()
     }
 
     // MARK: - Listening
@@ -246,11 +287,12 @@ public actor VoicePipeline {
         try await start(locale: locale, format: format, captureID: nil)
     }
 
-    func start(locale: String, format: AudioFormat, captureID: UUID?) async throws {
+    func start(locale: String, format: AudioFormat, captureID: UUID?, openingID: UUID? = nil) async throws {
         guard !isListening, startingListenToken == nil else { return }
         listenGeneration &+= 1
         let generation = listenGeneration
         objectiveCaptureID = captureID
+        listeningOpeningID = openingID
         startingListenToken = generation
         defer {
             if startingListenToken == generation {
@@ -315,9 +357,7 @@ public actor VoicePipeline {
         levelTask = Task { [weak self] in
             guard let self else { return }
             for await value in dependencies.audioInput.level {
-                if Task.isCancelled { break }
-                levelContinuation.yield(value)
-                _ = await self.noteLevel(value)
+                guard await self.forwardMeterLevel(value, generation: generation) else { break }
             }
         }
     }
@@ -371,6 +411,7 @@ public actor VoicePipeline {
     public func setMuted(_ muted: Bool) {
         isMuted = muted
         if muted, isSpeaking || speechTask != nil {
+            activeReplyPermission = nil
             let nextGeneration = speechGeneration &+ 1
             speechGeneration = nextGeneration
             // Muting stops any in-flight speech immediately and closes the
@@ -389,6 +430,14 @@ public actor VoicePipeline {
         }
     }
 
+    private var activeReplyPermission: ReplySpeechPermission?
+
+    /// Stop only the old utterance; a delayed mute callback cannot stop a later
+    /// utterance after the person explicitly enables spoken replies again.
+    public func stopRevokedReply() async {
+        await stopSpeakingInternal(emitBargeIn: false, revokedOnly: true)
+    }
+
     /// Whether silent mode is on.
     public var isMutedNow: Bool { isMuted }
 
@@ -397,7 +446,11 @@ public actor VoicePipeline {
     ///
     /// In silent mode this is a no-op that returns immediately.
     public func speak(_ text: String, voice: String? = nil, locale: String = SpeechLanguage.currentLocale()) async throws {
-        guard !isMuted else { return }
+        try await speak(text, voice: voice, locale: locale, permission: .unrestricted)
+    }
+
+    public func speak(_ text: String, voice: String?, locale: String, permission: ReplySpeechPermission) async throws {
+        guard !isMuted, !Task.isCancelled, permission.isCurrent else { return }
         guard let tts = dependencies.textToSpeech, let output = dependencies.audioOutput else {
             throw LumiereError.unsupported("VoicePipeline was created without TTS/audio output")
         }
@@ -405,18 +458,26 @@ public actor VoicePipeline {
         guard !trimmed.isEmpty else { return }
 
         await stopSpeaking()
-        guard !isMuted, !Task.isCancelled else { return }
+        guard !isMuted, !Task.isCancelled, permission.isCurrent else { return }
+        activeReplyPermission = permission
         speechGeneration &+= 1
         let generation = speechGeneration
         isSpeaking = true
         bargeIn.begin(at: clock.now)
         eventsContinuation.yield(.speechStarted(trimmed))
 
-        let chunks = tts.synthesize(trimmed, voice: voice, locale: locale)
         let task = Task { [weak self] in
             let failed: Bool
             do {
-                try await output.play(chunks)
+                try Task.checkCancellation()
+                guard permission.isCurrent else { throw CancellationError() }
+                let chunks = tts.synthesize(trimmed, voice: voice, locale: locale)
+                if let scoped = output as? any ReplyScopedAudioOutput {
+                    try await scoped.play(chunks, permission: permission)
+                } else {
+                    guard permission.isCurrent, !Task.isCancelled else { throw CancellationError() }
+                    try await output.play(chunks)
+                }
                 failed = false
             } catch {
                 // A manual stop, mute, barge-in or stale generation is not a
@@ -435,7 +496,7 @@ public actor VoicePipeline {
                 await self?.stopSpeaking(ifGeneration: generation)
             }
         }
-        if failed, dependencies.reportPlaybackFailure, speechGeneration == generation, !Task.isCancelled, !isMuted {
+        if failed, permission.isCurrent, dependencies.reportPlaybackFailure, speechGeneration == generation, !Task.isCancelled, !isMuted {
             throw LumiereError.providerUnavailable("speech.output")
         }
     }
@@ -448,22 +509,28 @@ public actor VoicePipeline {
         await stopSpeakingInternal(emitBargeIn: false)
     }
 
-    private func stopSpeakingInternal(emitBargeIn: Bool) async {
+    private func stopSpeakingInternal(emitBargeIn: Bool, revokedOnly: Bool = false, bargeOpeningID: UUID? = nil) async {
         guard isSpeaking || speechTask != nil else { return }
+        if revokedOnly && activeReplyPermission?.isCurrent != false { return }
         speechGeneration &+= 1
+        activeReplyPermission = nil
         if emitBargeIn { bargeIns &+= 1 }
         let task = speechTask
         speechTask = nil
         isSpeaking = false
         bargeIn.end()
         task?.cancel()
-        if let output = dependencies.audioOutput {
-            await output.stop()
-        }
-        if emitBargeIn {
-            eventsContinuation.yield(.bargeInDetected)
-        }
+        // Publish the old utterance's finish before yielding; an old finish
+        // arriving behind speechStarted for a new answer would close the wrong UI.
+        if emitBargeIn { emitMicrophoneEvent(.bargeInDetected, openingID: bargeOpeningID) }
         eventsContinuation.yield(.speechFinished)
+        if let output = dependencies.audioOutput {
+            if revokedOnly, let scoped = output as? any ReplyScopedAudioOutput {
+                await scoped.stopRevokedOutput()
+            } else {
+                await output.stop()
+            }
+        }
     }
 
     private func stopSpeaking(ifGeneration generation: UInt64) async {
@@ -480,6 +547,7 @@ public actor VoicePipeline {
 
     private func finishSpeaking(generation: UInt64) {
         guard isSpeaking, speechGeneration == generation else { return }
+        activeReplyPermission = nil
         isSpeaking = false
         bargeIn.end()
         speechTask = nil
@@ -492,10 +560,12 @@ public actor VoicePipeline {
     /// The decision is ``BargeInGate``'s: past the echo-suppression window, the level must stay
     /// above both `speechThreshold` and `bargeInEchoMargin` times the echo heard so far in this
     /// utterance, for `bargeInMinimumSpeechDuration`.
-    private func noteLevel(_ value: Float) async -> Bool {
-        guard isSpeaking, bargeIn.isActive else { return false }
+    private func noteLevel(_ value: Float, generation: UInt64) async -> Bool {
+        // A delayed level worker must not attribute old audio to its successor.
+        guard acceptsInput(generation), isSpeaking, bargeIn.isActive else { return false }
         guard bargeIn.note(level: value, at: clock.now) else { return false }
-        await stopSpeakingInternal(emitBargeIn: true)
+        let originalOpeningID = listeningOpeningID
+        await stopSpeakingInternal(emitBargeIn: true, bargeOpeningID: originalOpeningID)
         return true
     }
 
@@ -507,31 +577,31 @@ public actor VoicePipeline {
         private var queue: [Transcript] = []
         private var finalSeen = false
         private var streamFinished = false
-        private var finalWaiter: CheckedContinuation<Void, Never>?
+        private var finalWaiter: (id: UUID, signal: AsyncStream<Void>.Continuation)?
 
         func push(_ transcript: Transcript) {
-            let waiter: CheckedContinuation<Void, Never>?
+            let waiter: AsyncStream<Void>.Continuation?
             lock.lock()
             queue.append(transcript)
             if transcript.isFinal {
                 finalSeen = true
-                waiter = finalWaiter
+                waiter = finalWaiter?.signal
                 finalWaiter = nil
             } else {
                 waiter = nil
             }
             lock.unlock()
-            waiter?.resume()
+            waiter?.finish()
         }
 
         func markStreamFinished() {
-            let waiter: CheckedContinuation<Void, Never>?
+            let waiter: AsyncStream<Void>.Continuation?
             lock.lock()
             streamFinished = true
-            waiter = finalWaiter
+            waiter = finalWaiter?.signal
             finalWaiter = nil
             lock.unlock()
-            waiter?.resume()
+            waiter?.finish()
         }
 
         func drain() -> [Transcript] {
@@ -552,49 +622,44 @@ public actor VoicePipeline {
         }
 
         func waitForFinal(timeout: Duration) async {
-            let shouldWait = isWaitingNeeded()
-            guard shouldWait else { return }
-
-            let timer = Task { [weak self] in
+            let id = UUID()
+            let signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+            // Install before starting the timer. Finishing the per-wait stream
+            // also works before iteration begins, so no timeout/final wakeup
+            // can be lost. An old timer cannot finish a later utterance's wait.
+            guard installWaiter(id, signal: signal.continuation) else {
+                signal.continuation.finish()
+                return
+            }
+            let timer = Task {
                 do {
                     try await Task.sleep(for: timeout)
-                    self?.resumeWaiter()
+                    signal.continuation.finish()
                 } catch {
                     // Cancelled because final arrived or stream ended first.
                 }
             }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let resumeNow = installWaiter(continuation)
-                if resumeNow {
-                    continuation.resume()
-                }
+            defer {
+                timer.cancel()
+                clearWaiter(id)
+                signal.continuation.finish()
             }
-            timer.cancel()
+            var iterator = signal.stream.makeAsyncIterator()
+            _ = await iterator.next()
         }
 
-        private func isWaitingNeeded() -> Bool {
+        private func installWaiter(_ id: UUID, signal: AsyncStream<Void>.Continuation) -> Bool {
             lock.lock()
             defer { lock.unlock() }
-            return !finalSeen && !streamFinished
+            guard !finalSeen, !streamFinished else { return false }
+            finalWaiter = (id, signal)
+            return true
         }
 
-        private func installWaiter(_ continuation: CheckedContinuation<Void, Never>) -> Bool {
+        private func clearWaiter(_ id: UUID) {
             lock.lock()
             defer { lock.unlock() }
-            if finalSeen || streamFinished {
-                return true
-            }
-            finalWaiter = continuation
-            return false
-        }
-
-        private func resumeWaiter() {
-            let waiter: CheckedContinuation<Void, Never>?
-            lock.lock()
-            waiter = finalWaiter
-            finalWaiter = nil
-            lock.unlock()
-            waiter?.resume()
+            if finalWaiter?.id == id { finalWaiter = nil }
         }
     }
 
@@ -640,12 +705,12 @@ public actor VoicePipeline {
                 for transcript in pending.drain() {
                     words.hear(transcript)
                     // Too low for the detector, and still words: the person is talking.
-                    if !manualEndpointing, words.hasWords { announceSpeech() }
+                    if !manualEndpointing, words.hasWords { announceSpeech(generation: generation) }
                     publishInput(transcript, generation: generation)
                 }
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
-                _ = await noteLevel(level)
+                _ = await noteLevel(level, generation: generation)
                 guard acceptsInput(generation) else { break }
                 if !manualEndpointing, isSpeaking {
                     // A reply plays and nobody talked over it yet: what the microphone hears is held.
@@ -668,6 +733,13 @@ public actor VoicePipeline {
         }
     }
 
+    private func forwardMeterLevel(_ value: Float, generation: UInt64) async -> Bool {
+        guard acceptsInput(generation) else { return false }
+        levelContinuation.yield(value)
+        _ = await noteLevel(value, generation: generation)
+        return acceptsInput(generation)
+    }
+
     private func acceptsInput(_ generation: UInt64) -> Bool {
         isListening && listenGeneration == generation && !Task.isCancelled
     }
@@ -686,7 +758,7 @@ public actor VoicePipeline {
         } else if activity == nil, wordsEnded, !manualEndpointing {
             activity = .endpointReached(hostTimeNanos: chunk.hostTimeNanos)
         }
-        if case .userSpeechStarted? = activity { announceSpeech() }
+        if case .userSpeechStarted? = activity { announceSpeech(generation: generation) }
         do {
             try await session.append(chunk)
         } catch {
@@ -720,15 +792,15 @@ public actor VoicePipeline {
             detector.reset()
             words.reset()
             speechAnnounced = false
-            eventsContinuation.yield(.endpointReached)
+            emitMicrophoneEvent(.endpointReached, openingID: listeningOpeningID)
         }
         return true
     }
 
-    private func announceSpeech() {
-        guard !speechAnnounced else { return }
+    private func announceSpeech(generation: UInt64) {
+        guard acceptsInput(generation), !speechAnnounced else { return }
         speechAnnounced = true
-        eventsContinuation.yield(.userSpeechStarted)
+        emitMicrophoneEvent(.userSpeechStarted, openingID: listeningOpeningID)
     }
 
     /// The end of a `finishUtterance()`: the microphone is closed and its last chunks were appended.
@@ -752,8 +824,10 @@ public actor VoicePipeline {
         }
         // A stop() that crossed the wait already tore listening down and emits nothing more.
         guard listenGeneration == generation, isListening else { return }
+        let endedOpeningID = listeningOpeningID
         listenGeneration &+= 1
         startingListenToken = nil
+        listeningOpeningID = nil
         isListening = false
         let oldLevelTask = levelTask
         listenTask = nil
@@ -764,7 +838,7 @@ public actor VoicePipeline {
         let closedGeneration = listenGeneration
         await session.cancel()
         guard listenGeneration == closedGeneration else { return }
-        eventsContinuation.yield(.endpointReached)
+        emitMicrophoneEvent(.endpointReached, openingID: endedOpeningID)
     }
 
     private static func wrapError(_ error: any Error) -> LumiereError {
@@ -786,8 +860,10 @@ public actor VoicePipeline {
         generation: UInt64
     ) async {
         guard listenGeneration == generation, isListening else { return }
+        let failedOpeningID = listeningOpeningID
         listenGeneration &+= 1
         startingListenToken = nil
+        listeningOpeningID = nil
         isListening = false
         let oldLevelTask = levelTask
         listenTask = nil
@@ -798,11 +874,14 @@ public actor VoicePipeline {
         await dependencies.audioInput.stop()
         await failedSession.cancel()
         guard listenGeneration == closedGeneration else { return }
-        errorsContinuation.yield(Self.wrapError(error))
+        let failure = Self.wrapError(error)
+        if let failedOpeningID { openingFailureContinuation.yield(VoiceOpeningFailure(openingID: failedOpeningID, error: failure)) }
+        errorsContinuation.yield(failure)
     }
 
     private func tearDownListening(cancelSession: Bool) async {
         listenGeneration &+= 1
+        listeningOpeningID = nil
         // Release the in-flight start slot so a new start() immediately after
         // stop() is not silently dropped while an aborted start() is still
         // suspended in makeSession/audioInput.start.

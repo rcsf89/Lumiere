@@ -14,7 +14,7 @@ private actor StepLog {
 
 /// While a continuous scroll runs, "pare/para/chega" stops it and "role para cima/sobe" turns it round
 /// (voice test of 21/12/2026, 15h27: "agora role para cima" and "pari" did nothing).
-@Suite("Continuous scroll: stop and change of direction by voice")
+@Suite("Continuous scroll: stop and change of direction by voice", .timeLimit(.minutes(1)))
 struct ContinuousDirectionTests {
     static let down = ContinuousActionRequest(intent: .scrollContinuously(up: false))!
 
@@ -121,17 +121,27 @@ struct ContinuousDirectionTests {
             await runner.run(Self.down, step: { await log.run($0) }, commands: commands,
                              turned: { turnedUp.set($0) })
         }
-        func pump(until condition: @Sendable () async -> Bool) async {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-            while !(await condition()), ContinuousClock.now < deadline {
-                if time.sleeperCount >= 1 { time.advanceToNextWake() } else { await Task.yield() }
-            }
+        defer {
+            loop.cancel()
+            heard.finish()
         }
-        await pump { await log.actions.count >= 2 }
+        func pump(until condition: @Sendable () async -> Bool) async -> Bool {
+            while !(await condition()), !Task.isCancelled {
+                if time.sleeperCount >= 1 {
+                    time.advanceToNextWake()
+                } else {
+                    // Sleep briefly instead of spinning on Task.yield() so the cooperative pool
+                    // is never starved under heavy parallel test load.
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+            }
+            return await condition()
+        }
+        #expect(await pump { await log.actions.count >= 2 }, "initial downward steps ran before turning")
         heard.yield(.direction(up: true))
-        await pump { turnedUp.value == true }
+        #expect(await pump { turnedUp.value == true }, "direction command turned the loop")
         let turnedAt = await log.actions.count
-        await pump { await log.actions.count >= turnedAt + 2 }
+        #expect(await pump { await log.actions.count >= turnedAt + 2 }, "upward steps ran after turning")
         heard.yield(.stop)
         let reason = await loop.value
         #expect(reason == .stopPhrase)

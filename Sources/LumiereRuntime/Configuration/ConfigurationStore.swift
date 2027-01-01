@@ -744,13 +744,7 @@ enum SecureFileStorage {
         // where the destination does not exist.
         try finishWrite(observeStage: observeStage, publish: {
 #if os(Windows)
-            // Foundation creates and publishes its own temporary file. Staging via
-            // FileManager.createFile first performed a second atomic write, discarded
-            // its specific error on failure and copied no ACL to the published file.
-            // Keep the original atomic writer, directory and destination checks, and
-            // final attributes. Windows relies on the per-user directory ACL: POSIX
-            // permission metadata is not an independent NT owner/DACL check.
-            try data.write(to: fileURL, options: .atomic)
+            try WindowsPublication.write(data, to: fileURL, replace: true)
 #else
             try Self.renameAtomically(tempURL, to: fileURL, errorLabel: errorLabel)
 #endif

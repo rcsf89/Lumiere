@@ -4,6 +4,7 @@
 
 #include "lumiere_win_native.h"
 #include "com_ptr.h"
+#include "wic_capture_bounds.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -17,12 +18,47 @@
 
 namespace {
 
-// Creates the thread COM apartment if this thread does not already have
-// one. Returns true when this call initialized it (caller must
-// CoUninitialize); false when COM was already up or unavailable.
-bool ensureThreadCOM() {
-    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    return hr == S_OK;
+// Balance every successful call (including S_FALSE). A caller that already
+// owns a different apartment can use that apartment; do not uninitialize it.
+struct WicApartment {
+    const HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    WicApartment() = default;
+    WicApartment(const WicApartment&) = delete;
+    WicApartment& operator=(const WicApartment&) = delete;
+    ~WicApartment() { if (SUCCEEDED(status)) CoUninitialize(); }
+    bool usable() const { return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE; }
+};
+
+// Copy once, while the stream (not Swift) still owns its HGLOBAL.
+int exportCommittedStream(IStream* stream, uint8_t** out_data, size_t* out_size) {
+    // cbSize is the exact encoded length; GlobalSize reports the padded
+    // allocation, which would leak trailing zero bytes into the payload.
+    STATSTG stat{};
+    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME))) {
+        return 2;
+    }
+
+    HGLOBAL hGlobal = nullptr;
+    if (FAILED(GetHGlobalFromStream(stream, &hGlobal)) || !hGlobal) {
+        return 2;
+    }
+    const size_t byteCount = lumiere_wic::exactLength(stat.cbSize.QuadPart, GlobalSize(hGlobal));
+    if (byteCount == 0) return 2;
+    const void* locked = GlobalLock(hGlobal);
+    if (!locked) {
+        return 2;
+    }
+    uint8_t* copy = static_cast<uint8_t*>(std::malloc(byteCount));
+    if (!copy) {
+        GlobalUnlock(hGlobal);
+        return 2;
+    }
+    std::memcpy(copy, locked, byteCount);
+    GlobalUnlock(hGlobal);
+
+    *out_data = copy;
+    *out_size = byteCount;
+    return 0;
 }
 
 int encodePngOrJpeg(const uint8_t* rgba, int width, int height, int format, float quality,
@@ -107,36 +143,7 @@ int encodePngOrJpeg(const uint8_t* rgba, int width, int height, int format, floa
         return 2;
     }
 
-    // cbSize is the exact encoded length; GlobalSize reports the padded
-    // allocation, which would leak trailing zero bytes into the payload.
-    STATSTG stat{};
-    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME))) {
-        return 2;
-    }
-    const size_t byteCount = static_cast<size_t>(stat.cbSize.QuadPart);
-    if (byteCount == 0) {
-        return 2;
-    }
-
-    HGLOBAL hGlobal = nullptr;
-    if (FAILED(GetHGlobalFromStream(stream.get(), &hGlobal)) || !hGlobal) {
-        return 2;
-    }
-    const void* locked = GlobalLock(hGlobal);
-    if (!locked) {
-        return 2;
-    }
-    uint8_t* copy = static_cast<uint8_t*>(std::malloc(byteCount));
-    if (!copy) {
-        GlobalUnlock(hGlobal);
-        return 2;
-    }
-    std::memcpy(copy, locked, byteCount);
-    GlobalUnlock(hGlobal);
-
-    *out_data = copy;
-    *out_size = byteCount;
-    return 0;
+    return exportCommittedStream(stream.get(), out_data, out_size);
 }
 
 } // namespace
@@ -152,14 +159,13 @@ int lumiere_win_encode_image(
     uint8_t** out_data,
     size_t* out_size) {
     try {
-        if (!rgba || !out_data || !out_size || width <= 0 || height <= 0) return 1;
-        if (format != 0 && format != 1) return 1;
+        if (!out_data || !out_size) return 1;
         *out_data = nullptr;
         *out_size = 0;
-        const bool didInit = ensureThreadCOM();
-        const int result = encodePngOrJpeg(rgba, width, height, format, quality, out_data, out_size);
-        if (didInit) CoUninitialize();
-        return result;
+        if (!rgba || !lumiere_wic::inputFits(width, height) || (format != 0 && format != 1)) return 1;
+        const WicApartment apartment;
+        if (!apartment.usable()) return 2;
+        return encodePngOrJpeg(rgba, width, height, format, quality, out_data, out_size);
     } catch (...) {
         return 2;
     }

@@ -255,6 +255,10 @@ struct ContinuousActionRunner: Sendable {
             if Task.isCancelled { return .interrupted }
             if clock.now() >= deadline { return .timeLimit }
             let action = await current.action
+            // The actor hop is a suspension point: a stop or deadline can win while reading a
+            // changed direction. Do not hand the old wheel movement to the executor afterwards.
+            if Task.isCancelled { return .interrupted }
+            if clock.now() >= deadline { return .timeLimit }
             // A turned scroll starts over from where the page is: the end of the page it left is no end now.
             if action != lastAction { unchangedInARow = 0 }
             lastAction = action

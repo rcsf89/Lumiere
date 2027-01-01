@@ -76,7 +76,7 @@ func printUsage() {
       lumiere-win probe
       lumiere-win screenshot --output frame.png [--display N] [--max-dimension N]
                                 [--format png|jpeg] [--quality FLOAT]
-      lumiere-win vision-qa fixtures|demo|score (synthetic images; stdin only for score)
+      lumiere-win vision-qa fixtures|demo|grounding|score (synthetic geometry; stdin only for score)
       lumiere-win run "<task>" [options]
       lumiere-win train [--scenario text|navigation|sensitive | --actions-file ABSOLUTE_LOCAL_PATH]
       lumiere-win hardware
@@ -325,6 +325,12 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         return 2
     }
     let task = arguments[taskIndex]
+    // GUI-only, local display commands must not accidentally reach the separate
+    // CLI model/action path, even when the marker's arguments are malformed.
+    if WindowsLatencyCommand.parse(task) != nil || WindowsTypedPlanPreview.parse(task) != nil {
+        FileHandle.standardError.write(Data("This local display command is available only in the Windows invocation bar.\n".utf8))
+        return 2
+    }
     let flags = Array(arguments[..<taskIndex]) + Array(arguments[(taskIndex + 1)...])
     if UnverifiedUndoPolicy.isExplicitRequest(task) {
         print(UnverifiedUndoPolicy.refusalMessage)
@@ -648,8 +654,34 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             actionSummary?.record(action: action, result: refusal == .stopped ? .interrupted : .skippedOrRefused, effectApplied: nil)
             print("Action stopped before further input: \(refusal)")
             return refusal == .stopped ? 0 : 1
+        } catch is CancellationError {
+            // The synchronous physical-input fence can revoke a pending
+            // primitive before the CLI's asynchronous observer sees Stop.
+            actionSummary?.record(action: action, result: .interrupted, effectApplied: nil)
+            print("Action stopped before further input.")
+            return 0
+        } catch LumiereError.cancelled {
+            actionSummary?.record(action: action, result: .interrupted, effectApplied: nil)
+            print("Action stopped before further input.")
+            return 0
+        } catch InputDispatchUncertainty.effectUnconfirmed, TextInsertionError.effectUnconfirmed {
+            actionSummary?.record(action: action, result: .reportedFailure, effectApplied: nil)
+            print("Input may have been partly applied. Stopped without repeating the action.")
+            return 1
+        } catch TextInsertionError.inputRefused, TextInsertionError.focusChanged {
+            // Terminal: another method or another planner round is not
+            // authorized by a refused input/focus boundary.
+            actionSummary?.record(action: action, result: .skippedOrRefused, effectApplied: nil)
+            print("Text input was refused. Stopped without repeating the action.")
+            return 1
         } catch let refusal as InputDispatchRefusal {
-            print(refusal == .unverifiedUndo ? UnverifiedUndoPolicy.refusalMessage : "Action stopped: the native UI or window did not authorize input.")
+            actionSummary?.record(action: action, result: .skippedOrRefused, effectApplied: nil)
+            let message = switch refusal {
+            case .unverifiedUndo: UnverifiedUndoPolicy.refusalMessage
+            case .noEventsAccepted: "No native input events were accepted. Stopped without retry."
+            default: "Action stopped: the native UI or window did not authorize input."
+            }
+            print(message)
             return 1
         } catch {
             actionSummary?.record(action: action, result: .reportedFailure, effectApplied: nil)
@@ -910,6 +942,11 @@ func execute(
             if let held {
                 do { try input.releaseInjectedButton(held) }
                 catch { throw WindowsRunRefusal.releaseUnconfirmed }
+                // Only this positively dispatched mouse-down is released.
+                // A failed remainder cannot grant another drag attempt.
+                if (error as? WindowsRunRefusal) == .stopped || error is CancellationError ||
+                    (error as? LumiereError) == .cancelled { throw error }
+                throw InputDispatchUncertainty.effectUnconfirmed
             }
             throw error
         }
@@ -990,7 +1027,9 @@ func execute(
             try await reader.focus(pinned.id)
             let fresh = try await reader.snapshot(AccessibilityQuery(app: snapshotApp, maxElements: 50, maxDepth: 10, interactiveOnly: true, includeOffscreen: false),
                 selectedWindow: snapshotApp == nil ? nil : observedWindow?.token)
-            guard fresh.focusedElement == pinned.id || fresh.elements.first(where: { $0.isFocused })?.id == pinned.id else {
+            // pinned.id is a reader-scoped pin ID; the fresh snapshot
+            // names the same element by short ID, so compare native IDs.
+            guard fresh.elements.first(where: { $0.isFocused })?.nativeID == pinned.nativeID, pinned.nativeID != nil else {
                 throw WindowsRunRefusal.focusChanged
             }
             expectedPID = pinned.app?.pid

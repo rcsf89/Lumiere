@@ -460,6 +460,16 @@ public enum RiskLevel: Int, CaseIterable, Hashable, Codable, Sendable, Comparabl
     }
 }
 
+/// Windows system-folder tokens are a closed local-grammar vocabulary, not arbitrary ShellExecute input.
+/// AppsFolder is virtual and cannot be verified as a filesystem location by the typed route.
+public enum KnownSystemFolder: String, CaseIterable, Hashable, Sendable {
+    case downloads = "shell:Downloads"
+    case documents = "shell:Personal"
+    case desktop = "shell:Desktop"
+    case pictures = "shell:My Pictures"
+    case applications = "shell:AppsFolder"
+}
+
 /// The origin of a proposed action step.
 public enum ActionOrigin: String, CaseIterable, Hashable, Codable, Sendable {
     case user
@@ -520,6 +530,22 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// The local grammar read a request about the media in the person's words ("tela cheia", "avança 10 segundos") and found
     /// the player's own control for it. Set by the router, never decoded, as above: a model cannot grant it.
     public var movesThePlayer: Bool = false
+    /// Set only by the fresh local grammar, never decoded from a model or saved step.
+    public var locallyAskedSystemFolder: KnownSystemFolder? = nil
+
+    /// A window-scoped local fast-path *purpose*, not a grant. Deliberately
+    /// absent from CodingKeys: providers, action strings and stored steps
+    /// cannot carry this certificate into another observation or session.
+    package var localVisibleMenuPurpose: LocalVisibleMenuPurpose? = nil
+
+    /// A presentation event/result exposes the same requested step, not the
+    /// executor-only original target contents or its one-shot admission brake.
+    package var withoutLocalMenuPurpose: Self {
+        guard localVisibleMenuPurpose != nil else { return self }
+        var copy = self
+        copy.localVisibleMenuPurpose = nil
+        return copy
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

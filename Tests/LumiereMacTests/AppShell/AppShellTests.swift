@@ -1452,7 +1452,7 @@ struct AppShellTests {
             }
         }
         try render(ClaudeCodeNoticeSheet(cancel: {}, accept: {}), name: "aviso", width: 464)
-        let states: [ClaudeCodeSubscriptionModel.State] = [.riskNotAccepted, .notInstalled, .notSignedIn, .ready]
+        let states: [ClaudeCodeSubscriptionModel.State] = [.riskNotAccepted, .notInstalled, .notSignedIn, .unconfirmed, .ready]
         for state in states {
             model.claudeState = state
             let content = VStack(alignment: .leading, spacing: 10) {

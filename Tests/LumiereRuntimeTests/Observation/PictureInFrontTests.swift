@@ -124,7 +124,7 @@ struct PictureInFrontTests {
     @Test(arguments: [true, false])
     func thePlannerGetsThePictureOnlyWhenItMayStillBeSent(allowed: Bool) async throws {
         let generator = Self.generator()
-        let engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false)
+        let engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         let request = LoopTestFixtures.transcript("Lumiere, organiza os próximos compromissos")
         // The prompt built while the person spoke already holds the picture.
         let prepared = await engine.speculate(transcript: LoopTestFixtures.transcript(request.text, isFinal: false),
@@ -146,7 +146,7 @@ struct PictureInFrontTests {
             answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])],
             capabilities: [.decisionNoul, .decisionChoice, .decisionBox, .imageInput])
         let generator = Self.generator()
-        let engine = TurnRouterEngine(decisionProvider: provider, generator: generator, plannerSpeculationEnabled: false)
+        let engine = TurnRouterEngine(decisionProvider: provider, generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         _ = try await engine.route(transcript: LoopTestFixtures.transcript("Lumiere, acha o botão de organizar"),
                                    context: Self.context(allowed))
         let sent = await provider.recordedRequests()
@@ -171,7 +171,7 @@ struct PictureInFrontTests {
         let generator = Self.generator()
         let bus = EventBus()
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-            router: SwitchingRouter(engine: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false)) {
+            router: SwitchingRouter(engine: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()) {
                 reader.setSnapshots([Self.page()], frontmost: Self.vault)
             },
             gate: FakeStepGate(), executor: FakeStepExecutor(), observer: observer, voice: FakeVoiceIO(),

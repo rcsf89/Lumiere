@@ -31,4 +31,4 @@ if ($Phase -eq 'Installed') { Assert-ProbeInstalledCopy $stage.FullName $install
 $exe = Get-PlainProbeItem (Join-Path $target 'Lumiere.exe')
 $result = Invoke-PackageProbeProcess $exe.FullName $TimeoutSeconds
 $receipt = Assert-ProbeResult $false $result.ExitCode $result.Report $ExpectedVersion $ExpectedCommit
-[ordered]@{ phase=$Phase; version=$receipt.version; revision=$receipt.revision; exitCode=$receipt.exitCode; checks=$receipt.checks } | ConvertTo-Json -Depth 4 -Compress
+New-ProbeEnvelope $Phase $receipt $ExpectedInstallerSHA256 $ExpectedManifestSHA256 | ConvertTo-Json -Depth 4 -Compress

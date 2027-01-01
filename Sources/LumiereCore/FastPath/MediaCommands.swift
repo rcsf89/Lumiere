@@ -419,13 +419,26 @@ enum MediaCommands {
         return total > 0 ? (total, index) : nil
     }
 
+    /// An exact absolute time must fit Int. A malformed large time is not a
+    /// valid position, and must never wrap/clamp into another local request.
+    private static func scaledMoment(_ value: Int, by scale: Int, plus tail: Int) -> Int? {
+        let (scaled, multiplicationOverflow) = value.multipliedReportingOverflow(by: scale)
+        guard !multiplicationOverflow else { return nil }
+        let (seconds, additionOverflow) = scaled.addingReportingOverflow(tail)
+        return additionOverflow ? nil : seconds
+    }
+
     /// A time of the media: "1 30" (1:30 loses its colon), "minuto 2", or a length from the start.
     private static func moment(_ words: [String], at start: Int) -> (seconds: Int, end: Int)? {
         func word(_ index: Int) -> String { words.indices.contains(index) ? words[index] : "" }
         func two(_ text: String) -> Int? { text.count == 2 ? Int(text).flatMap { $0 < 60 ? $0 : nil } : nil }
         if let first = Int(word(start)), let second = two(word(start + 1)) {
-            if let third = two(word(start + 2)) { return (first * 3600 + second * 60 + third, start + 3) }
-            return (first * 60 + second, start + 2)
+            if let third = two(word(start + 2)) {
+                guard let seconds = scaledMoment(first, by: 3600, plus: second * 60 + third) else { return nil }
+                return (seconds, start + 3)
+            }
+            guard let seconds = scaledMoment(first, by: 60, plus: second) else { return nil }
+            return (seconds, start + 2)
         }
         if ["minuto", "minute"].contains(word(start)), let minutes = Int(word(start + 1)) ?? count(word(start + 1)) {
             var index = start + 2
@@ -435,7 +448,8 @@ enum MediaCommands {
                 seconds = rest
                 index = unit(word(next + 1)) == 1 ? next + 2 : next + 1
             }
-            return (minutes * 60 + seconds, index)
+            guard let absolute = scaledMoment(minutes, by: 60, plus: seconds) else { return nil }
+            return (absolute, index)
         }
         return duration(words, at: start)
     }

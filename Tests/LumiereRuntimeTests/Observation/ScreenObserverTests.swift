@@ -64,7 +64,7 @@ private final class ManualGate: @unchecked Sendable {
 
 
 /// Deterministic observer clock. Sleepers complete only when the test advances virtual time.
-private final class ManualObservationClock: ObservationClock, @unchecked Sendable {
+final class ManualObservationClock: ObservationClock, @unchecked Sendable {
     private final class SleepWaiter: @unchecked Sendable {
         typealias SleepResult = Result<Void, Error>
 
@@ -739,6 +739,74 @@ struct ScreenObserverTests {
         let observation = try await reobserveTask.value
         #expect(observation.measurement.settleEvidence == .frameDiff(changeRatio: 0.001))
         await observer.stop()
+    }
+
+    @Test("a stalled optional native probe releases the caller but holds its single worker", arguments: [false, true], [false, true])
+    func stalledChangeProbe(beforeDispatch: Bool, cancelInsteadOfTimeout: Bool) async throws {
+        let nativeGate = ObserverValueWaiter<Void>() // unlike a cooperative driver, ignores task cancellation
+        let clock = ManualObservationClock()
+        let stuckAt = beforeDispatch ? 1 : 2
+        let reader = ControlledAccessibilityReader(snapshots: [makeSnapshot(app: makeApp("Editor", pid: 103), elements: [])], snapshotHook: { index in
+            if index == stuckAt { await nativeGate.wait() }
+        })
+        let observer = ScreenObserver(accessibilityReader: reader, screenSource: ControlledScreenSource(),
+                                      configuration: makeConfiguration(settleTimeout: .milliseconds(90)), observationClock: clock)
+        await observer.beginActiveObservation(readingAhead: false)
+        let baseline = beforeDispatch ? nil : try #require(await observer.watchBeforeAction(on: nil))
+        let read = Task {
+            if let baseline { return await observer.firstChange(since: baseline) == nil }
+            return await observer.watchBeforeAction(on: nil) == nil
+        }
+        await waitUntil("native probe entered with deadline armed") { reader.snapshotCount() == stuckAt && clock.sleeperCount() > 0 }
+        if cancelInsteadOfTimeout { read.cancel() } else { clock.advance(by: .milliseconds(90)) }
+        #expect(await read.value)
+        #expect(await observer.watchBeforeAction(on: nil) == nil, "no second worker while the old native read is stalled")
+        #expect(reader.snapshotCount() == stuckAt)
+        nativeGate.complete(())
+        await waitUntil("a fresh watch after the native probe really unwound") { await observer.watchBeforeAction(on: nil) != nil }
+        await observer.stop()
+    }
+
+    @Test func convergedFramesShareOneTimerAndUseTheNewestRatio() async {
+        let clock = ManualObservationClock()
+        let center = SettleSignalCenter(clock: clock)
+        let waiter = SettleWaiter(id: UUID(), baselineFrameReceptionSequence: 4, baselineAccessibilityChangeAt: Date(), startedAt: clock.now)
+        center.addWaiter(waiter)
+        for sequence in UInt64(5)...UInt64(104) {
+            center.handleFrame(makeFrame(id: sequence, changeRatio: Double(sequence) / 100_000), receptionSequence: sequence,
+                               stableThreshold: 0.01, quietWindow: .milliseconds(25))
+        }
+        await waitUntil("one quiet timer") { clock.sleeperCount() == 1 }
+        // A delayed earlier frame must neither reset nor replace the evidence from sequence 104.
+        center.handleFrame(makeFrame(id: 12, changeRatio: 1), receptionSequence: 12,
+                           stableThreshold: 0.01, quietWindow: .milliseconds(25))
+        #expect(center.waiterVersions == [0])
+        clock.advance(by: .milliseconds(25))
+        let evidence = await withCheckedContinuation { waiter.attach($0) }
+        #expect(evidence == .frameDiff(changeRatio: 104.0 / 100_000))
+        #expect(center.waiterCount == 0)
+    }
+
+    @Test func invalidatedStableRunCanOnlyFinishWithNewEvidence() async {
+        let clock = ManualObservationClock()
+        let center = SettleSignalCenter(clock: clock)
+        let waiter = SettleWaiter(id: UUID(), baselineFrameReceptionSequence: nil, baselineAccessibilityChangeAt: Date(), startedAt: clock.now)
+        center.addWaiter(waiter)
+        center.handleFrame(makeFrame(id: 1, changeRatio: 0), receptionSequence: 1,
+                           stableThreshold: 0.01, quietWindow: .milliseconds(25))
+        await waitUntil("stable frame timer") { clock.sleeperCount() == 1 }
+        for (index, ratio) in ([nil, -.infinity, -0.5, 1.1, .nan] as [Double?]).enumerated() {
+            let seq = UInt64(index + 2)
+            center.handleFrame(makeFrame(id: seq, changeRatio: ratio), receptionSequence: seq,
+                               stableThreshold: 0.01, quietWindow: .milliseconds(25))
+        }
+        #expect(center.waiterVersions == [5])
+        clock.advance(by: .milliseconds(50))
+        #expect(center.waiterCount == 1)
+        center.completeAll(evidence: .cancelled)
+        let evidence = await withCheckedContinuation { waiter.attach($0) }
+        #expect(evidence == .cancelled)
+        #expect(!center.complete(waiter, evidence: .timeout))
     }
 
     @Test func settlementUsesPostActionAccessibilityNotification() async throws {

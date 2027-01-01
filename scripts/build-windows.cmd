@@ -72,9 +72,16 @@ if not defined SDKROOT (
 set "PATH=%SWIFT_BIN%;%SWIFT_RT%;%PATH%"
 :swift_ready
 pushd "%~dp0.."
+if /i "%~1"=="reviewed-dual-resource" goto :reviewed_dual_resource
 echo CD=%CD%
 echo swift %*
 swift %*
+set RC=%ERRORLEVEL%
+popd
+endlocal & exit /b %RC%
+
+:reviewed_dual_resource
+rc.exe /nologo /fo "%~3" "%~2"
 set RC=%ERRORLEVEL%
 popd
 endlocal & exit /b %RC%

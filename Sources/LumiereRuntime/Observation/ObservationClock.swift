@@ -5,6 +5,13 @@ import Foundation
 protocol ObservationClock: Sendable {
     var now: ContinuousClock.Instant { get }
     func sleep(for duration: Duration) async throws
+    /// A hard upper bound racing native work, not the next scheduled read. Driven test clocks
+    /// can distinguish native deadlines from delays that advance an otherwise idle scene.
+    func sleepForWatchdog(for duration: Duration) async throws
+}
+
+extension ObservationClock {
+    func sleepForWatchdog(for duration: Duration) async throws { try await sleep(for: duration) }
 }
 
 /// Continuous-clock implementation used by the production observer.

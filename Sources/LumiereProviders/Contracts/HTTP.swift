@@ -11,19 +11,24 @@ public struct HTTPRequest: Hashable, Sendable, Codable, CustomStringConvertible,
     public var headers: [String: String]
     public var body: Data?
     public var timeout: Duration?
+    /// Optional transport-side cap for a buffered response. Not sent as a header;
+    /// the production transport refuses a callback before it would exceed the cap.
+    public var maximumResponseBytes: Int?
 
     public init(
         url: URL,
         method: String = "GET",
         headers: [String: String] = [:],
         body: Data? = nil,
-        timeout: Duration? = nil
+        timeout: Duration? = nil,
+        maximumResponseBytes: Int? = nil
     ) {
         self.url = url
         self.method = method.uppercased()
         self.headers = headers
         self.body = body
         self.timeout = timeout
+        self.maximumResponseBytes = maximumResponseBytes
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -32,6 +37,7 @@ public struct HTTPRequest: Hashable, Sendable, Codable, CustomStringConvertible,
         case headers
         case body
         case timeout
+        case maximumResponseBytes
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -45,6 +51,7 @@ public struct HTTPRequest: Hashable, Sendable, Codable, CustomStringConvertible,
         try container.encode(HTTPSafeDescription.redactedHeaders(headers), forKey: .headers)
         try container.encodeIfPresent(body, forKey: .body)
         try container.encodeIfPresent(timeout, forKey: .timeout)
+        try container.encodeIfPresent(maximumResponseBytes, forKey: .maximumResponseBytes)
     }
 
     public var description: String { debugDescription }
@@ -62,6 +69,27 @@ public struct HTTPRequest: Hashable, Sendable, Codable, CustomStringConvertible,
             ("bodyByteCount", body?.count ?? 0),
         ]
         return Mirror(self, children: children, displayStyle: .struct)
+    }
+}
+
+/// A buffered request exceeded its explicit response limit. The body is never
+/// carried by this error, so the caller may report it without leaking server data.
+public struct HTTPResponseTooLarge: Error, Sendable, Equatable {
+    public init() {}
+}
+
+/// One bounded payload, appended on the URLSession delegate queue. Admission
+/// happens before any app-owned copy or string decoding of an oversized callback.
+struct BoundedHTTPBody: Sendable {
+    private(set) var data = Data()
+    let maximumBytes: Int
+
+    init(maximumBytes: Int) { self.maximumBytes = maximumBytes }
+
+    mutating func append(_ chunk: Data) throws {
+        guard maximumBytes > 0, data.count <= maximumBytes,
+              chunk.count <= maximumBytes - data.count else { throw HTTPResponseTooLarge() }
+        data.append(chunk)
     }
 }
 
@@ -248,12 +276,15 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let localProxyGuard: (@Sendable () -> Bool)?
 
     public convenience init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard,
-                refuseAllRedirects: Bool = false) {
-        self.init(configuration: configuration, keepAlive: policy, refuseAllRedirects: refuseAllRedirects, localProxyGuard: nil)
+                refuseAllRedirects: Bool = false,
+                keepAliveEnvironment: @escaping @Sendable () -> KeepAliveEnvironment = { .normal }) {
+        self.init(configuration: configuration, keepAlive: policy, refuseAllRedirects: refuseAllRedirects,
+                  localProxyGuard: nil, keepAliveEnvironment: keepAliveEnvironment)
     }
 
     private init(configuration: URLSessionConfiguration, keepAlive policy: KeepAlivePolicy?,
-                 refuseAllRedirects: Bool, localProxyGuard: (@Sendable () -> Bool)?) {
+                 refuseAllRedirects: Bool, localProxyGuard: (@Sendable () -> Bool)?,
+                 keepAliveEnvironment: @escaping @Sendable () -> KeepAliveEnvironment = { .normal }) {
         self.localProxyGuard = localProxyGuard
         let delegate = HTTPStreamDelegate(refuseAllRedirects: refuseAllRedirects)
         self.streamDelegate = delegate
@@ -262,7 +293,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         keepAlive = policy.map { policy in
             ConnectionKeepAlive(policy: policy, ping: { endpoint in
                 await Self.head(session: session, host: endpoint.host, port: endpoint.port)
-            })
+            }, environment: keepAliveEnvironment)
         }
     }
 
@@ -296,9 +327,16 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        try Task.checkCancellation()
         guard localProxyGuard?() != true else { throw LocalModelProxyPolicy.blocked }
+        if let cap = request.maximumResponseBytes, cap <= 0 { throw HTTPResponseTooLarge() }
         noteUse(request.url)
         let urlRequest = makeURLRequest(request)
+        if let cap = request.maximumResponseBytes {
+            // Do not call data(for:) and then check the body: the bytes must be
+            // bounded while arriving, on this same session and redirect policy.
+            return try await cappedResponse(urlRequest, maximumBytes: cap)
+        }
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw LumiereError.network("Response was not HTTP")
@@ -319,7 +357,31 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         )
     }
 
+    private func cappedResponse(_ request: URLRequest, maximumBytes: Int) async throws -> HTTPResponse {
+        try Task.checkCancellation()
+        let stream = AsyncThrowingStream<HTTPResponse, Error> { continuation in
+            let task = self.session.dataTask(with: request)
+            self.streamDelegate.registerBounded(continuation, for: task.taskIdentifier, maximumBytes: maximumBytes)
+            continuation.onTermination = { _ in
+                task.cancel()
+                self.streamDelegate.unregister(task.taskIdentifier)
+            }
+            guard !Task.isCancelled else {
+                continuation.finish(throwing: LumiereError.cancelled)
+                return
+            }
+            task.resume()
+        }
+        for try await response in stream {
+            try Task.checkCancellation()
+            return response
+        }
+        try Task.checkCancellation()
+        throw LumiereError.network("Bounded response ended without HTTP metadata")
+    }
+
     public func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
+        guard !Task.isCancelled else { return AsyncThrowingStream { $0.finish(throwing: LumiereError.cancelled) } }
         guard localProxyGuard?() != true else { return Self.blockedProxyStream() }
         noteUse(request.url)
         if HTTPConnectionScope.requiresFreshConnection {
@@ -327,12 +389,23 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         }
         return AsyncThrowingStream<Data, Error> { continuation in
             let task = self.session.dataTask(with: self.makeURLRequest(request))
-            self.streamDelegate.register(continuation, for: task.taskIdentifier)
+            let attempt = ProviderAttemptMeasurements.Attempt.opening?.claimTransport()
+            self.streamDelegate.register(continuation, for: task.taskIdentifier, countingSSE: Self.requestsSSE(request), attempt: attempt)
             continuation.onTermination = { _ in
                 task.cancel()
                 self.streamDelegate.unregister(task.taskIdentifier)
             }
+            attempt?.mark(.resumeRequested)
             task.resume()
+        }
+    }
+
+    /// Only interactive SSE requests use the response budget. PCM speech streams
+    /// keep their distinct audio semantics and existing transport behavior.
+    private static func requestsSSE(_ request: HTTPRequest) -> Bool {
+        request.headers.contains { name, value in
+            name.caseInsensitiveCompare("Accept") == .orderedSame
+                && value.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("text/event-stream") == .orderedSame
         }
     }
 
@@ -359,11 +432,13 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         let urlRequest = makeURLRequest(request)
         return AsyncThrowingStream<Data, Error> { continuation in
             let task = freshSession.dataTask(with: urlRequest)
-            delegate.register(continuation, for: task.taskIdentifier)
+            let attempt = ProviderAttemptMeasurements.Attempt.opening?.claimTransport()
+            delegate.register(continuation, for: task.taskIdentifier, countingSSE: Self.requestsSSE(request), attempt: attempt)
             continuation.onTermination = { _ in
                 task.cancel()
                 delegate.unregister(task.taskIdentifier)
             }
+            attempt?.mark(.resumeRequested)
             task.resume()
             freshSession.finishTasksAndInvalidate()
         }
@@ -380,17 +455,20 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     /// One HEAD with no credentials and no body; its answer does not matter, only the connection it leaves open.
-    static func head(session: URLSession, host: String, port: Int) async {
-        guard !host.isEmpty else { return }
+    /// True when any HTTP answer came back (the connection is open); a
+    /// transport error is a failed renewal and feeds the backoff.
+    @discardableResult
+    static func head(session: URLSession, host: String, port: Int) async -> Bool {
+        guard !host.isEmpty else { return false }
         var components = URLComponents()
         components.scheme = "https"
         components.host = host
         components.port = port
-        guard let url = components.url else { return }
+        guard let url = components.url else { return false }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
         request.timeoutInterval = 3
-        _ = try? await session.data(for: request)
+        return (try? await session.data(for: request)) != nil
     }
 
     private func makeURLRequest(_ request: HTTPRequest) -> URLRequest {
@@ -413,7 +491,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         return nil
     }
 
-    private static func headers(from response: HTTPURLResponse) -> [String: String] {
+    fileprivate static func headers(from response: HTTPURLResponse) -> [String: String] {
         var result: [String: String] = [:]
         for (key, value) in response.allHeaderFields {
             result[String(describing: key)] = String(describing: value)
@@ -432,27 +510,47 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
     private struct Lane {
         var continuation: AsyncThrowingStream<Data, Error>.Continuation
         var errorBody = Data()
+        var budget: ResponseStreamingBudget?
+        var firstBodyAttempt: ProviderAttemptMeasurements.Attempt?
+        var refusedRedirect: String?
+    }
+    private struct BoundedLane {
+        let continuation: AsyncThrowingStream<HTTPResponse, Error>.Continuation
+        var body: BoundedHTTPBody
+        var refusedRedirect: String?
     }
 
     let refuseAllRedirects: Bool
-    init(refuseAllRedirects: Bool = false) {
+    private let streamingLimits: ResponseStreamingLimits
+    init(refuseAllRedirects: Bool = false, streamingLimits: ResponseStreamingLimits = .standard) {
         self.refuseAllRedirects = refuseAllRedirects
+        self.streamingLimits = streamingLimits
         super.init()
     }
 
     private let lock = NSLock()
     private var lanes: [Int: Lane] = [:]
-    private var refusedRedirects: [Int: String] = [:]
+    private var boundedLanes: [Int: BoundedLane] = [:]
 
-    func register(_ continuation: AsyncThrowingStream<Data, Error>.Continuation, for taskIdentifier: Int) {
+    func register(_ continuation: AsyncThrowingStream<Data, Error>.Continuation, for taskIdentifier: Int,
+                  countingSSE: Bool = false, attempt: ProviderAttemptMeasurements.Attempt? = nil) {
         lock.lock()
-        lanes[taskIdentifier] = Lane(continuation: continuation)
+        lanes[taskIdentifier] = Lane(continuation: continuation,
+            budget: countingSSE ? ResponseStreamingBudget(streamingLimits) : nil, firstBodyAttempt: countingSSE ? attempt : nil)
         lock.unlock()
+    }
+
+    func registerBounded(_ continuation: AsyncThrowingStream<HTTPResponse, Error>.Continuation,
+                         for taskIdentifier: Int, maximumBytes: Int) {
+        lock.withLock {
+            boundedLanes[taskIdentifier] = BoundedLane(continuation: continuation, body: BoundedHTTPBody(maximumBytes: maximumBytes))
+        }
     }
 
     func unregister(_ taskIdentifier: Int) {
         lock.lock()
         lanes.removeValue(forKey: taskIdentifier)
+        boundedLanes.removeValue(forKey: taskIdentifier)
         lock.unlock()
     }
 
@@ -480,7 +578,11 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
             ?? task.currentRequest?.url.flatMap { HTTPRedirectPolicy.refusalReason(from: $0, to: target) }
         if let reason {
             lock.lock()
-            refusedRedirects[task.taskIdentifier] = reason
+            // The decision is independent of lane registration. Only active data
+            // streams need the fixed reason later; data(for:) handles its 3xx
+            // directly and a late callback must not recreate cancelled state.
+            lanes[task.taskIdentifier]?.refusedRedirect = reason
+            boundedLanes[task.taskIdentifier]?.refusedRedirect = reason
             lock.unlock()
             completionHandler(nil)
             return
@@ -490,6 +592,27 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
+        // Remove the lane before mutating Data, avoiding an extra copy-on-write
+        // reference from the dictionary on each fragment. No byte queue exists
+        // for buffered diagnostics; one admitted body is returned on completion.
+        if var bounded = boundedLanes.removeValue(forKey: dataTask.taskIdentifier) {
+            if let reason = bounded.refusedRedirect {
+                lock.unlock()
+                bounded.continuation.finish(throwing: LumiereError.network(reason))
+                dataTask.cancel()
+                return
+            }
+            do { try bounded.body.append(data) }
+            catch {
+                lock.unlock()
+                bounded.continuation.finish(throwing: error)
+                dataTask.cancel()
+                return
+            }
+            boundedLanes[dataTask.taskIdentifier] = bounded
+            lock.unlock()
+            return
+        }
         guard var lane = lanes[dataTask.taskIdentifier] else {
             lock.unlock()
             return
@@ -505,25 +628,60 @@ final class HTTPStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sen
             lock.unlock()
             return
         }
+        // URLSession delivers callbacks on its serial delegate queue. Bound the total
+        // bytes and callback count *before* entering even an idle consumer's stream;
+        // never split, coalesce or drop a previously accepted callback. A callback
+        // exceeding the budget fails the response and terminates this task only.
+        do { try lane.budget?.consumeChunk(bytes: data.count) }
+        catch {
+            lanes.removeValue(forKey: dataTask.taskIdentifier)
+            lock.unlock()
+            lane.continuation.finish(throwing: error)
+            dataTask.cancel()
+            return
+        }
+        // This is an admitted HTTP body callback, not SSE text, a model token,
+        // a rendered preview, or a terminal. Drop the binding after the first.
+        var firstBody: ProviderAttemptMeasurements.Attempt?
+        if let attempt = lane.firstBodyAttempt, !data.isEmpty, let statusCode,
+           (200..<300).contains(statusCode), lane.refusedRedirect == nil {
+            firstBody = attempt
+            lane.firstBodyAttempt = nil
+        }
         lanes[dataTask.taskIdentifier] = lane
         let continuation = lane.continuation
         lock.unlock()
 
+        firstBody?.mark(.firstHTTPBody)
         continuation.yield(data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         lock.lock()
+        if let bounded = boundedLanes.removeValue(forKey: task.taskIdentifier) {
+            lock.unlock()
+            if let reason = bounded.refusedRedirect {
+                bounded.continuation.finish(throwing: LumiereError.network(reason))
+            } else if let error {
+                bounded.continuation.finish(throwing: error)
+            } else if let response = task.response as? HTTPURLResponse {
+                bounded.continuation.yield(HTTPResponse(statusCode: response.statusCode,
+                    headers: URLSessionTransport.headers(from: response), body: bounded.body.data))
+                bounded.continuation.finish()
+            } else {
+                bounded.continuation.finish(throwing: LumiereError.network("Response was not HTTP"))
+            }
+            return
+        }
         guard let lane = lanes.removeValue(forKey: task.taskIdentifier) else {
             lock.unlock()
             return
         }
         let statusCode = (task.response as? HTTPURLResponse)?.statusCode
-        let refusedReason = refusedRedirects.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
 
-        if let refusedReason {
-            lane.continuation.finish(throwing: LumiereError.network(refusedReason))
+        if let reason = lane.refusedRedirect {
+            lane.continuation.finish(throwing: LumiereError.network(reason))
             return
         }
         if let error {

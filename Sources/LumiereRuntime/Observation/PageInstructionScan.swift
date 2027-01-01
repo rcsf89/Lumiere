@@ -15,6 +15,28 @@ public protocol PageInstructionScanning: Sendable {
     func pageInstructionScan(for snapshot: AccessibilitySnapshot) async -> PageInstructionScan?
 }
 
+/// A genuine read (including a genuine inability to read) belongs to this request. A retired
+/// read supplies no evidence at all; it must not be interpreted as a completed clean or absent page.
+enum PageInstructionReadReceipt: Sendable, Equatable {
+    case current(PageInstructionScan?)
+    case superseded
+}
+
+/// Opt-in to generation-bound receipts without changing the existing public reader protocol.
+protocol OwnedPageInstructionReading: Sendable {
+    func ownedPageInstructionRead(for snapshot: AccessibilitySnapshot) async -> PageInstructionReadReceipt
+}
+
+extension PageInstructionScanning {
+    func pageInstructionReadReceipt(for snapshot: AccessibilitySnapshot) async -> PageInstructionReadReceipt {
+        if let source = self as? any OwnedPageInstructionReading {
+            return await source.ownedPageInstructionRead(for: snapshot)
+        }
+        // Existing readers cannot report supersession. Preserve their historical current(nil) contract.
+        return .current(await pageInstructionScan(for: snapshot))
+    }
+}
+
 /// What the reading of a document's tree found so far.
 public struct PageInstructionScan: Sendable, Equatable {
     public var assessment: ScreenInstructionAssessment
@@ -33,7 +55,8 @@ public struct PageInstructionScan: Sendable, Equatable {
 struct PageScanCache {
     struct Entry {
         var query: AccessibilityQuery
-        var first: Task<PageInstructionScan?, Never>
+        var context: PageInstructionReadContext
+        var first: Task<PageInstructionReadReceipt, Never>
         /// The latest part, which counts everything read before it.
         var latest: PageInstructionScan?
         /// Parts in a row that read nothing new. One may be a reading that lost its place and began again, and read as much
@@ -47,19 +70,30 @@ struct PageScanCache {
     private var entries: [ScreenDocument: Entry] = [:]
     let capacity: Int
 
-    init(capacity: Int = 8) {
+    static let defaultCapacity = 8
+
+    init(capacity: Int = PageScanCache.defaultCapacity) {
         self.capacity = max(1, capacity)
     }
 
     subscript(document: ScreenDocument) -> Entry? { entries[document] }
 
     mutating func insert(_ entry: Entry, for document: ScreenDocument) {
-        if entries[document] == nil { order.append(document) }
-        entries[document] = entry
+        if let prior = entries.updateValue(entry, forKey: document) {
+            if prior.first != entry.first { prior.first.cancel() }
+        } else { order.append(document) }
         while order.count > capacity {
             let dropped = order.removeFirst()
-            entries.removeValue(forKey: dropped)
+            entries.removeValue(forKey: dropped)?.first.cancel()
         }
+    }
+
+    /// Discard only the owner whose native/page identity ceased to match. A replacement may
+    /// already have been installed under the same title while the first task was suspended.
+    mutating func retire(_ document: ScreenDocument, sweep: UUID?) {
+        guard let entry = entries[document], entry.query.sweep == sweep else { return }
+        entries.removeValue(forKey: document)?.first.cancel()
+        order.removeAll { $0 == document }
     }
 
     /// Takes in a part of the reading named `sweep`. `counts`: it is one more, and was not cut short for another reading.

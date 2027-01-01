@@ -83,6 +83,8 @@ struct CitedApplicationsTests {
             .textDelta("open \"Lumora\"\n"), .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
         var engine = TurnRouterEngine(generator: generator)
+        // Immediate fake only: catalogue routing must not depend on test-runner scheduling.
+        engine.textModelWaitClock = ManualWaitClock().waitClock
         engine.citedApplications = Self.finder
         let transcript = RoutingFixtures.transcript("resume o texto daqui e depois cola no Lumora")
         let routed = try await engine.route(
@@ -96,7 +98,9 @@ struct CitedApplicationsTests {
         // The next round, with the app in front: nothing is left to open, and the note is gone.
         let lumora = AccessibilitySnapshot(app: AppRef(bundleID: "com.example.lumora", name: "Lumora", pid: 8), elements: [],
                                            capturedAt: Date(timeIntervalSince1970: 0))
-        _ = try await engine.continuePlanner(transcript: transcript, context: RoutingContext(snapshot: lumora, sessionOpen: true))
+        if let next = try await engine.continuePlanner(transcript: transcript, context: RoutingContext(snapshot: lumora, sessionOpen: true)) {
+            for try await _ in next {} // Finish the second immediate fake, including its cancelled watchdog.
+        }
 
         let prompts = generator.recordedRequests().map(Self.words(of:))
         #expect(prompts.count == 2)

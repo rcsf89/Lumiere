@@ -564,6 +564,35 @@ struct VoicePipelineTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func immediateFinalDrainTimeoutDoesNotStrandTwoUtterancesWithoutFinals() async throws {
+        let secondTurn = speechRun().map {
+            AudioChunk(format: $0.format, data: $0.data, hostTimeNanos: $0.hostTimeNanos + 2_000_000_000)
+        }
+        let chunks = speechRun()
+            + [silentChunk(at: 400_000_000), silentChunk(at: 1_200_000_000)]
+            + secondTurn
+            + [silentChunk(at: 2_400_000_000), silentChunk(at: 3_200_000_000)]
+        let stt = RecordingFinishSTT() // Keeps its stream open, emits no transcripts.
+        let pipeline = VoicePipeline(
+            dependencies: .init(audioInput: FakeAudioInput(chunks: chunks), speechToText: stt),
+            configuration: VoiceEndpointingConfiguration(finalDrainTimeout: .zero)
+        )
+        let eventsTask = Task {
+            await collectEvents(from: pipeline.events, untilCount: 2, of: .endpointReached,
+                                timeout: .seconds(10), description: "two immediate final drain deadlines")
+        }
+        try await pipeline.start(locale: "pt-BR", format: testFormat)
+        let events = await eventsTask.value
+        #expect(events.filter { $0 == .endpointReached }.count == 2)
+        #expect(events.filter { $0 == .userSpeechStarted }.count == 2)
+        #expect(!events.contains { event in if case .transcript = event { return true }; return false })
+        let sessions = await stt.sessions
+        #expect(await sessions.first?.chunkCountsAtFinish().count == 2)
+        await pipeline.stop()
+        #expect(!(await pipeline.isListeningNow))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func endpointingBySilenceFinishesInputAndEmitsEvent() async throws {
         // 300 ms of speech, then 800 ms of silence (host timestamps drive the detector).
         let chunks = speechRun() + [
@@ -691,6 +720,47 @@ struct VoicePipelineTests {
         #expect(events.last == .speechFinished)
         #expect(output.playedChunks().count == ttsChunks.count)
         #expect(tts.recordedRequests().first?.text == "Tudo certo")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func replyModeRevisionRejectsLateAudioEvenAfterUnmute() async throws {
+        let gate = ReplySpeechGate(textOnly: false)
+        let stale = try #require(gate.permit())
+        let oldRevision = gate.selection.revision
+        gate.select(textOnly: false)
+        #expect(gate.selection.revision == oldRevision)
+        gate.select(textOnly: true)
+        #expect(gate.permit() == nil)
+        gate.select(textOnly: false)
+        let current = try #require(gate.permit())
+        #expect(!stale.isCurrent && current.isCurrent)
+        let tts = FakeTextToSpeech(chunks: [loudChunk(at: 0)])
+        let output = FakeAudioOutput()
+        let pipe = VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(chunks: []),
+            speechToText: FakeSpeechToText(script: []), textToSpeech: tts, audioOutput: output))
+        try await pipe.speak("antiga", voice: nil, locale: "pt-PT", permission: stale)
+        #expect(tts.recordedRequests().isEmpty && output.playCount() == 0)
+        try await pipe.speak("atual", voice: nil, locale: "pt-PT", permission: current)
+        #expect(tts.recordedRequests().map(\.text) == ["atual"] && output.playCount() == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func replyModeStopsAnInFlightUtteranceWithoutOpeningInput() async throws {
+        let gate = ReplySpeechGate(textOnly: false)
+        let permit = try #require(gate.permit())
+        let output = FakeAudioOutput()
+        let stt = FakeSpeechToText(script: [])
+        let pipe = VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(chunks: []),
+            speechToText: stt, textToSpeech: SlowTextToSpeech(), audioOutput: output))
+        let speaking=Task { try await pipe.speak("exemplo", voice: nil, locale: "pt-PT", permission: permit) }
+        let playing=await pollingUntil { await output.isPlaying }
+        #expect(playing)
+        gate.select(textOnly: true)
+        await pipe.stopRevokedReply()
+        try await speaking.value
+        #expect(output.stopCount() >= 1 && !permit.isCurrent)
+        let inputSessions=await stt.createdSessions()
+        #expect(inputSessions.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1)))

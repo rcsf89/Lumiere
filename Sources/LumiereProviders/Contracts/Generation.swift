@@ -98,9 +98,26 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
     }
 }
 
-/// A provider explicitly reported an incomplete response. Never retry a cut or filtered response automatically.
+/// A response did not complete safely. Never retry a cut or filtered response automatically.
 public struct GenerationCutOff: Error, Sendable, Equatable {
-    public init() {}
+    public enum Cause: Sendable, Equatable {
+        case providerReportedIncomplete
+        /// The wire or event budget was exceeded. No truncated response is a success.
+        case responseCapacityExceeded
+        /// A terminal receipt did not explicitly prove a successful completion.
+        case malformedTerminal
+        /// This request asked for one completion, but received an ambiguous choice envelope.
+        case ambiguousChoice
+    }
+
+    public let cause: Cause
+    public init(cause: Cause = .providerReportedIncomplete) { self.cause = cause }
+
+    /// The exact response is invalid. An adopted speculative/early request
+    /// must surface this failure, never silently re-ask or substitute a model.
+    public var precludesAutomaticRetry: Bool {
+        cause == .responseCapacityExceeded || cause == .malformedTerminal || cause == .ambiguousChoice
+    }
 }
 
 /// One streaming generation event.

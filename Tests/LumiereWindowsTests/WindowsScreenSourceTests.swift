@@ -114,16 +114,20 @@ struct WindowsScreenSourceTests {
         #expect(rgba[((3 * 4 + 3) * 4)] == 0xAA)
     }
 
-    @Test("maskRects tolerates empty and zero-area rect lists")
+    @Test("maskRects accepts an empty list but purges unverifiable coverage")
     func maskRectsDegenerate() {
         var rgba = [UInt8](repeating: 0xAA, count: 4 * 4 * 4)
-        WindowsScreenSource.maskRects([], in: &rgba, width: 4, height: 4, originX: 0, originY: 0)
-        WindowsScreenSource.maskRects(
+        let empty = WindowsScreenSource.maskRects([], in: &rgba, width: 4, height: 4, originX: 0, originY: 0)
+        #expect(empty)
+        #expect(rgba.allSatisfy { $0 == 0xAA })
+        let success = WindowsScreenSource.maskRects(
             [Rect(x: 1, y: 1, width: 0, height: 0), Rect(x: -50, y: -50, width: 2, height: 2)],
             in: &rgba, width: 4, height: 4, originX: 0, originY: 0
         )
-        #expect(rgba.allSatisfy { $0 == 0xAA })
-        // Malformed buffers must not crash either.
-        WindowsScreenSource.maskRects([Rect(x: 0, y: 0, width: 4, height: 4)], in: &rgba, width: 0, height: 0, originX: 0, originY: 0)
+        #expect(!success && !rgba.contains(0xAA))
+        // Malformed buffers must not crash or retain original bytes.
+        rgba = [UInt8](repeating: 0xAA,count: 64)
+        let valid = WindowsScreenSource.maskRects([Rect(x: 0, y: 0, width: 4, height: 4)], in: &rgba, width: 0, height: 0, originX: 0, originY: 0)
+        #expect(!valid && !rgba.contains(0xAA))
     }
 }

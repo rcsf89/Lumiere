@@ -117,6 +117,25 @@ struct GeneratorFallbackTests {
         }
     }
 
+    @Test func responseCapacityCannotRetryOrFallBackAndHasClosedDiagnostic() async throws {
+        let cut = GenerationCutOff(cause: .responseCapacityExceeded)
+        let transport = ScriptedSSEHTTPTransport(steps: [.fail(cut)])
+        let first = OpenAICompatibleGenerator(configuration: .ollama(model: "fixture"), transport: transport)
+        let second = FakeGeneratorProvider(fallbackEvents: Self.done)
+        let generator = try #require(GeneratorFallback.make([first, second]))
+        do {
+            _ = try await text(of: generator.generate(request(withImage: false)))
+            Issue.record("An overflowing response became a successful fallback")
+        } catch { #expect((error as? GenerationCutOff) == cut) }
+        #expect(transport.recordedRequests().count == 1)
+        #expect(second.recordedRequests().isEmpty)
+        #expect(!GeneratorFallback.movesOn(after: cut))
+        #expect(!TextModelRetry.isLate(cut))
+        #expect(TextModelCallReport.kind(of: cut) == "response-capacity")
+        #expect(SpokenMessages.textModelFailure(cut, preferredLanguages: ["pt-PT"]) ==
+            "A resposta ultrapassou o limite de segurança e foi interrompida.")
+    }
+
     @Test func anAnswerThatStartedIsNeverMixedWithAnotherModel() async throws {
         let second = FakeGeneratorProvider(fallbackEvents: Self.done)
         let generator = try #require(GeneratorFallback.make([HalfAnswerGenerator(), second]))

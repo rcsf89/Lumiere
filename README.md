@@ -1,48 +1,77 @@
 # Lumière
 
-A personal assistant for Windows, under development. Priorities: European Portuguese, privacy, voice control, and local models.
+Lumière is a Windows desktop assistant you can use without leaving the application you are working in. Open it from the notification area, type a request, and read the answer on screen. Speech input, spoken replies, model providers and access to a window are separate choices.
 
-## Status
+**R14 is development source, not a production release.** The Windows interface has been exercised in an isolated Windows 11 environment. There is no approved public installer, automatic update feed or bundled production speech-recognition engine.
 
-The previous revision passed the Windows build and 4,081 automated tests, with one exclusion. The renaming still requires full regression testing and Windows QA. This development source is intended for code review and explicitly authorized, isolated QA, not a stable release or a validated Windows installer. There is no approved final distribution. GitHub Actions must remain disabled.
+## Try the interface
 
-Voice status: local Windows WinRT/SAPI `pt-PT` text-to-speech is the local speech output. Dictation currently requires an explicitly enabled remote provider (Azure AI Speech or an OpenAI-compatible transcription endpoint) outside local-only mode; explicitly enabled Azure speech or dictation takes precedence over the local voice or the configured provider's dictation. Local Whisper speech-to-text is not included in the normal build, and its folder/profile controls are hidden or disabled; any stored preference has no effect.
+1. Open Lumière from its notification-area icon. If you prefer a keyboard shortcut, enable **Ctrl+Shift+Space** in the tray menu. Escape dismisses the invocation; the shortcut does not approve actions.
+2. Use **Text only** for written replies or choose text and voice. Dictation is a separate setting; choosing text-only replies does not turn the microphone on.
+3. In **Settings**, choose an **Interface theme**. The app remembers your choice. The interface and speech language are selected independently: Portuguese (Portugal), English, Spanish, French, German, Japanese and simplified Chinese are available as interface languages.
 
-**Not available in the Windows app:** Saying the wake phrase does not start a session. The wake controller has no on-device recognizer connected to it. The app also does not check for, download or install updates automatically. Update staging code exists, but it is not connected to a Windows release feed or installer.
+### Written replies
 
-## Documentation
+A reply looks for a corner of the current monitor that avoids the foreground window, the pointer or caret, and the top status capsule where possible. A maximized window may still be covered.
 
-- [Construction plan](docs/lumiere/plano-construcao.md)
-- [Windows distribution and QA](docs/lumiere-distribuicao-windows.md)
-- [Local models](docs/lumiere-modelos-locais.md)
-- [Voice and dictation](docs/lumiere/voz-e-ditado.md)
-- [Change history](docs/lumiere/alteracoes.md)
-- [Remaining tests](docs/lumiere/testes-que-faltam-fazer.md)
-- [Renaming and build steps](docs/lumiere/renomeacao-2026-12-25.md)
+- **Adaptive background:** the panel is chosen to stand apart from the desktop; the text contrasts with the panel.
+- **Text only, no background:** the card disappears. The lettering takes its color from the contrast calculation and has a thin outline for busy backgrounds.
+- **Five reading sizes:** choose a smaller or larger size in Settings or from the tray, even when no answer is visible. The preference is saved locally and applies to subsequent text replies. **Normal** uses the R14 reading size, 35% larger than the previous default.
+- **Reading controls:** page through long replies, return to the beginning, hold the current answer temporarily or close it. The reading controls do not extend the hard privacy deadline.
 
-## Building on Windows
+Contrast selection samples a small set of colors in the chosen region. It does not need to read the words behind the reply, store a desktop screenshot, or send those color samples to a provider. The Windows high-contrast setting takes precedence.
 
-With the approved toolchain and in an authorized QA environment:
+## Theme gallery
+
+The nine themes are color palettes for the same native interface. Select any screenshot to inspect it at full size.
+
+| Liquid Glass | Instrument | Origami |
+| --- | --- | --- |
+| [![Liquid Glass theme in the Windows app](docs/screenshots/theme-01.png)](docs/screenshots/theme-01.png) | [![Instrument theme in the Windows app](docs/screenshots/theme-02.png)](docs/screenshots/theme-02.png) | [![Origami theme in the Windows app](docs/screenshots/theme-03.png)](docs/screenshots/theme-03.png) |
+
+| Hologram | Living Aurora | Vision |
+| --- | --- | --- |
+| [![Hologram theme in the Windows app](docs/screenshots/theme-04.png)](docs/screenshots/theme-04.png) | [![Living Aurora theme in the Windows app](docs/screenshots/theme-05.png)](docs/screenshots/theme-05.png) | [![Vision theme in the Windows app](docs/screenshots/theme-06.png)](docs/screenshots/theme-06.png) |
+
+| Nucleus | Prism | Void |
+| --- | --- | --- |
+| [![Nucleus theme in the Windows app](docs/screenshots/theme-07.png)](docs/screenshots/theme-07.png) | [![Prism theme in the Windows app](docs/screenshots/theme-08.png)](docs/screenshots/theme-08.png) | [![Void theme in the Windows app](docs/screenshots/theme-09.png)](docs/screenshots/theme-09.png) |
+
+## What Lumière can do
+
+| Task | Behavior |
+| --- | --- |
+| Plan before acting | `/plan` previews supported commands without executing them or contacting a model. |
+| Find a control | `/guide` points out a uniquely identified accessible control without clicking it. |
+| Watch an approved window | `/watch` adds short, scoped visual-change awareness to a request. It is not ambient recording or a continuous desktop video feed. |
+| Open an application | Supported launch commands are dispatched once. Lumière checks the identity of the foreground window before reporting a verified result. An uncertain result requires a manual check, not an automatic retry. |
+| Use a local language model | Configure an already-running compatible local model server, such as Ollama or LM Studio. Local-only mode does not silently fall back to a cloud provider or install a model. |
+| Use speech | Local Windows speech output supports Portuguese (Portugal) when a compatible voice is installed. Azure speech and compatible remote transcription require explicit configuration outside local-only mode. There is no always-listening wake word. |
+| Measure a session | `/latency start`, `/latency show` and `/latency stop` expose bounded in-memory counts and timings. These are not recordings of user content or measurements of when pixels became visible. |
+| Review or stop work | Sensitive actions use a separate review flow. The Stop control interrupts ongoing work; a voice command or shortcut does not substitute for required approval. |
+
+**On-device dictation is experimental.** Model routing and cancellation have been tested with on-device speech models in an isolated QA build. Selecting a language is not proof that a recognizer is installed or ready. The ordinary build refuses the experimental path without the required reviewed resources. QA-only manifests, recordings, model weights and test binaries are not release assets.
+
+## Build and verification
+
+The Windows app uses Swift with native Win32 and C++ components. Use a disposable Windows x64 environment with Swift for Windows, Visual Studio 2022 C++ tools and a compatible Windows SDK. The build wrapper initializes the compiler and SDK for the current process.
 
 ```powershell
-scripts\build-windows.cmd build --build-system native --build-tests
-scripts\build-windows.cmd build --build-system native -c release --product LumiereWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
+.\scripts\build-windows.cmd build --build-system native --build-tests
+.\scripts\build-windows.cmd build --build-system native -c release --product LumiereWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup
 ```
 
-Windows distribution uses `scripts/package-windows.ps1` and `Lumiere.exe`; do not run or install the version on a personal computer without authorization.
+The build produces a development executable, not an installer. Building the tests is not the same as running them. For the R14 reply interface, isolated QA included 85 contrast checks, 60 reading-size and layout checks, and native render checks at the smallest, normal and largest settings. These results do not qualify every device, accessibility configuration, voice model or provider.
 
-## Community and safety
+## Privacy and documentation
 
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Privacy](PRIVACY.md)
-- [Agent risk warning](AGENT-RISK.md)
-- [Asset provenance](ASSET-PROVENANCE.md)
+Start with [Privacy](PRIVACY.md) and [desktop automation risks](AGENT-RISK.md), particularly before allowing screen access, microphone access or remote processing. A loopback URL alone is not proof that a downstream model service is offline.
 
-## Licensing and attribution
+- [Windows build and distribution notes](docs/lumiere-distribuicao-windows.md)
+- [Local model configuration](docs/lumiere-modelos-locais.md)
+- [Speech input and output](docs/lumiere/voz-e-ditado.md)
+- [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md)
 
-Lumière is derived from [graseeel/Versailles](https://github.com/graseeel/Versailles) and the Windows adaptation [PR #406](https://github.com/graseeel/Versailles/pull/406). Upstream code and material remain subject to the Apache License 2.0 in [LICENSE](LICENSE), with attribution in [NOTICE](NOTICE).
+## License
 
-Original Lumière additions and modifications, created by or for Rui Ferreira, are licensed under the MIT License in [LICENSE-MIT](LICENSE-MIT), only to the extent of the rights held and the original/separable portions of those contributions. This does not relicense Versailles code or third-party code, including upstream code incorporated later.
-
-In mixed files, upstream portions remain Apache-2.0, and only the original Lumière modifications are MIT-licensed; anyone redistributing them must comply with both licenses. The complete licensing boundary is defined in [LICENSING.md](LICENSING.md). The credits do not represent Lumière's identity or update channel.
+Lumière’s original, separable contributions are licensed under the [MIT License](LICENSE-MIT). The inherited code remains under [Apache License 2.0](LICENSE); third-party libraries, assets and model weights retain their own licenses. For redistribution, preserve the applicable notices and see [Licensing](LICENSING.md), [NOTICE](NOTICE) and [Asset provenance](ASSET-PROVENANCE.md).

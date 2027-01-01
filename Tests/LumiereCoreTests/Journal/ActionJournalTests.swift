@@ -8,6 +8,24 @@ private func makeJournalStep(_ action: Action) -> ActionStep {
 
 @Suite("ActionJournal")
 struct ActionJournalTests {
+    @Test("Navigation history omits destinations and does not change the authorized action")
+    func webNavigationHistoryKeepsOnlyTheVerb() async throws {
+        let address = "https://fixture-user:fixture-pass@fixture.invalid/private?lookup=fixture-term#fixture-fragment"
+        let url = try #require(URL(string: address))
+        let action = Action.openURL(url)
+        let encoded = try #require(address.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let journal = ActionJournal()
+        let entry = await journal.record(step: makeJournalStep(action), outcome: .failed(reason: encoded), duration: .zero)
+        #expect(entry.redactedLine == "open-url")
+        #expect(entry.outcome == .failed(reason: "<redacted-content>"))
+        let data = try JSONEncoder().encode(entry)
+        #expect(try JSONDecoder().decode(JournalEntry.self, from: data).redactedLine == "open-url")
+        for text in [entry.description, entry.debugDescription, String(decoding: data, as: UTF8.self)] {
+            #expect(!text.contains("fixture"))
+        }
+        #expect(try action.line == "open-url " + url.absoluteString)
+    }
+
     @Test("Retired journal admission cannot repopulate history or undo after purge")
     func revokedAdmissionCannotAppendAfterClear() async {
         let journal = ActionJournal()

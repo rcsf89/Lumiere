@@ -123,6 +123,29 @@ struct OpenAICompatibleGeneratorTests {
         #expect(usage.timeToFirstToken != nil)
     }
 
+    @Test func malformedCoalescedCallbackCannotPublishATextOrToolResult() async {
+        // A terminal/answer and a partial tool in the same invalid transport callback
+        // are not evidence of a valid response. Exercise the public rich streaming API.
+        let frame = #"data: {"choices":[{"index":0,"delta":{"content":"shown?"}}]}"#
+        let pending = #"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"click","arguments":"{"}}]}}]}"#
+        var wire = Data((frame + "\n\n" + pending + "\n\ndata: [DONE]\n\ndata: ").utf8)
+        wire.append(contentsOf: [0xff, 0x0a])
+        let transport = ScriptedSSEHTTPTransport(steps: [.chunk(wire)])
+        let generator = OpenAICompatibleGenerator(configuration: .ollama(model: "synthetic"), transport: transport)
+        let input = RichGenerationRequest(base: .init(messages: [.init(role: .user, content: [.text("test")])]))
+        var emitted = 0
+        do {
+            for try await _ in generator.generateRich(input) { emitted += 1 }
+            Issue.record("Expected an invalid UTF-8 frame to be rejected")
+        } catch {
+            guard let failure = error as? LumiereError, case .decoding = failure else {
+                Issue.record("Expected decoding error")
+                return
+            }
+        }
+        #expect(emitted == 0)
+    }
+
     @Test func accumulatesFragmentedToolCallsInRichModeAndIgnoresInTextMode() async throws {
         let fixture = """
         data: {"id":"chatcmpl-t1","model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"click_el","arguments":""}}]},"finish_reason":null}]}

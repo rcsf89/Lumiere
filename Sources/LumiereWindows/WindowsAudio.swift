@@ -4,6 +4,7 @@ import CWinNative
 import LumiereCore
 import LumierePlatform
 import LumiereProviders
+import LumiereRuntime
 
 // Never derive a selection from the first/default device. A missing, corrupt,
 // deleted or unavailable preference leaves text input available.
@@ -126,7 +127,31 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
 
     public func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         try Task.checkCancellation()
+        guard !WindowsPermissionsProvider().microphoneConsentDenied() else {
+            throw LumiereError.providerUnavailable("microphone-denied")
+        }
+        let request = WindowsSpeechCancellation()
         let id = Foundation.UUID()
+        do {
+            return try await SpeechDeadline.run(.seconds(10)) { [self] in
+                try await withTaskCancellationHandler {
+                    try await openInput(config, id: id, request: request)
+                } onCancel: { request.cancel() }
+            }
+        } catch {
+            // The deadline can win after native start succeeds but before
+            // the stream reaches its owner. Retire only this opening.
+            request.cancel()
+            retire(id)
+            if (error as? LumiereError) == .providerUnavailable("voice-timeout") {
+                throw VoiceInputFailureReason.microphoneUnavailable.error
+            }
+            throw error
+        }
+    }
+
+    private func openInput(_ config: AudioInputConfiguration, id: Foundation.UUID, request: WindowsSpeechCancellation) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        try Task.checkCancellation()
         let rate = config.format?.sampleRate ?? 16_000
         let channels = config.format?.channelCount ?? 1
         guard rate.isFinite, (8000...192000).contains(rate), rate.rounded() == rate,
@@ -138,6 +163,10 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
                 // Checked here, on the queue, not at the call: a suspension
                 // enqueued before this start wins over it, and one enqueued
                 // after it stops what this start opened.
+                guard !request.isCancelled else {
+                    pending.resume(throwing: CancellationError())
+                    return
+                }
                 guard !self.isSuspended else {
                     pending.resume(throwing: LumiereError.providerUnavailable(
                         "O microfone está suspenso. Ativa-o explicitamente para voltar a ouvir."
@@ -150,17 +179,25 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
                 let pair = AsyncThrowingStream<AudioChunk, Error>.makeStream(bufferingPolicy: .bufferingOldest(128))
                 let box = CaptureContext(pair.continuation, self.levels, aec)
                 pair.continuation.onTermination = { [weak self] _ in self?.retire(id) }
+                guard !request.isCancelled else {
+                    pair.continuation.finish()
+                    pending.resume(throwing: CancellationError())
+                    return
+                }
                 guard let handle = lumiere_win_audio_input_start(
                     WindowsMicrophonePreference.storedID(), Int32(rate), Int32(channels), Self.chunkCallback, Self.errorCallback,
                     Unmanaged.passUnretained(box).toOpaque()
                 ) else {
                     pair.continuation.finish()
-                    pending.resume(throwing: LumiereError.providerUnavailable(
-                        "Não foi possível abrir o microfone selecionado. Confirma a escolha nas Definições e a permissão do Windows, ou escreve o pedido."
-                    ))
+                    pending.resume(throwing: VoiceInputFailureReason.microphoneUnavailable.error)
                     return
                 }
                 self.active = (id, handle, box)
+                guard !request.isCancelled else {
+                    self.stopActive()
+                    pending.resume(throwing: CancellationError())
+                    return
+                }
                 pending.resume(returning: pair.stream)
             }
         }
@@ -227,9 +264,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         case .terminated: break
         default:
             // Never interpret a partial utterance when the consumer falls behind.
-            box.chunks.finish(throwing: LumiereError.providerUnavailable(
-                "A captura de som foi interrompida. Repete o pedido ou escreve-o."
-            ))
+            box.chunks.finish(throwing: VoiceInputFailureReason.captureInterrupted.error)
         }
     }
 
@@ -237,9 +272,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         guard let context else { return }
         let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
         if code == 11 {
-            box.chunks.finish(throwing: LumiereError.providerUnavailable(
-                "A captura de som foi interrompida. Repete o pedido ou escreve-o."
-            ))
+            box.chunks.finish(throwing: VoiceInputFailureReason.captureInterrupted.error)
         } else {
             box.chunks.finish(throwing: LumiereError.system(operation: "audio.input", code: code))
         }
@@ -249,10 +282,12 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
 /// WASAPI shared-mode playback. Accepts `.pcmInt16` chunks directly and
 /// converts `.pcmFloat32` to Int16; the output handle opens lazily on the
 /// first chunk's format.
-public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
+public final class WindowsAudioOutput: ReplyScopedAudioOutput, @unchecked Sendable {
     // One slot per utterance. Publishing, interrupting and withdrawing a
     // native handle are ordered by this lock; close never races a stale stop.
     private final class Playback: @unchecked Sendable {
+        let permission: ReplySpeechPermission
+        init(permission: ReplySpeechPermission) { self.permission = permission }
         var handle: UnsafeMutableRawPointer?
         var interrupted = false
         var drained = false
@@ -295,13 +330,36 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
     }
 
     public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
-        try Task.checkCancellation()
-        let slot = Playback()
+        try await play(chunks, permission: .unrestricted)
+    }
+
+    /// The shell calls this on the selecting thread, before waiting for a coordinator Task.
+    /// A delayed notification can never stop a newer output slot with a fresh ticket.
+    public func stopRevokedReply() {
         lock.withLock {
+            if let slot = current, !slot.permission.isCurrent, let handle = slot.handle {
+                lumiere_win_audio_output_request_stop(handle)
+            }
+        }
+    }
+
+    /// The actor cleanup follows the synchronous flag. Recheck the slot's own
+    /// ticket here; a new answer may have started while this call was queued.
+    public func stopRevokedOutput() async {
+        lock.withLock { if let slot = current, !slot.permission.isCurrent { interruptLocked(slot) } }
+    }
+
+    public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>, permission: ReplySpeechPermission) async throws {
+        try Task.checkCancellation()
+        let slot = Playback(permission: permission)
+        let admitted = lock.withLock {
+            guard permission.isCurrent else { return false }
             if let previous = current { interruptLocked(previous) }
             else { echoCanceller?.resetForDeviceOrSessionChange() }
             current = slot
+            return true
         }
+        guard admitted else { return }
         defer {
             let mine = lock.withLock { () -> UnsafeMutableRawPointer? in
                 let h = slot.handle
@@ -318,7 +376,7 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
             var opened: UnsafeMutableRawPointer?
             var format: AudioFormat?
             for try await chunk in chunks {
-                guard !Task.isCancelled, lock.withLock({ !slot.interrupted }) else { return }
+                guard !Task.isCancelled, permission.isCurrent, lock.withLock({ !slot.interrupted }) else { return }
                 if chunk.data.isEmpty { continue }
                 let f = chunk.format
                 let bytesPerSample = f.encoding == .pcmInt16 ? 2 : 4
@@ -334,7 +392,7 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
                         throw LumiereError.system(operation: "audio.output.open", code: 0)
                     }
                     let accepted = lock.withLock {
-                        guard current === slot, !slot.interrupted else { return false }
+                        guard current === slot, !slot.interrupted, permission.isCurrent else { return false }
                         slot.handle = handle
                         return true
                     }
@@ -344,6 +402,7 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
                 }
                 guard let handle = opened else { return }
                 let samples = Self.int16Samples(from: chunk)
+                guard permission.isCurrent, !Task.isCancelled else { return }
                 let written = samples.withUnsafeBufferPointer {
                     lumiere_win_audio_output_write(handle, $0.baseAddress, $0.count)
                 }
@@ -360,7 +419,7 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
             }
             // Drain only at natural completion. Interruption/invalid output
             // must discard pending samples rather than replay the old tail.
-            if let opened, !Task.isCancelled, lock.withLock({ !slot.interrupted }) {
+            if let opened, !Task.isCancelled, permission.isCurrent, lock.withLock({ !slot.interrupted }) {
                 let result = lumiere_win_audio_output_drain(opened)
                 guard result == 1 else {
                     if Task.isCancelled || lock.withLock({ slot.interrupted }) { return }

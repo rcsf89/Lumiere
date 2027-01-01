@@ -31,6 +31,7 @@ struct TranscriptDebugLogTests {
         for stage in TranscriptDebugLog.Stage.allCases { log.record(stage, "abre as notas no meu Mac") }
         #expect(sink.all.isEmpty)
         defaults.set(false, forKey: TranscriptDebugLog.defaultsKey)
+        materializeLinuxFixtureDefaults(defaults)
         log.record(.final, "abre as notas")
         #expect(sink.all.isEmpty)
         #expect(TranscriptDebugLog.disabled.enabled == false)
@@ -41,6 +42,7 @@ struct TranscriptDebugLogTests {
         let (defaults, suite) = try defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: TranscriptDebugLog.defaultsKey)
+        materializeLinuxFixtureDefaults(defaults)
         let sink = CollectingSink()
         let log = TranscriptDebugLog(defaults: defaults, sink: sink)
         #expect(log.enabled)
@@ -58,6 +60,7 @@ struct TranscriptDebugLogTests {
         #expect(sink.all.last?.message == "transcript stage=wake by=words chars=19 text=\"a equipa do Lumière\"")
         // Turned off again: the next line is not written.
         defaults.set(false, forKey: TranscriptDebugLog.defaultsKey)
+        materializeLinuxFixtureDefaults(defaults)
         log.record(.final, "pare")
         log.record(.wake, "a equipa do Lumière", reason: "words")
         #expect(sink.all.count == 4)

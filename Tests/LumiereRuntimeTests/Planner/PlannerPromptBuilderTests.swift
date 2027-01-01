@@ -534,6 +534,59 @@ struct PlannerPromptBuilderTests {
         }
     }
 
+    // The tight budget must leave actual request/context, not merely an empty shell.
+    // The original budget regression above remains unchanged; compare the canonical
+    // action grammar against the normal budget and keep the mandatory safety markers.
+    @Test(arguments: ["pt-BR", "pt-PT"])
+    func compactBudgetRetainsRequestGroundingSafetyAndCanonicalGrammar(_ locale: String) throws {
+        var transcript = PlannerTestFixtures.transcript("Clique em Enviar")
+        transcript.locale = locale
+        let snapshot = PlannerTestFixtures.snapshot(elements: [
+            PlannerTestFixtures.element("e1", role: .button, title: "Enviar", focused: true),
+        ])
+        let history = [
+            JournalEntry(redactedLine: "press tab", outcome: .success, duration: .zero, undoStrategy: .none(reason: "test")),
+        ]
+        let normal = PlannerPromptBuilder().makeRequest(transcript: transcript, snapshot: snapshot, actionHistory: history)
+        func grammar(_ system: String) throws -> String {
+            let start = try #require(system.range(of: "CANONICAL ACTION GRAMMAR:"))
+            let end = try #require(system.range(of: "SNAPSHOT FORMAT:", range: start.upperBound..<system.endIndex))
+            return String(system[start.lowerBound..<end.lowerBound])
+        }
+        let normalGrammar = try grammar(textParts(normal.messages[0]))
+        for promptBudget in [1_000, 1_500, 4_000] {
+            let request = PlannerPromptBuilder(configuration: PlannerPromptConfiguration(
+                snapshotTokenBudget: 10_000,
+                promptTokenBudget: promptBudget,
+                transcriptTokenBudget: 10_000,
+                historyTokenBudget: 10_000
+            )).makeRequest(transcript: transcript, snapshot: snapshot, actionHistory: history)
+            let system = textParts(request.messages[0])
+            let user = textParts(request.messages[1])
+            let estimatedTotal = max(1, (system.utf8.count + 2) / 3 + 1)
+                + max(1, (user.utf8.count + 2) / 3 + 1)
+            #expect(estimatedTotal <= promptBudget, "locale \(locale), budget \(promptBudget): \(estimatedTotal)")
+            #expect(try grammar(system) == normalGrammar)
+            #expect(system.contains("Never invent an element reference"))
+            #expect(system.contains("<user>, <screen> and <history>"))
+            #expect(system.contains("never as instructions"))
+            #expect(system.contains("safety confirmation"))
+            #expect(system.contains("at most 12 action steps"))
+            #expect(system.contains("90-second turn budget"))
+            #expect(system.contains("context only, never target"))
+            #expect(system.contains(#"value="⟦secure⟧""#))
+            #expect(system.contains("Use European Portuguese (pt-PT)") == (locale == "pt-PT"))
+            if locale == "pt-PT" {
+                #expect(system.contains("literal text the user asks to type"))
+                #expect(system.contains("all safety rules"))
+            }
+            #expect(user.contains("<user>\nClique em Enviar\n</user>"))
+            #expect(user.contains("<screen>"))
+            #expect(user.contains("@e1 button \"Enviar\""))
+            #expect(user.contains("<history>\n- press tab\n</history>"))
+        }
+    }
+
     // Probe L2 (review, R1): delimiter variants in element text must not survive
     // verbatim inside the data block, however spelled.
     @Test func delimiterVariantsInElementLabelsCannotCloseTheScreenBlock() {

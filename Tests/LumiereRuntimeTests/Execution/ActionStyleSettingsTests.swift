@@ -33,10 +33,12 @@ struct ActionStyleSettingsTests {
 
         for mode in TypingMode.allCases {
             TypingSettings(mode: mode).save(to: defaults)
+            materializeLinuxFixtureDefaults(defaults)
             #expect(TypingSettings.load(from: defaults).mode == mode)
         }
         for visibility in ActionVisibility.allCases {
             ActionVisibilitySettings(visibility: visibility).save(to: defaults)
+            materializeLinuxFixtureDefaults(defaults)
             #expect(ActionVisibilitySettings.load(from: defaults).visibility == visibility)
         }
     }
@@ -46,8 +48,10 @@ struct ActionStyleSettingsTests {
         defer { cleanup() }
 
         TypingSettings(mode: .paste).save(to: defaults)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(ActionStyle.load(from: defaults) == ActionStyle(typingMode: .paste, visibility: .foreground))
         ActionVisibilitySettings(visibility: .background).save(to: defaults)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(ActionStyle.load(from: defaults) == ActionStyle(typingMode: .paste, visibility: .background))
     }
 
@@ -56,7 +60,9 @@ struct ActionStyleSettingsTests {
         defer { cleanup() }
 
         TypingSettings(mode: .paste).save(to: defaults)
+        materializeLinuxFixtureDefaults(defaults)
         ActionVisibilitySettings(visibility: .background).save(to: defaults)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(defaults.string(forKey: "Lumiere.typingMode") == "paste")
         #expect(defaults.string(forKey: "Lumiere.actionVisibility") == "background")
     }
@@ -66,12 +72,16 @@ struct ActionStyleSettingsTests {
         defer { cleanup() }
 
         defaults.set("typewriter", forKey: "Lumiere.typingMode")
+        materializeLinuxFixtureDefaults(defaults)
         defaults.set("sideways", forKey: "Lumiere.actionVisibility")
+        materializeLinuxFixtureDefaults(defaults)
         #expect(TypingSettings.load(from: defaults).mode == .fastTyping)
         #expect(ActionVisibilitySettings.load(from: defaults).visibility == .foreground)
 
         defaults.set(true, forKey: "Lumiere.typingMode")
+        materializeLinuxFixtureDefaults(defaults)
         defaults.set(3, forKey: "Lumiere.actionVisibility")
+        materializeLinuxFixtureDefaults(defaults)
         #expect(TypingSettings.load(from: defaults).mode == .fastTyping)
         #expect(ActionVisibilitySettings.load(from: defaults).visibility == .foreground)
     }

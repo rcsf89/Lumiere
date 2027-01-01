@@ -116,7 +116,9 @@ struct JevOnlyRoutingTests {
 
     @Test func aConnectedTextModelIsNeverBypassed() async throws {
         let jev = JevOnlyFixtures.jev(picks: "lofi hip hop radio")
-        let router = engine(jev: jev, generator: ForbiddenGenerator(), jevOnly: true)
+        var router = engine(jev: jev, generator: ForbiddenGenerator(), jevOnly: true)
+        // This model fills its entire answer synchronously; the test only checks provider selection.
+        router.textModelWaitClock = ManualWaitClock().waitClock
         let transcript = JevOnlyFixtures.transcript(Self.request)
         let context = RoutingContext(snapshot: JevOnlyFixtures.resultsPage(), iteration: 1, sessionOpen: true)
         let stream = try #require(try await router.continuePlanner(transcript: transcript, context: context))

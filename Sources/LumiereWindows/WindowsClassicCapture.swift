@@ -46,7 +46,8 @@ public final class WindowsClassicCapture: Sendable {
             func readCoverage() async throws -> Set<Rect> {
                 try checkScope()
                 let tree = try await reader.snapshot(AccessibilityQuery(app: app, maxElements: 400, maxDepth: 12,
-                    interactiveOnly: false, includeOffscreen: true), selectedWindow: observation.token)
+                    interactiveOnly: false, includeOffscreen: true), selectedWindow: observation.token, readAllowed: nil,
+                    includePrivacyMaskEvidence: true)
                 try checkScope()
                 return try Self.verifiedCoverage(tree, window: observation, agent: agent)
             }
@@ -54,7 +55,7 @@ public final class WindowsClassicCapture: Sendable {
             let before = try await readCoverage()
             try checkScope()
             var frame = try screen.captureWindow(pid: app.pid, maxDimension: configuration.maxDimension,
-                                                 format: configuration.format, maskRects: Array(before), observation: observation)
+                                                 format: configuration.format, maskRects: Array(before), observation: observation, verifyPermit: checkScope)
             try checkScope()
             // Keep the classic action tree limited to interactive on-screen elements; it is
             // not the full tree used to check redaction coverage and is never read across the desktop.

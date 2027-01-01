@@ -151,7 +151,7 @@ struct MultiStepRequestTests {
         ])
         let router = TurnRouterEngine(
             fastPath: FastPathEngine(appResolver: catalog()), decisionProvider: jev(), generator: generator
-        )
+        ).usingImmediateFixtureModelClock()
         let decision = try await router.route(
             transcript: typed(Self.request), snapshot: RoutingFixtures.snapshot(named: "notes-editor"),
             screenImage: nil, context: RouterSessionContext(sessionOpen: true), speculated: nil

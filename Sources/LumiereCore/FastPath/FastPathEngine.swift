@@ -41,6 +41,13 @@ public struct FastPathEngine: Sendable {
                 originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: body))
     }
 
+    /// Exact, complete folder phrase from the final local request only.
+    /// No repeat-history action, app resolver, raw token or model participates.
+    public func explicitKnownFolder(in transcript: Transcript) -> KnownSystemFolder? {
+        guard transcript.isFinal else { return nil }
+        return grammar.explicitKnownFolder(words: body(of: transcript).words)
+    }
+
     /// What a request with no site asks to search on the web, in the person's own words; nil for any other request, and
     /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search.
     public func webSearchQuery(in transcript: Transcript) -> String? {

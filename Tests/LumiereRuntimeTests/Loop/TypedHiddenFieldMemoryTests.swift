@@ -101,7 +101,7 @@ struct TypedHiddenFieldMemoryTests {
             return [.textDelta(seesItsText ? "done\n" : "type \"Arroz\\nFeijão\\nCafé\"\n"),
                     .finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 8, total: .zero))]
         }])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: planner)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: planner).usingImmediateFixtureModelClock()
         let executor = FakeStepExecutor(customHandler: { ActionExecutionResult(step: $0, outcome: .success, duration: .zero) })
         let coordinator = SessionCoordinator(
             dependencies: .init(

@@ -6,6 +6,9 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
     case portuguesePortugal
     case portuguese // Existing stored preference: Brazilian Portuguese.
     case english
+    #if os(Windows)
+    case spanish, french, german, japanese, chinese
+    #endif
 
     // Only the application's own preference key is read. Do not import another
     // application's stored voice or change an existing explicit choice.
@@ -29,9 +32,46 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
             .lowercased().replacingOccurrences(of: "_", with: "-") {
         case "pt-pt", "pt-latn-pt": return .portuguesePortugal
         case "pt-br", "pt-latn-br": return .portuguese
+        #if os(Windows)
+        case "en", "en-us": return .english
+        case "es", "es-es": return .spanish
+        case "fr", "fr-fr": return .french
+        case "de", "de-de": return .german
+        case "ja", "ja-jp": return .japanese
+        case "zh", "zh-cn", "zh-hans", "zh-hans-cn": return .chinese
+        #endif
         default: return .automatic
         }
     }
+
+    #if os(Windows)
+    /// Automatic local recognition follows the ordered system languages.
+    /// Neither the UI preference nor the country used for date formatting
+    /// should turn a French request into a Portuguese one.
+    public func localRecognitionLocale(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        guard self == .automatic else { return locale() }
+        for tag in preferredLanguages {
+            let parts = tag.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" })
+            guard let primary = parts.first else { continue }
+            switch primary {
+            case "pt":
+                let core = parts.dropFirst().prefix(while: { $0.count != 1 })
+                // Keep an explicit Brazilian variant unsupported by this engine.
+                if core.contains("br") { return "pt-BR" }
+                if let region = core.first(where: { $0.count == 2 }), region != "pt" { continue }
+                return "pt-PT"
+            case "en": return "en-US"
+            case "es": return "es-ES"
+            case "fr": return "fr-FR"
+            case "de": return "de-DE"
+            case "ja": return "ja-JP"
+            case "zh": return "zh-CN"
+            default: continue
+            }
+        }
+        return "pt-PT"
+    }
+    #endif
 
     /// The locale for recognition and for the voice right now.
     public static func currentLocale(in defaults: UserDefaults = .standard) -> String {
@@ -46,6 +86,13 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .portuguesePortugal: return "pt-PT"
         case .portuguese: return "pt-BR"
+        #if os(Windows)
+        case .spanish: return "es-ES"
+        case .french: return "fr-FR"
+        case .german: return "de-DE"
+        case .japanese: return "ja-JP"
+        case .chinese: return "zh-CN"
+        #endif
         case .english: return "en-US"
         case .automatic:
             let country = region?.uppercased()
@@ -86,6 +133,13 @@ public enum SpeechLanguage: String, CaseIterable, Hashable, Sendable {
         case .automatic: appText("Automático", "Automatic", preferredLanguages: preferredLanguages)
         case .portuguesePortugal: "Português (Portugal)"
         case .portuguese: "Português (Brasil)"
+        #if os(Windows)
+        case .spanish: "Español"
+        case .french: "Français"
+        case .german: "Deutsch"
+        case .japanese: "日本語"
+        case .chinese: "简体中文"
+        #endif
         case .english: "English"
         }
     }

@@ -36,7 +36,7 @@ struct ShortcutSpeculationTests {
     ) -> Session {
         let generator = ScriptedPlanner(answers)
         let log = SpeculationLog(), lines = SpeculationLines()
-        var engine = TurnRouterEngine(decisionProvider: decision, generator: generator, plannerSpeculationEnabled: true)
+        var engine = TurnRouterEngine(decisionProvider: decision, generator: generator, plannerSpeculationEnabled: true).usingImmediateFixtureModelClock()
         engine.onSpeculation = { log.append($0) }
         let executor = FakeStepExecutor(), gate = FakeStepGate()
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(

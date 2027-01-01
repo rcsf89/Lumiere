@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import LumiereCore
 import LumiereProviders
 @testable import LumiereWindows
 
@@ -84,6 +85,88 @@ struct WindowsLocalSpeechEngineTests {
         r = WindowsLocalSpeechEngine.resolve(savedRaw: nil, whisperEligible: false, transducerRuntime: true)
         #expect(r.selected == .whisper && !r.selectedAvailable && r.parakeetAvailable)
     }
+    @Test func unavailableEngineReasonsKeepTheExactSelection() {
+        func reason(_ raw: String, base: Bool = true, whisper: Bool = true, transducer: Bool = false) -> VoiceInputFailureReason {
+            WindowsLocalSpeechEngine.unavailableReason(raw: raw, baseSelected: base,
+                whisperCompiled: whisper, transducerCompiled: transducer)
+        }
+        #expect(reason("unknown") == .selectionInvalid)
+        #expect(reason("whisper", base: false) == .selectionInvalid)
+        #expect(reason("whisper", whisper: false) == .engineMissing)
+        #expect(reason("whisper") == .modelUnavailable)
+        #expect(reason("parakeet-v3") == .engineMissing)
+        #expect(reason("fluid-speech-pro", transducer: true) == .modelUnavailable)
+    }
+
+    @Test func regionalDualDefaultRequiresEligibleEditionAndNoPriorChoice() {
+        func resolve(_ raw: String?, _ dual: Bool, legacy: Bool = false) -> WindowsLocalSpeechEngine.Resolution {
+            WindowsLocalSpeechEngine.resolve(savedRaw: raw, whisperEligible: false,
+                transducerRuntime: false, dualAvailable: dual, hasLegacyWhisperChoice: legacy)
+        }
+        #expect(resolve(nil, true).selected == .regionalDual)
+        #expect(resolve(nil, true).selectedAvailable)
+        #expect(resolve(nil, false).selected == .whisper)
+        #expect(resolve(nil, true, legacy: true).selected == .whisper)
+        #expect(resolve("whisper", true).selected == .whisper)
+        #expect(resolve("parakeet-v3", true).selected == .parakeet)
+        #expect(resolve("fluid-speech-pro", true).selected == .fluid)
+        #expect(resolve("unknown", true).selected == nil)
+        #expect(resolve("regional-dual", false).selected == .regionalDual)
+        #expect(!resolve("regional-dual", false).selectedAvailable)
+        #expect(WindowsLocalSpeechEngine.unavailableReason(raw: "regional-dual", baseSelected: true,
+            whisperCompiled: true, transducerCompiled: true) == .modelUnavailable)
+        let absent = WindowsLocalSpeechPreflight.classify(raw: "regional-dual", baseSelected: true,
+            whisperCompiled: true, manifestAndSizeEligible: true, transducerCompiled: true, dualAvailable: false)
+        let eligible = WindowsLocalSpeechPreflight.classify(raw: "regional-dual", baseSelected: false,
+            whisperCompiled: false, manifestAndSizeEligible: false, transducerCompiled: false, dualAvailable: true)
+        #expect(absent == "missing-or-unapproved-resources")
+        #expect(eligible == "eligible-pending-weight-verification")
+    }
+
+    @Test func regionalDualUsesOnlyPreparedExactLocalesAndRefusesMissingModels() async throws {
+        struct MarkerSession: WindowsRegionalDualSession {
+            let locale: LocalSpeechLocale
+            func transcribe(pcm16: Data) throws -> String { locale.rawValue }
+        }
+        let decoder = WindowsRegionalDualDecoder(openSession: { MarkerSession(locale: $0) })
+        let provider = OfflinePortugalSpeechProvider(decoder: decoder)
+        let format = OfflinePortugalSpeechProvider.format
+        #expect(await provider.supportedLocales() == LocalSpeechLocale.allCases.map { $0.rawValue })
+        await #expect(throws: VoiceInputFailureReason.languageUnsupported.error) { try await decoder.prepare() }
+        for language in LocalSpeechLocale.allCases {
+            let session = try await provider.makeSession(locale: language.rawValue, format: format)
+            let pcm = Data([1, 0, 2, 0])
+            try await session.append(AudioChunk(format: format, data: pcm, hostTimeNanos: 0))
+            try await session.finishInput()
+            var results = session.transcripts.makeAsyncIterator()
+            let final = try await results.next()
+            #expect(final?.text == language.rawValue && final?.locale == language.rawValue && final?.isFinal == true)
+            await session.cancel()
+            let other: LocalSpeechLocale = language == .portugal ? .japanese : .portugal
+            await #expect(throws: VoiceInputFailureReason.modelPreparationFailed.error) {
+                _ = try await decoder.transcribe(pcm16: pcm, language: other)
+            }
+        }
+        await #expect(throws: VoiceInputFailureReason.languageUnsupported.error) {
+            _ = try await provider.makeSession(locale: "pt-BR", format: format)
+        }
+
+        let missing = WindowsRegionalDualDecoder(openSession: { locale in
+            guard locale != .japanese else { throw VoiceInputFailureReason.modelUnavailable.error }
+            return MarkerSession(locale: locale)
+        })
+        try await missing.prepare(language: .english)
+        await #expect(throws: VoiceInputFailureReason.modelUnavailable.error) {
+            try await missing.prepare(language: .japanese)
+        }
+        await #expect(throws: VoiceInputFailureReason.modelPreparationFailed.error) {
+            _ = try await missing.transcribe(pcm16: Data([1, 0]), language: .english)
+        }
+        await #expect(throws: VoiceInputFailureReason.modelPreparationFailed.error) {
+            _ = try await missing.transcribe(pcm16: Data([1, 0]), language: .japanese)
+        }
+    }
+
     @Test func reviewedBuildRequiredForTransducers() {
         for id in ["parakeet-v3", "fluid-speech-pro"] {
             let engine = WindowsLocalSpeechEngine.decoder(whisper: Placeholder(), raw: id)

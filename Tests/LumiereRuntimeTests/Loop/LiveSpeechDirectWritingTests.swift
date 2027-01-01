@@ -151,7 +151,7 @@ struct LiveSpeechDirectWritingTests {
             + [.finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 12, total: .zero))]
         // The planner, if it is ever called, answers nothing executable.
         let generator = FakeGeneratorProvider(rules: [{ isWritingRequest($0) ? writing : [.textDelta("done\n")] }])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator).usingImmediateFixtureModelClock()
         let executor = FakeStepExecutor(customHandler: { ActionExecutionResult(step: $0, outcome: .success, duration: .zero) })
         let bus = EventBus()
         let lines = Lines()

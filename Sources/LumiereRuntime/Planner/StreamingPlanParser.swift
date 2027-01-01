@@ -97,32 +97,7 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     }
 }
 
-/// The screen image a planner request carried, and the part of the screen it shows.
-///
-/// The text model sees the screen only in this image, so an `X,Y` it writes is a pixel of the image, never a
-/// point of the screen. This is the single place where such a pixel becomes a global point (contratos.md §1); the
-/// decision model's boxes are normalized and have their own (`DecisionBatchBuilder.globalPoint`).
-///
-/// Both sides must come from the same observation. The scale is the frame's size over the image's, per axis, so a
-/// Retina display, a reduced image, a display left of or above the main one (negative origin) and an image of one
-/// window need no case of their own.
-public struct PlannerScreenImage: Hashable, Sendable {
-    public let pixelWidth: Int
-    public let pixelHeight: Int
-    /// Global display points the image covers (`ScreenFrame.frameInPoints`).
-    public let frameInPoints: Rect
-
-    /// Nil when a pixel of this image cannot be placed on the screen: a side with no size, or not finite.
-    public init?(pixelWidth: Int, pixelHeight: Int, frameInPoints: Rect) {
-        guard pixelWidth > 0, pixelHeight > 0,
-              frameInPoints.origin.x.isFinite, frameInPoints.origin.y.isFinite,
-              frameInPoints.size.width.isFinite, frameInPoints.size.height.isFinite,
-              frameInPoints.size.width > 0, frameInPoints.size.height > 0 else { return nil }
-        self.pixelWidth = pixelWidth
-        self.pixelHeight = pixelHeight
-        self.frameInPoints = frameInPoints
-    }
-
+extension PlannerScreenImage {
     /// The image `request` really carries, placed at `frameInPoints`; nil when it carries none (a text model that
     /// takes no images) or its place is unknown.
     init?(in request: GenerationRequest, frameInPoints: Rect?) {
@@ -135,16 +110,6 @@ public struct PlannerScreenImage: Hashable, Sendable {
             for case let .image(image) in message.content.reversed() { return image }
         }
         return nil
-    }
-
-    /// The global point shown at `pixel`; nil when `pixel` is not in the image. The far edges are out: they are the
-    /// first point of whatever lies beyond the frame, which may be another display.
-    public func globalPoint(atPixel pixel: Point) -> Point? {
-        guard pixel.x >= 0, pixel.y >= 0, pixel.x < Double(pixelWidth), pixel.y < Double(pixelHeight) else { return nil }
-        return Point(
-            x: frameInPoints.minX + pixel.x / Double(pixelWidth) * frameInPoints.size.width,
-            y: frameInPoints.minY + pixel.y / Double(pixelHeight) * frameInPoints.size.height
-        )
     }
 }
 
@@ -375,6 +340,16 @@ struct PlannerStreamCore {
     private var notedFact = false
     /// The part of the open answer already handed over.
     private var answeredSoFar = ""
+    // Only intermediate cumulative snapshots are optional. Without a separate
+    // budget, 65k one-byte deltas can queue ~2 GiB of repeated answer text
+    // despite the existing 64 KiB line limit. Final answer/control is parsed
+    // and delivered exactly as before, independent of this presentation budget.
+    static let maximumPreviewAttempts = 128
+    static let maximumPreviewBytes = 512 * 1024
+    private var previewAttempts = 0
+    private var previewBytesRemaining = Self.maximumPreviewBytes
+    private var lastPreviewAttemptOffset = 0
+    private var lastPreviewRawBytes = 0
 
     init(
         snapshot: AccessibilitySnapshot,
@@ -428,16 +403,35 @@ struct PlannerStreamCore {
 
     /// The answer is shown while the model writes it, so its line is read before it ends.
     private mutating func readOpenAnswer(into batch: inout PlannerParseBatch) {
-        // Looked at in bytes first: a long text to type also comes in pieces, and is not read again at each one.
+        // Keep the first few deltas immediately visible. Thereafter sample at
+        // increasing byte intervals *before* rebuilding a cumulative String,
+        // even for malformed/empty answers that produce no preview. No timer
+        // or additional task survives the stream; the final answer is lossless.
+        guard previewAttempts < Self.maximumPreviewAttempts, previewBytesRemaining > 0 else { return }
+        if previewAttempts >= 8,
+           totalOutputBytes - lastPreviewAttemptOffset < max(64, lastPreviewRawBytes / 8) { return }
+        let rawBytes = openQuotedBytes + (buffer.count - drainOffset)
+        guard rawBytes <= Self.maximumPreviewBytes else { return }
+        // Look at a bounded prefix first. Very long indentation need not have
+        // a preview, but is still processed by the ordinary final line parser.
         let start = openQuotedLines.first.map { Array($0.utf8.prefix(6)) }
-            ?? Array(buffer[drainOffset...].drop { $0 == 0x20 || $0 == 0x09 }.prefix(6))
+            ?? Array(buffer[drainOffset...].prefix(1024).drop { $0 == 0x20 || $0 == 0x09 }.prefix(6))
         guard start.count == 6, String(decoding: start, as: UTF8.self).lowercased() == "answer" else { return }
+        previewAttempts += 1
+        lastPreviewAttemptOffset = totalOutputBytes
+        lastPreviewRawBytes = rawBytes
         var written = String(decoding: buffer[drainOffset...], as: UTF8.self)
         // A character cut in the middle, between two pieces of the stream, waits for the rest of it.
         while written.last == "\u{FFFD}" { written.removeLast() }
         let line = (openQuotedLines + [written]).joined(separator: "\n")
         guard let text = Self.answerText(in: line.trimmingCharacters(in: .whitespacesAndNewlines), isWhole: false),
               !text.isEmpty, text != answeredSoFar else { return }
+        let bytes = text.utf8.count
+        guard bytes <= previewBytesRemaining else {
+            previewBytesRemaining = 0
+            return
+        }
+        previewBytesRemaining -= bytes
         answeredSoFar = text
         batch.steps.append(.answering(PlannerAnswer(text: text, readsScreen: !notedFact)))
     }

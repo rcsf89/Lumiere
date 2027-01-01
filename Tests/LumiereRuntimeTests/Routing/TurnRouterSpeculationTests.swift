@@ -239,7 +239,7 @@ struct TurnRouterSpeculationTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "fake", total: .zero)),
         ])
-        let router = TurnRouterEngine(generator: generator)
+        let router = TurnRouterEngine(generator: generator).usingImmediateFixtureModelClock()
         let ctx = RouterSessionContext(sessionOpen: true)
         let specResult = router.speculate(
             partial: RoutingFixtures.transcript("organiza minha caixa de entra", final: false),

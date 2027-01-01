@@ -32,36 +32,80 @@ public protocol OfflinePortugalDecoder: Sendable {
     func transcribe(pcm16: Data) async throws -> String
 }
 
+public enum LocalSpeechLocale: String, CaseIterable, Sendable {
+    case portugal = "pt-PT", english = "en-US", spanish = "es-ES", french = "fr-FR"
+    case german = "de-DE", japanese = "ja-JP", chinese = "zh-CN"
+
+    public init?(tag: String) {
+        let tag = tag.replacingOccurrences(of: "_", with: "-").lowercased()
+        guard let value = Self.allCases.first(where: { $0.rawValue.lowercased() == tag }) else { return nil }
+        self = value
+    }
+}
+
+public protocol MultilingualLocalDecoder: OfflinePortugalDecoder {
+    /// Prepare the exact requested language before any audio input is opened.
+    /// Engines with language-specific models must override this requirement.
+    func prepare(language: LocalSpeechLocale) async throws
+    func transcribe(pcm16: Data, language: LocalSpeechLocale) async throws -> String
+}
+
+public extension MultilingualLocalDecoder {
+    // A single multilingual model (e.g. the approved Whisper model) can
+    // retain its existing preparation behavior. No locale is substituted.
+    func prepare(language: LocalSpeechLocale) async throws { try await prepare() }
+}
+
 /// This recognizer cannot substitute a different language or fall back to a hosted provider.
 public struct OfflinePortugalSpeechProvider: SpeechToTextProvider {
     public let id = ProviderID(rawValue: "lumiere-offline-pt-PT")
     public let kind: ProviderKind = .speechToText
-    public let displayName = "Reconhecimento local em português de Portugal"
+    public let displayName = "Reconhecimento de fala local"
     public let capabilities: Set<Capability> = [.speechToText, .audioInput]
     public static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
     /// 30 seconds; audio is held only in memory. Refuse an overlong request rather than act on a fragment.
     static let maxBytes = 30 * 16_000 * 2
     private let decoder: (any OfflinePortugalDecoder)?
+    private let unavailableReason: VoiceInputFailureReason?
 
-    public init(decoder: (any OfflinePortugalDecoder)? = nil) { self.decoder = decoder }
+    public init(decoder: (any OfflinePortugalDecoder)? = nil, unavailableReason: VoiceInputFailureReason? = nil) {
+        self.decoder = decoder
+        self.unavailableReason = unavailableReason
+    }
 
-    public func supportedLocales() async -> [String] { decoder == nil ? [] : ["pt-PT"] }
+    public func supportedLocales() async -> [String] { decoder is any MultilingualLocalDecoder ? LocalSpeechLocale.allCases.map { $0.rawValue } : (decoder == nil ? [] : ["pt-PT"]) }
 
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        guard locale.replacingOccurrences(of: "_", with: "-").lowercased() == "pt-pt" else {
-            throw LumiereError.unsupported("Este reconhecedor local aceita apenas português de Portugal.")
+        guard let language = LocalSpeechLocale(tag: locale) else {
+            throw VoiceInputFailureReason.languageUnsupported.error
         }
         guard format == Self.format else {
             throw LumiereError.invalidInput("A voz local requer PCM16 mono a 16 kHz.")
         }
         guard let decoder else {
-            throw LumiereError.providerUnavailable("Não está configurado um motor de voz local para português de Portugal. Podes escrever.")
+            throw (unavailableReason ?? .modelUnavailable).error
+        }
+        guard language == .portugal || decoder is any MultilingualLocalDecoder else {
+            throw VoiceInputFailureReason.languageUnsupported.error
         }
         // VoicePipeline creates the session BEFORE opening the microphone.
-        do { try Task.checkCancellation(); try await decoder.prepare(); try Task.checkCancellation() }
+        do {
+            try Task.checkCancellation()
+            try await SpeechDeadline.run(.seconds(20)) {
+                if let multilingual = decoder as? any MultilingualLocalDecoder {
+                    try await multilingual.prepare(language: language)
+                } else {
+                    try await decoder.prepare()
+                }
+            }
+            try Task.checkCancellation()
+        }
         catch is CancellationError { throw CancellationError() }
-        catch { throw LumiereError.providerUnavailable("O motor de voz local não está disponível. Podes escrever.") }
-        return OfflinePortugalSession(decoder: decoder, providerID: id.rawValue)
+        catch {
+            // Retain only closed app-owned reasons, never a decoder diagnostic.
+            throw (VoiceInputFailureReason.recognize(error) ?? .modelPreparationFailed).error
+        }
+        return OfflinePortugalSession(decoder: decoder, providerID: id.rawValue, language: language)
     }
 }
 
@@ -75,7 +119,10 @@ private actor OfflinePortugalSession: SpeechToTextSession {
     private var closed = false
     private var inFlight: Task<String, Error>?
 
-    init(decoder: any OfflinePortugalDecoder, providerID: String) {
+    private let language: LocalSpeechLocale
+
+    init(decoder: any OfflinePortugalDecoder, providerID: String, language: LocalSpeechLocale) {
+        self.language = language
         self.decoder = decoder
         self.providerID = providerID
         let pair = AsyncThrowingStream<Transcript, Error>.makeStream(bufferingPolicy: .bufferingOldest(2))
@@ -111,12 +158,17 @@ private actor OfflinePortugalSession: SpeechToTextSession {
         guard !closed else { throw LumiereError.cancelled }
         guard inFlight == nil else { throw LumiereError.invalidInput("A transcrição local ainda está em curso.") }
         guard !pcm.isEmpty, let startedAt = began else { return }
-        let audio = pcm, engine = decoder
+        let audio = pcm, engine = decoder, language = self.language
         pcm = Data()
         began = nil
         let task = Task {
             try Task.checkCancellation()
-            return try await engine.transcribe(pcm16: audio)
+            return try await SpeechDeadline.run(.seconds(40)) {
+                if let multilingual = engine as? any MultilingualLocalDecoder {
+                    return try await multilingual.transcribe(pcm16: audio, language: language)
+                }
+                return try await engine.transcribe(pcm16: audio)
+            }
         }
         inFlight = task
         defer { inFlight = nil }
@@ -130,7 +182,10 @@ private actor OfflinePortugalSession: SpeechToTextSession {
                 throw LumiereError.cancelled
             }
             // Third-party decoder errors may contain a model path or transcript; do not propagate them.
-            let failure = LumiereError.providerUnavailable("O reconhecimento local falhou. Não foi enviado áudio para outro serviço.")
+            let deadline = (error as? LumiereError) == .timeout ||
+                (error as? LumiereError) == .providerUnavailable("voice-timeout")
+            let failure = (VoiceInputFailureReason.recognize(error) ??
+                (deadline ? .recognitionTimeout : .recognitionFailed)).error
             close(failure)
             throw failure
         }
@@ -142,7 +197,7 @@ private actor OfflinePortugalSession: SpeechToTextSession {
         }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
-        let final = Transcript(id: UUID(), text: words, isFinal: true, locale: "pt-PT",
+        let final = Transcript(id: UUID(), text: words, isFinal: true, locale: language.rawValue,
                                startedAt: startedAt, updatedAt: Date(), providerID: providerID)
         switch continuation.yield(final) {
         case .enqueued: return

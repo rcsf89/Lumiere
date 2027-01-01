@@ -102,13 +102,18 @@ struct UpdateFeedTests {
         let settings = UpdateSettings(defaults: defaults), now = Date()
         #expect(settings.automatic && settings.isDue(at: now))
         settings.lastCheck = now
+        materializeLinuxFixtureDefaults(defaults)
         #expect(!settings.isDue(at: now.addingTimeInterval(3_600)) && settings.isDue(at: now.addingTimeInterval(86_400)))
         #expect(settings.isDue(at: now.addingTimeInterval(-3_600)), "the clock went back")
         settings.automatic = false
+        materializeLinuxFixtureDefaults(defaults)
         settings.announced = AppVersionNumber("0.2.2")
+        materializeLinuxFixtureDefaults(defaults)
         settings.updatedTo = AppVersionNumber("0.2.2")
+        materializeLinuxFixtureDefaults(defaults)
         #expect(!UpdateSettings(defaults: defaults).automatic && UpdateSettings(defaults: defaults).announced?.patch == 2)
         settings.updatedTo = nil
+        materializeLinuxFixtureDefaults(defaults)
         #expect(UpdateSettings(defaults: defaults).updatedTo == nil)
     }
 }

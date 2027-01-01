@@ -38,7 +38,12 @@ final class ScriptedStopSession: SpeechToTextSession, @unchecked Sendable {
     /// The recognizer fails by itself.
     func die() { continuation.finish(throwing: LumiereError.providerUnavailable("recognizer")) }
 
-    func append(_ chunk: AudioChunk) async throws {}
+    private var latestAudio: UInt64?
+    var appendedThrough: UInt64? { lock.withLock { latestAudio } }
+
+    func append(_ chunk: AudioChunk) async throws {
+        lock.withLock { latestAudio = chunk.hostTimeNanos }
+    }
     func finishInput() async throws {
         let (text, times) = lock.withLock { () -> (String, [UInt64]?) in
             asked += 1

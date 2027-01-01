@@ -70,15 +70,17 @@ public enum ClaudeCodeEnvironment {
 public enum ClaudeCodeInstallState: Hashable, Sendable {
     /// No `claude` program was found.
     case notInstalled
-    /// `claude` exists but `claude auth status` says it is not signed in (or could not tell).
+    /// `claude` explicitly reports that it is not signed in.
     case notSignedIn(executable: URL)
+    /// The bounded command did not return a trustworthy status.
+    case unconfirmed(executable: URL)
     /// Signed in and ready to answer.
     case ready(executable: URL)
 
     public var executable: URL? {
         switch self {
         case .notInstalled: return nil
-        case let .notSignedIn(executable), let .ready(executable): return executable
+        case let .notSignedIn(executable), let .unconfirmed(executable), let .ready(executable): return executable
         }
     }
 }
@@ -144,25 +146,39 @@ public struct ClaudeCodeDiscovery: Sendable {
     /// Installed, signed in, or neither.
     public func state() async -> ClaudeCodeInstallState {
         guard let executable = await locate() else { return .notInstalled }
-        return await isSignedIn(executable) ? .ready(executable: executable) : .notSignedIn(executable: executable)
+        switch await signedInStatus(executable) {
+        case true?: return .ready(executable: executable)
+        case false?: return .notSignedIn(executable: executable)
+        case nil: return .unconfirmed(executable: executable)
+        }
     }
 
     /// `claude auth status --json`, run with the same clean environment as the generator; true only when it
     /// answers `"loggedIn": true`.
     public func isSignedIn(_ executable: URL) async -> Bool {
-        guard let result = await runner.run(
+        await signedInStatus(executable) == true
+    }
+
+    private func signedInStatus(_ executable: URL) async -> Bool? {
+        guard !Task.isCancelled, let result = await runner.run(
             executable: executable,
             arguments: ["auth", "status", "--json"],
             environment: ClaudeCodeEnvironment.child(from: environment, executable: executable),
             timeout: Self.commandTimeout
-        ) else { return false }
-        return Self.parseLoggedIn(result.output) ?? false
+        ), !Task.isCancelled, let loggedIn = Self.parseLoggedIn(result.output) else { return nil }
+        // The historical explicit sign-out receipt exits with 1 and false.
+        // Never allow a nonzero exit to claim a successful login.
+        if result.status == 0 { return loggedIn }
+        if result.status == 1, !loggedIn { return false }
+        return nil
     }
 
-    /// The `loggedIn` field of `auth status --json`; nil when the output is not that JSON. No other field is read.
+    /// Strict JSON boolean, never a bridgeable number or a string. Injected
+    /// command runners also have to pass the same metadata cap before decoding.
     static func parseLoggedIn(_ output: Data) -> Bool? {
-        guard let object = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any] else { return nil }
-        return object["loggedIn"] as? Bool
+        struct AuthStatus: Decodable { let loggedIn: Bool }
+        guard output.count <= ShortCommandOutputCollector.maximumResponseBytes else { return nil }
+        return (try? JSONDecoder().decode(AuthStatus.self, from: output))?.loggedIn
     }
 
 #if !os(Windows)
@@ -173,7 +189,8 @@ public struct ClaudeCodeDiscovery: Sendable {
             arguments: ["-l", "-c", "command -v claude"],
             environment: ClaudeCodeEnvironment.child(from: environment),
             timeout: Self.commandTimeout
-        ), result.status == 0 else { return nil }
+        ), result.status == 0, !Task.isCancelled,
+           result.output.count <= ShortCommandOutputCollector.maximumResponseBytes else { return nil }
         let path = String(decoding: result.output, as: UTF8.self)
             .split(whereSeparator: \.isNewline).last.map(String.init)?
             .trimmingCharacters(in: .whitespaces) ?? ""

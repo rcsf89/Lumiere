@@ -204,11 +204,54 @@ struct FirstChangeTests {
         #expect(ElementSigns(state: 0).changed(to: ElementSigns(state: 1)))
     }
 
-    @Test("a change heard before it can be seen ends the wait by itself", arguments: [AccessibilityChange.Kind.focusChanged, .windowCreated])
-    func heard(kind: AccessibilityChange.Kind) async throws {
+    @Test("a notification alone cannot prove a change", arguments: AccessibilityChange.Kind.allCases)
+    func notificationIsOnlyAWakeup(kind: AccessibilityChange.Kind) async throws {
         let (sign, spent) = try await sign(after: 40) { await $0.announce(kind) }
-        #expect(sign == (kind == .focusChanged ? .focus : .window))
-        #expect(spent < .milliseconds(100), "\(spent)")
+        #expect(sign == nil)
+        #expect(spent >= .milliseconds(450), "\(spent)")
+    }
+
+    @Test("a notification expedites a verified comparison but cannot dictate its result")
+    func actualTargetWinsOverNotificationKind() async throws {
+        let (sign, spent) = try await sign(after: 40) { stage in
+            stage.reader.change { $0.target?.isSelected = true }
+            await stage.announce(.windowCreated)
+        }
+        #expect(sign == .target)
+        #expect(spent < .milliseconds(150), "\(spent)")
+    }
+
+    @Test("protected sign requires the same native window, process and geometry")
+    func boundWindowFacts() {
+        let expected = WindowCaptureIdentity(pid: app.pid, token: 42, frame: frame)
+        var tree = AccessibilitySnapshot(app: app, windowTitle: "Principal", elements: [], capturedAt: Date())
+        #expect(ScreenLook.bound(to: expected, tree: tree) == nil)
+        for wrong in [WindowCaptureIdentity(pid: app.pid, token: 43, frame: frame),
+                      WindowCaptureIdentity(pid: before.pid, token: 42, frame: frame),
+                      WindowCaptureIdentity(pid: app.pid, token: 42, frame: otherFrame)] {
+            tree.windowCaptureIdentity = wrong
+            #expect(ScreenLook.bound(to: expected, tree: tree) == nil)
+        }
+        tree.windowCaptureIdentity = expected
+        #expect(ScreenLook.bound(to: expected, tree: tree)?.windowTitle == "Principal")
+    }
+
+    @Test("a new watch and the end of observation retire old action tokens without polling")
+    func replacedAndEndedWatchesCannotReport() async throws {
+        let stage = Stage(scene())
+        await stage.observer.beginActiveObservation()
+        _ = try await stage.time.run { try await stage.observer.currentDetailedObservation() }
+        let old = try #require(await stage.time.run { await stage.observer.watchBeforeAction(on: nil) })
+        let latest = try #require(await stage.time.run { await stage.observer.watchBeforeAction(on: nil) })
+        stage.reader.change { $0.title = "Alterado" }
+        let previousCount = stage.reader.questionCount
+        #expect(await stage.observer.firstChange(since: old) == nil)
+        #expect(stage.reader.questionCount == previousCount)
+        await stage.observer.endActiveObservation()
+        #expect(await stage.observer.firstChange(since: latest) == nil)
+        #expect(await stage.observer.watchBeforeAction(on: nil) == nil)
+        #expect(stage.reader.questionCount == previousCount)
+        await stage.observer.stop()
     }
 
     @Test("a click that changes nothing waits to the ceiling, whatever a clock on the page announces")

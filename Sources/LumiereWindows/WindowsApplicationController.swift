@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import WinSDK
 import LumiereCore
 import LumierePlatform
@@ -14,7 +15,7 @@ import CWinNative
 /// appended parameters. URLs are restricted to http/https/mailto: the
 /// gate's scheme policy was written for macOS handlers, and Windows notably
 /// offers `file:`, `ms-msdt:` and friends to ShellExecute.
-public final class WindowsApplicationController: ApplicationController, @unchecked Sendable {
+public final class WindowsApplicationController: ForegroundVerifiedApplicationController, @unchecked Sendable {
     /// A catalog-resolved application, ready to launch without arguments.
     public struct ResolvedApplication: Sendable {
         public var path: String
@@ -80,9 +81,9 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     /// The person's folders the grammar opens by name, by the shell's own names for them.
     static let systemFolders: [String: String] = {
         let spoken: [String: [String]] = [
-            "shell:Downloads": ["downloads", "download"],
+            "shell:Downloads": ["downloads", "download", "transferencias"],
             "shell:Personal": ["documentos", "documents"],
-            "shell:Desktop": ["mesa", "area de trabalho", "desktop"],
+            "shell:Desktop": ["mesa", "area de trabalho", "ambiente de trabalho", "desktop"],
             "shell:My Pictures": ["imagens", "fotos", "pictures"],
             "shell:AppsFolder": ["aplicativos", "aplicacoes", "apps", "applications"],
         ]
@@ -90,22 +91,220 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     }()
 
     public func open(application: String) async throws -> AppRef {
-        if Self.systemFolders.values.contains(application) {
-            try shellExecute(application)
-            var pid: DWORD = 0
-            if let shell = GetShellWindow() { _ = GetWindowThreadProcessId(shell, &pid) }
-            return processAppRef(pid: Int32(bitPattern: pid), fallbackName: "explorer")
+        try await openAndVerify(application: application).app
+    }
+
+    package func openAndVerify(application: String) async throws -> (app: AppRef, window: WindowCaptureIdentity) {
+        if KnownSystemFolder(rawValue: application) != nil {
+            // A raw shell token is never enough authority (including from the CLI
+            // planner). The local folder grammar uses the typed receipt route.
+            throw LumiereError.invalidInput("Known folders require an explicit local folder request")
         }
         guard let resolved = resolveApplication(application) else {
             throw LumiereError.invalidInput("Application is not a plain catalogued name: \(application)")
         }
-        if resolved.isShortcut {
-            try shellExecute(resolved.path)
-            let pid = try await Self.awaitNewPID()
-            return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
+        let target = resolved.isShortcut ? nativeString(lumiere_win_shortcut_target(resolved.path)) : resolved.path
+        try Task.checkCancellation()
+        if resolved.isShortcut { try shellExecute(resolved.path) }
+        else { _ = try launchExecutable(resolved.path) }
+        // Never retry after dispatch. The launcher PID may already be gone.
+        guard let target else { throw InputDispatchUncertainty.effectUnconfirmed }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var previous: WindowCaptureIdentity?
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            let current = Self.readForeground(target: target)
+            if let current, previous == current.identity {
+                return (AppRef(bundleID: applicationIdentity(ofPath: current.path),
+                              name: resolved.displayName, pid: current.identity.pid), current.identity)
+            }
+            previous = current?.identity
+            do { try await Task.sleep(for: .milliseconds(75)) } catch { break }
         }
-        let pid = try launchExecutable(resolved.path)
-        return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
+        throw InputDispatchUncertainty.effectUnconfirmed
+    }
+
+    static func matchesTarget(_ target: String, image: String) -> Bool {
+        let expected = target.lowercased(), actual = image.lowercased()
+        guard expected.hasSuffix(".exe"), expected.contains("\\"), !expected.contains("\\..\\"),
+              !actual.contains("\\..\\") else { return false }
+        if expected == actual { return !expected.hasSuffix("\\launcher.exe") }
+        // Opera's launcher can hand off to an existing browser. Accept only
+        // opera.exe within this installation, optionally in a version directory.
+        guard let separator = expected.lastIndex(of: "\\") else { return false }
+        let root = String(expected[..<separator])
+        guard let directory = root.split(separator: "\\").last,
+              ["opera", "opera gx", "opera stable"].contains(String(directory)),
+              ["launcher.exe", "opera.exe"].contains(String(expected[expected.index(after: separator)...])),
+              actual.hasPrefix(root + "\\") else { return false }
+        let parts = actual.dropFirst(root.count + 1).split(separator: "\\", omittingEmptySubsequences: false)
+        guard parts.last == "opera.exe" else { return false }
+        if parts.count == 1 { return true }
+        guard parts.count == 2 else { return false }
+        let version = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+        return version.count == 4 && version.allSatisfy { !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }
+    }
+
+    private static func readForeground(target: String) -> (identity: WindowCaptureIdentity, path: String)? {
+        guard let window = foregroundWindow(), window.pid > 0, window.isVisible,
+              let path = processExecutablePath(pid: window.pid), matchesTarget(target, image: path) else { return nil }
+        let identity = WindowCaptureIdentity(pid: window.pid, token: handleValue(window.handle), frame: window.frame)
+        guard isExactForegroundWindow(identity) else { return nil }
+        return (identity, path)
+    }
+
+    // MARK: - Independently verified known-folder navigation
+
+    private static let knownFolderReads = WindowsSnapshotReadLane()
+
+    private final class FolderProof: @unchecked Sendable {
+        let handle: UnsafeMutableRawPointer
+        init(_ handle: UnsafeMutableRawPointer) { self.handle = handle }
+        deinit { lumiere_win_known_folder_free(handle) }
+    }
+
+    private struct FolderStamp: Sendable {
+        let identity: WindowCaptureIdentity
+        let left: Int32
+        let top: Int32
+        let right: Int32
+        let bottom: Int32
+
+        static func current() -> Self? {
+            // Metadata only: do not ask for a title, tree or directory contents.
+            guard WindowsInteractiveDesktop.isCurrent(), let hwnd = GetForegroundWindow(),
+                  IsWindowVisible(hwnd), !IsIconic(hwnd), GetAncestor(hwnd, UINT(GA_ROOT)) == hwnd else { return nil }
+            var pid: DWORD = 0
+            var rect = RECT()
+            guard GetWindowThreadProcessId(hwnd, &pid) != 0, pid > 0, pid <= DWORD(Int32.max),
+                  GetWindowRect(hwnd, &rect), rect.right > rect.left, rect.bottom > rect.top else { return nil }
+            let identity = WindowCaptureIdentity(pid: Int32(pid), token: handleValue(hwnd),
+                frame: Rect(x: Double(rect.left), y: Double(rect.top),
+                            width: Double(rect.right) - Double(rect.left),
+                            height: Double(rect.bottom) - Double(rect.top)))
+            guard isExactForegroundWindow(identity) else { return nil }
+            return Self(identity: identity, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom)
+        }
+
+        // Wait for Explorer to become foreground without asking unrelated
+        // foreground windows or other Explorer frames for their locations.
+        var looksLikeExplorer: Bool {
+            guard isExactForegroundWindow(identity), let hwnd = GetForegroundWindow(),
+                  handleValue(hwnd) == identity.token else { return false }
+            var name = [WCHAR](repeating: 0, count: 128)
+            let count = name.withUnsafeMutableBufferPointer {
+                GetClassNameW(hwnd, $0.baseAddress, Int32($0.count))
+            }
+            guard count > 0, count < 127 else { return false }
+            let value = String(decoding: name.prefix(Int(count)), as: UTF16.self)
+            return value == "CabinetWClass" || value == "ExploreWClass"
+        }
+    }
+
+    private static func folderCode(_ folder: KnownSystemFolder) -> Int32? {
+        switch folder {
+        case .downloads: 0
+        case .documents: 1
+        case .desktop: 2
+        case .pictures: 3
+        case .applications: nil
+        }
+    }
+
+    private static func folderLocation(_ code: Int32) -> WindowsKnownFolderOpening.Location {
+        switch code {
+        case 1: .different
+        case 2: .requested
+        default: .unavailable
+        }
+    }
+
+    private static func validInitialFolderWindow(_ identity: WindowCaptureIdentity) -> Bool {
+        guard !Task.isCancelled, WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(identity) else { return false }
+        if let scope = ActionWindowContext.current { return scope.identity == identity }
+        // The user explicitly requested screenless navigation; the exact
+        // foreground metadata acquired for that request is still mandatory.
+        return true
+    }
+
+    fileprivate func open(knownFolder: KnownSystemFolder, lease: WindowsInputActionLease) async -> KnownFolderOpenResult {
+        guard let code = Self.folderCode(knownFolder) else { return .unsupported }
+        let readAdmission = lease.readFence()
+        return await WindowsKnownFolderOpening.run(folder: knownFolder,
+            admissionCurrent: { (try? lease.verify()) != nil }, prepare: { [self] in
+            try lease.verify()
+            try hostPolicy.validateActionWindow()
+            guard let stamp = FolderStamp.current(), Self.validInitialFolderWindow(stamp.identity) else {
+                throw InputDispatchRefusal.windowChanged
+            }
+            let prepared: WindowsKnownFolderOpening.Preparation<FolderProof> = try await Self.knownFolderReads.read { [readAdmission] in
+                // A takeover/lock can arrive between queuing the read and
+                // starting native COM. No stale read enters the provider.
+                guard readAdmission() else { throw CancellationError() }
+                var state: Int32 = 0
+                guard let handle = lumiere_win_known_folder_prepare(code, UInt(bitPattern: stamp.identity.token),
+                    stamp.identity.pid, stamp.left, stamp.top, stamp.right, stamp.bottom, &state) else {
+                    throw InputDispatchRefusal.windowChanged
+                }
+                return .init(proof: FolderProof(handle), initialWindow: stamp.identity, location: Self.folderLocation(state))
+            }
+            return prepared
+        }, validateInitial: { identity in
+            Self.validInitialFolderWindow(identity)
+        }, dispatchOnce: { [self] initial in
+            // No dispatch is ever performed by the bounded COM lane. A late
+            // read cannot issue any operation. Retest the original exact HWND
+            // at the actual existing host-policy boundary.
+            do { try hostPolicy.authorize(pointer: false) } catch { return .notSent }
+            var file = wideString(knownFolder.rawValue)
+            guard Self.validInitialFolderWindow(initial) else { return .notSent }
+            // Final synchronous one-way session and physical revision fence,
+            // after the possibly slow host/foreground verification.
+            do { try lease.verify() } catch { return .notSent }
+            let result = file.withUnsafeMutableBufferPointer { buffer in
+                ShellExecuteW(nil, nil, buffer.baseAddress, nil, nil, Int32(SW_SHOWNORMAL))
+            }
+            guard let result, Int(bitPattern: UnsafeRawPointer(result)) > 32 else { return .unknownAfterDispatch }
+            return .accepted
+        }, observeAfter: { proof in
+            // One shell request only. Wait for the active view and observe it
+            // read-only within a single overall budget. A timed-out lane is
+            // left occupied until its actual COM call ends; no worker queues.
+            let started = DispatchTime.now().uptimeNanoseconds
+            let budget: UInt64 = 3_000_000_000
+            for _ in 0..<12 {
+                try lease.verify()
+                try Task.checkCancellation()
+                try WindowsInteractiveDesktop.requireCurrent()
+                let elapsed = DispatchTime.now().uptimeNanoseconds - started
+                guard elapsed < budget else { return nil }
+                if let stamp = FolderStamp.current(), stamp.looksLikeExplorer {
+                    let milliseconds = Int(min(2_000, (budget - elapsed) / 1_000_000))
+                    guard milliseconds > 0 else { return nil }
+                    let answer = try await Self.knownFolderReads.read(within: .milliseconds(milliseconds)) { [readAdmission] in
+                        guard readAdmission() else { throw CancellationError() }
+                        return lumiere_win_known_folder_verify(UnsafeRawPointer(proof.handle), UInt(bitPattern: stamp.identity.token),
+                            stamp.identity.pid, stamp.left, stamp.top, stamp.right, stamp.bottom)
+                    }
+                    try lease.verify()
+                    guard DispatchTime.now().uptimeNanoseconds - started < budget,
+                          !Task.isCancelled, WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(stamp.identity)
+                    else { return nil }
+                    switch Self.folderLocation(answer) {
+                    case .unavailable: return nil
+                    case .requested:
+                        // Native proof established the actual Explorer process
+                        // and active view. No private path is put in AppRef.
+                        return .init(location: .requested, window: stamp.identity,
+                                     application: AppRef(bundleID: nil, name: "explorer", pid: stamp.identity.pid))
+                    case .different: break // still loading; observe only, never dispatch
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            return nil
+        }, validateObserved: { identity in
+            !Task.isCancelled && WindowsInteractiveDesktop.isCurrent() && isExactForegroundWindow(identity)
+        })
     }
 
     public func open(url: URL) async throws {
@@ -538,17 +737,30 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         }
     }
 
-    /// Best-effort pid for a shortcut launch: the pid of a window that
-    /// appeared shortly after launch, 0 when none is found in time.
-    private static func awaitNewPID() async throws -> Int32 {
-        let before = Set(collectWindows().map { $0.pid })
-        for _ in 0..<20 {
-            try await Task.sleep(nanoseconds: 100_000_000)
-            let foreground = foregroundWindow()
-            if let foreground, foreground.pid > 0, !before.contains(foreground.pid) {
-                return foreground.pid
-            }
-        }
-        return 0
+
+}
+
+
+/// The shared application catalog remains shared. Only the new typed
+/// one-shot route carries an exact per-session execution lease; generic
+/// application/URL behavior is unchanged by this narrowly scoped wrapper.
+struct WindowsKnownFolderSessionController: KnownFolderApplicationController, ForegroundVerifiedApplicationController, Sendable {
+    let base: WindowsApplicationController
+    let input: WindowsInputDriver
+
+    func open(knownFolder: KnownSystemFolder) async -> KnownFolderOpenResult {
+        guard knownFolder != .applications else { return .unsupported }
+        let lease: WindowsInputActionLease
+        do { lease = try input.borrowKnownFolderLease() } catch { return .notSent }
+        return await base.open(knownFolder: knownFolder, lease: lease)
     }
+
+    func openAndVerify(application: String) async throws -> (app: AppRef, window: WindowCaptureIdentity) {
+        try await base.openAndVerify(application: application)
+    }
+    func open(application: String) async throws -> AppRef { try await base.open(application: application) }
+    func open(url: URL) async throws { try await base.open(url: url) }
+    func open(url: URL, with application: AppRef) async throws { try await base.open(url: url, with: application) }
+    func activate(_ app: AppRef) async throws { try await base.activate(app) }
+    func runningApplications() async throws -> [AppRef] { try await base.runningApplications() }
 }

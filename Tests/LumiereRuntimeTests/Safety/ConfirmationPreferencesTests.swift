@@ -24,10 +24,13 @@ struct ConfirmationPreferencesTests {
         let store = UserDefaultsConfirmationPreferencesStore(defaults: defaults)
         #expect(store.load() == .default)
         defaults.set("not json", forKey: UserDefaultsConfirmationPreferencesStore.key)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(store.load() == .default)
         defaults.set(42, forKey: UserDefaultsConfirmationPreferencesStore.key)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(store.load() == .default)
         defaults.set(#"{"other":[]}"#, forKey: UserDefaultsConfirmationPreferencesStore.key)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(store.load() == .default)
     }
 
@@ -37,12 +40,14 @@ struct ConfirmationPreferencesTests {
         let store = UserDefaultsConfirmationPreferencesStore(defaults: defaults)
         let chosen = ConfirmationPreferences(asksBefore: [.sendOrPublish, .terminalAndSystemSettings])
         store.save(chosen)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(UserDefaultsConfirmationPreferencesStore.key == "confirmationPreferences")
         let raw = try #require(defaults.string(forKey: "confirmationPreferences"))
         #expect(raw == #"{"asksBefore":["sendOrPublish","terminalAndSystemSettings"]}"#)
         #expect(store.load() == chosen)
         // Nothing asked is a valid choice, not "unreadable".
         store.save(ConfirmationPreferences(asksBefore: []))
+        materializeLinuxFixtureDefaults(defaults)
         #expect(store.load().asksBefore.isEmpty)
     }
 
@@ -50,6 +55,7 @@ struct ConfirmationPreferencesTests {
         let (defaults, suite) = freshDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(#"{"asksBefore":["payOrBuy","somethingNew"]}"#, forKey: UserDefaultsConfirmationPreferencesStore.key)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(UserDefaultsConfirmationPreferencesStore(defaults: defaults).load().asksBefore == [.payOrBuy])
     }
 
@@ -180,21 +186,55 @@ struct ConfirmationPreferencesUnknownNamesTests {
 /// person's original words.
 @Suite("Request text across a voice confirmation")
 struct RequestTextAcrossConfirmationTests {
-    private func run(reply: String) async -> [String?] {
+    private enum FixtureError: Error { case expectedOriginalConfirmationWasNotPending }
+
+    /// The coordinator publishes this receipt after installing the pending confirmation.
+    /// The deadline is only a failure ceiling, never permission to send a shortcut reply.
+    private func observedConfirmation(
+        in events: AsyncStream<AgentEvent>, id: UUID, stepID: UUID,
+        timeout: Duration = SignalWait.onCI ? .seconds(60) : .seconds(30)
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await event in events {
+                    if case let .confirmationRequested(request) = event,
+                       request.id == id, request.step.id == stepID { return true }
+                }
+                return false
+            }
+            group.addTask { try? await Task.sleep(for: timeout); return false }
+            let result = await group.next() ?? false
+            group.cancelAll()
+            return result
+        }
+    }
+
+    private func run(reply: String) async throws -> [String?] {
         let first = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1),
                                           risk: .medium)
         let second = LoopTestFixtures.step(.press(try! KeyCombo(key: "w", modifiers: [.command])), risk: .medium)
+        let confirmationID = UUID()
         let gate = FakeStepGate { step, _ in
             guard step.id == first.id else { return .allow }
             return .confirm(
-                request: ConfirmationRequest(id: UUID(), summary: "Confirmar?", risk: .medium, step: step,
+                request: ConfirmationRequest(id: confirmationID, summary: "Confirmar?", risk: .medium, step: step,
                                              expiresAt: Date().addingTimeInterval(5)),
                 voiceConfirmationAllowed: true)
         }
         let router = FakeTurnRouter { _, _ in .local(steps: [first, second]) }
         let harness = LoopTestHarness(router: router, gate: gate, overlay: LoopFakeOverlay(confirmationBehavior: .hang))
-        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("responde a Ana e fecha a aba")) }
-        _ = await waitUntil { await harness.coordinator.hasPendingConfirmation }
+        let events = await harness.eventBus.subscribe()
+        let turn = Task {
+            guard !Task.isCancelled else { return }
+            await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("responde a Ana e fecha a aba"))
+        }
+        guard await observedConfirmation(in: events, id: confirmationID, stepID: first.id),
+              await harness.coordinator.hasPendingConfirmation else {
+            turn.cancel()
+            await harness.coordinator.stop()
+            await turn.value
+            throw FixtureError.expectedOriginalConfirmationWasNotPending
+        }
         var answer = LoopTestFixtures.transcript(reply)
         answer.origin = .shortcut
         await harness.coordinator.handleTranscript(answer)
@@ -205,16 +245,16 @@ struct RequestTextAcrossConfirmationTests {
         return texts
     }
 
-    @Test func afterSimTheNextStepKeepsTheOriginalRequest() async {
-        let texts = await run(reply: "sim")
+    @Test func afterSimTheNextStepKeepsTheOriginalRequest() async throws {
+        let texts = try await run(reply: "sim")
         #expect(texts.count == 2)
         #expect(texts.allSatisfy { $0 == "responde a Ana e fecha a aba" }, "\(texts)")
     }
 
-    @Test func afterNaoNoStepIsJudgedWithTheReply() async {
+    @Test func afterNaoNoStepIsJudgedWithTheReply() async throws {
         // A declined step drops the steps that depend on it (política §6.2), so here nothing else reaches the
         // gate; what does is still judged with the person's words, never with "não".
-        let texts = await run(reply: "não")
+        let texts = try await run(reply: "não")
         #expect(!texts.isEmpty)
         #expect(texts.allSatisfy { $0 == "responde a Ana e fecha a aba" }, "\(texts)")
     }

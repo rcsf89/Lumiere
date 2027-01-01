@@ -284,7 +284,7 @@ struct TargetVisibleRoutingTests {
         )
         let generator = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
         let said = visible > 0.5 ? "clica em Notas" : "clica em Viagens"
-        let routed = try await TurnRouterEngine(decisionProvider: decision, generator: generator).route(
+        let routed = try await TurnRouterEngine(decisionProvider: decision, generator: generator).usingImmediateFixtureModelClock().route(
             transcript: RoutingFixtures.transcript(said), snapshot: Self.notes, screenImage: image(),
             screenImageFrameInPoints: Self.screen, context: RouterSessionContext(sessionOpen: true), speculated: nil
         )

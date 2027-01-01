@@ -90,35 +90,59 @@ public struct TabSearch: Sendable {
     static let dismissLimit = Duration.milliseconds(200)
     static let menuTimeout = Duration.milliseconds(400)
 
+    /// Only the Windows tab-search surface asynchronously publishes an unfiltered
+    /// accessibility list before the browser updates it. Keep the existing default
+    /// for the other hosts.
+    public enum ResultListPolicy: Sendable { case standard, windows }
+    private let resultListPolicy: ResultListPolicy
+
     public var menu: any MenuCommandPressing
     public var surface: any TabSearchSurface
     public var onReport: (@Sendable (TabSearchReport) -> Void)?
     var clock: RouterClock = .continuous
 
     public init(menu: any MenuCommandPressing, surface: any TabSearchSurface,
+                resultListPolicy: ResultListPolicy = .standard,
                 onReport: (@Sendable (TabSearchReport) -> Void)? = nil) {
+        self.resultListPolicy = resultListPolicy
         self.menu = menu
         self.surface = surface
         self.onReport = onReport
     }
 
     /// Brings the tab that answers to `name` to the front, typing `query`. `closing`: the tab will be closed
-    /// after, so two different titles that answer alike are not chosen between.
+    /// after, so two distinct rows that answer alike are never chosen between, even if their titles match.
     /// `only`: the titles that may be chosen, when having the name in them is not enough.
     func run(name: [String], query: String, closing: Bool, in app: AppRef,
              only: (@Sendable (String) -> Bool)? = nil) async throws -> TabSearchReport {
         let started = clock.now()
         var report = TabSearchReport()
         var field: TabSearchFocus?
+        var ownerOfOpenedField = false
         do {
             report.end = try await search(name: name, query: query, closing: closing, in: app, only: only,
-                                          field: &field, report: &report)
+                                          field: &field, ownerOfOpenedField: &ownerOfOpenedField, report: &report)
         } catch {
-            if let field { await dismiss(field, in: app) }
+            // Windows must not detach a cleanup key from the cancelled/failed request.
+            if case .standard = resultListPolicy, let field { await dismiss(field, in: app) }
             throw error
         }
-        // Left open: nothing was chosen, the search could not be used, or Return did not take.
-        if let field, report.end != .switched { await dismiss(field, in: app) }
+        if let field, report.end != .switched {
+            switch resultListPolicy {
+            case .standard:
+                await dismiss(field, in: app)
+            case .windows:
+                // Only a positively identified field opened by this request, after
+                // a settled non-dispatch. Never send cleanup after Stop, uncertainty,
+                // to a pre-opened field, or to a recycled ID with another role.
+                if ownerOfOpenedField, [.notFound, .ambiguous, .alreadyInFront].contains(report.end),
+                   !Task.isCancelled, await holdsFocus(field, in: app), !Task.isCancelled,
+                   let escape = try? Self.key("escape") {
+                    // Once only: no detached work or fallback if dispatch is uncertain.
+                    try? await send(.press(escape))
+                }
+            }
+        }
         let spent = (clock.now() - started).components
         report.milliseconds = Int(spent.seconds * 1000 + spent.attoseconds / 1_000_000_000_000_000)
         onReport?(report)
@@ -126,7 +150,7 @@ public struct TabSearch: Sendable {
     }
 
     private func search(name: [String], query: String, closing: Bool, in app: AppRef, only: (@Sendable (String) -> Bool)?,
-                        field: inout TabSearchFocus?, report: inout TabSearchReport) async throws
+                        field: inout TabSearchFocus?, ownerOfOpenedField: inout Bool, report: inout TabSearchReport) async throws
         -> TabSearchReport.End {
         try Task.checkCancellation()
         guard await surface.isInFront(app) else { return .focusLost }
@@ -138,7 +162,12 @@ public struct TabSearch: Sendable {
         let wasOpen = before.map(Self.isSearchField) ?? false
         if !wasOpen {
             let pressed = await menu.pressMenuItem(titledAnyOf: Self.titles, in: app, timeout: Self.menuTimeout)
-            guard pressed != .notPressed else { return .noMenu }
+            if pressed == .notPressed { return .noMenu }
+            // Only confirmed dispatch admits discovery of a new field. A coincident
+            // search field after an unconfirmed/blocked command is not ours to type
+            // into or dismiss, and this result must not fall through to the planner.
+            guard pressed == .pressed else { return .unconfirmed }
+            ownerOfOpenedField = true
         }
 
         // The field that appeared after the press, and its list.
@@ -161,7 +190,11 @@ public struct TabSearch: Sendable {
             try await clock.sleep(Self.step)
         }
         guard let opened = field else {
-            // Something else took the focus: it is closed. Nothing moved: no Escape for whatever is in front.
+            // The Windows menu was pressed, but the field was never identified. An
+            // unrelated newly focused control is not ours to dismiss, and possible
+            // prior dispatch cannot authorize a planner fallback.
+            if case .windows = resultListPolicy { return .unconfirmed }
+            // Standard hosts retain their existing handling of an unrelated focus change.
             if other != nil, await surface.isInFront(app) { try await send(.press(Self.key("escape"))) }
             return .noField
         }
@@ -174,7 +207,12 @@ public struct TabSearch: Sendable {
             if wasOpen, !(await holdsFocus(opened, in: app)) { return .focusLost }
             try await send(.typeText(query))
 
-            guard let narrowed = try await settled(from: list, field: opened, in: app) else { return .focusLost }
+            let narrowed: [String]
+            switch try await settled(from: list, field: opened, in: app, name: name) {
+            case .rows(let rows): narrowed = rows
+            case .focusLost: return .focusLost
+            case .unsettled: return .unconfirmed
+            }
             report.rows = narrowed.count
             let scored = narrowed.map { only?($0) == false ? 0 : TabStrip.score(title: $0, name: name) }
             let best = scored.max() ?? 0
@@ -184,7 +222,8 @@ public struct TabSearch: Sendable {
             // A page that only mentions the name does not go before the one that has it.
             let index = answering.first { Self.isTitle(narrowed[$0], of: name) } ?? first
             let chosen = narrowed[index]
-            if closing, Set(answering.map { Self.comparable(narrowed[$0]) }).count > 1 { return .ambiguous }
+            // Equal titles describe separate rows, not interchangeable tabs (for example, two unsaved forms).
+            if closing, answering.count > 1 { return .ambiguous }
 
             // The same title as the tab in front: Return would leave the window as it is, and nothing would confirm it.
             if let page, !Self.comparable(page).isEmpty, Self.comparable(page) == Self.comparable(chosen) { return .alreadyInFront }
@@ -210,22 +249,63 @@ public struct TabSearch: Sendable {
         }
     }
 
-    /// The list after the name was typed: changed and quiet, or the same for long enough. Nil when the field lost
-    /// the focus.
-    private func settled(from old: [String], field: TabSearchFocus, in app: AppRef) async throws -> [String]? {
+    private enum RowsRead { case rows([String]), focusLost, unsettled }
+
+    /// Keep a settling timeout distinct from a stable empty result: only the latter
+    /// can support a Windows "not found" outcome and its possible known-site fallback.
+    private func settled(from old: [String], field: TabSearchFocus, in app: AppRef, name: [String]) async throws -> RowsRead {
         let typed = clock.now()
         var last = old
         var changed = typed
+        // Cache evidence per observed revision, not per polling interval.
+        var matches: Int?
         while true {
             try await clock.sleep(Self.step)
-            guard let rows = await surface.rows(listedWith: field, in: app) else { return nil }
+            if case .windows = resultListPolicy { try Task.checkCancellation() }
+            guard let rows = await surface.rows(listedWith: field, in: app) else { return .focusLost }
+            if case .windows = resultListPolicy { try Task.checkCancellation() }
             let now = clock.now()
             if rows != last {
                 last = rows
                 changed = now
+                matches = nil
             }
-            if now - changed >= (last == old ? Self.unchangedQuiet : Self.listQuiet) { return last }
-            if now - typed >= Self.listLimit { return last }
+            let quiet = now - changed
+            switch resultListPolicy {
+            case .standard:
+                if quiet >= (last == old ? Self.unchangedQuiet : Self.listQuiet) || now - typed >= Self.listLimit {
+                    return .rows(last)
+                }
+            case .windows:
+                // A slow provider can return after the virtual/poll deadline. A
+                // previously plausible row is not a new timely observation.
+                if now - typed > Self.listLimit { return .unsettled }
+                if last.isEmpty {
+                    // A brief clearing during population does not establish absence.
+                    if quiet >= Self.unchangedQuiet {
+                        // A stable empty list can permit a known-site fallback. The
+                        // field itself must still be the witnessed native search,
+                        // even if another control reuses its accessibility ID.
+                        guard await holdsFocus(field, in: app) else { return .unsettled }
+                        try Task.checkCancellation()
+                        guard clock.now() - typed <= Self.listLimit else { return .unsettled }
+                        return .rows([])
+                    }
+                } else if quiet >= Self.listQuiet {
+                    if matches == nil {
+                        matches = last.reduce(0) { $0 + (TabStrip.score(title: $1, name: name) > 0 ? 1 : 0) }
+                    }
+                    // A shorter list can include address matches with unrelated visible
+                    // titles. A same-size repaint/reorder, on its own, proves no filtering.
+                    if let matches, matches > 0,
+                       (last.count < old.count || (matches == last.count && quiet >= Self.unchangedQuiet)) {
+                        return .rows(last)
+                    }
+                }
+                // Do not issue arrows/Return or open a site when there was no usable
+                // settled title. The caller still checks final rows, focus and effect.
+                if now - typed >= Self.listLimit { return .unsettled }
+            }
         }
     }
 
@@ -233,6 +313,9 @@ public struct TabSearch: Sendable {
     /// after it). A tab is closed only on that title. A change of tab waits longer for it while the search is closed
     /// and the app in front, and then takes the change as made.
     private func isInFront(_ row: String, field: TabSearchFocus, closing: Bool, in app: AppRef) async throws -> Bool {
+        if case .windows = resultListPolicy {
+            return try await confirmsWindowsTab(row, field: field, closing: closing, in: app)
+        }
         let wanted = Self.comparable(row)
         let typed = clock.now()
         while !wanted.isEmpty {
@@ -253,6 +336,44 @@ public struct TabSearch: Sendable {
             try await clock.sleep(Self.step)
         }
         return false
+    }
+
+    /// On Windows, the disappearance of a search field is not evidence that
+    /// the requested tab opened. The surface must still attest its original
+    /// browser window and an identifiable different focused control. A late
+    /// result, an unknown title or a prefix collision remains unconfirmed;
+    /// this observer never replays input.
+    private func confirmsWindowsTab(_ row: String, field: TabSearchFocus, closing: Bool,
+                                    in app: AppRef) async throws -> Bool {
+        let deadline = clock.now() + (closing ? Self.confirmLimit : Self.lateTitleLimit)
+        while true {
+            try Task.checkCancellation()
+            guard clock.now() <= deadline, await surface.isInFront(app) else { return false }
+            if let focus = await surface.focus(in: app), !focus.id.isEmpty, focus.id != field.id,
+               let title = await surface.windowTitle(of: app),
+               Self.windowsTitle(title, isRow: row, in: app),
+               await surface.focus(in: app)?.id == focus.id,
+               await surface.isInFront(app) {
+                try Task.checkCancellation()
+                return clock.now() <= deadline
+            }
+            try Task.checkCancellation()
+            guard clock.now() < deadline else { return false }
+            try await clock.sleep(Self.step)
+        }
+    }
+
+    /// Keep punctuation and numeric prefixes in the page identity. Only strip
+    /// the exact, independently-known browser name at the end of the title;
+    /// unknown owner/profile formatting fails closed rather than guessing.
+    static func windowsTitle(_ title: String, isRow row: String, in app: AppRef) -> Bool {
+        let trim = CharacterSet.whitespacesAndNewlines
+        let actual = title.trimmingCharacters(in: trim)
+        let wanted = row.trimmingCharacters(in: trim)
+        let owner = app.name.trimmingCharacters(in: trim)
+        guard !wanted.isEmpty, !owner.isEmpty else { return false }
+        // Swift String equality is canonically equivalent (e.g. accented text).
+        return [" - ", " – ", " — "].contains { actual == wanted + $0 + owner }
     }
 
     private func holdsFocus(_ field: TabSearchFocus, in app: AppRef) async -> Bool {
@@ -338,7 +459,18 @@ extension TurnRouterEngine {
         _ intent: ScreenIntent, transcript: Transcript, snapshot: AccessibilitySnapshot?,
         context: RouterSessionContext, metrics initial: RoutingMetrics, started: ContinuousClock.Instant
     ) async throws -> RouteDecision? {
-        guard let tabSearch, let snapshot, KnownApplications.isBrowser(snapshot.app.bundleID) else { return nil }
+        if visibleTabsOnly, snapshot == nil {
+            let notice: String
+            switch intent {
+            case .tab(.named): notice = SpokenMessages.tabSwitchNotConfirmed()
+            case .closeTab: notice = SpokenMessages.tabNotConfirmed()
+            default: return nil
+            }
+            var metrics = initial
+            metrics.totalDuration = started.duration(to: ContinuousClock.now)
+            return .unableToDecide(message: notice, metrics: metrics)
+        }
+        guard visibleTabsOnly || tabSearch != nil, let snapshot, KnownApplications.isBrowser(snapshot.app.bundleID) else { return nil }
         let strips = TabStrip.read(in: snapshot)
         guard !strips.contains(where: { !$0.isInPage }) else { return nil }
         let name: String
@@ -355,6 +487,14 @@ extension TurnRouterEngine {
             return nil
         }
 
+        if visibleTabsOnly {
+            // No fresh per-control execution grant: do not read another title,
+            // access a previously-open field, type, or fall back to a planner/URL.
+            var metrics = initial
+            metrics.totalDuration = started.duration(to: ContinuousClock.now)
+            return .unableToDecide(message: closing ? SpokenMessages.tabNotConfirmed() : SpokenMessages.tabSwitchNotConfirmed(), metrics: metrics)
+        }
+        guard let tabSearch else { return nil }
         let words = TabStrip.words(name)
         guard !words.isEmpty else { return nil }
         // "you tube" is typed as the site writes itself: the app's filter does not join words.

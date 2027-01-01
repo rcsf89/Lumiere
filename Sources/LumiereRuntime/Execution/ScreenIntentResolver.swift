@@ -15,18 +15,27 @@ public enum ScreenIntentResolution: Hashable, Sendable {
     case needsDecision(candidates: [ElementID])
     /// The screen does not settle it and a choice among its controls would not either: the planner looks and acts.
     case needsPlanner
+    /// More than one tab answers to a destructive request. Ask for a narrower name; never delegate a guess.
+    case ambiguousTabClose(name: String)
     /// Not a one-shot screen command (continuous scrolling has its own runner).
     case notScreenResolvable
 }
 
 /// What pressing a menu item by title came to.
 public enum MenuCommandOutcome: String, Hashable, Sendable {
-    /// The item was found enabled and pressed.
+    /// The port accepted the enabled item's press. It does not by itself
+    /// prove a downstream window mode, document change or other app effect.
     case pressed
     /// The press was sent and the app's answer does not prove it was refused: it may have happened, so it is never
     /// followed by a fallback key that could undo it.
     case unconfirmed
-    /// Nothing was pressed: no such item, the item is disabled, no menu bar, no permission or no time left.
+    /// Positively no command invocation. Authorization or exact visibility /
+    /// identity was lost; an alternate key would act outside that evidence.
+    /// A preliminary open may have been observed without pressing a command.
+    case blockedBeforeCommand
+    /// No press. A window-bound port reserves this for genuine absence after
+    /// a complete authorized lookup; older untyped ports historically use a
+    /// wider definition, including no permission or no time left.
     case notPressed
 }
 
@@ -36,6 +45,11 @@ public protocol MenuCommandPressing: Sendable {
     /// `titles`, compared without case, accents or a trailing ellipsis. Returns within `timeout`.
     func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome
 }
+
+/// This Windows adapter can distinguish an unverified local dispatch from a
+/// completed command. Never translate its uncertain result to an empty
+/// successfully-completed action list; untyped Mac/legacy ports are unchanged.
+public protocol WindowBoundMenuCommandReporting: MenuCommandPressing {}
 
 /// Resolves a screen command ("tela cheia", "pausa o vídeo", "pula pra metade") on an accessibility snapshot.
 ///
@@ -98,8 +112,12 @@ public struct ScreenIntentResolver: Sendable {
         case let .closeTab(name):
             return closeTab(named: name, on: snapshot)
         case let .close(asked):
-            guard let snapshot, case let .actions(actions, _)? = NamedCloseFinder.find(asked, on: snapshot) else { return .needsPlanner }
-            return .actions(actions)
+            guard let snapshot else { return .needsPlanner }
+            switch NamedCloseFinder.find(asked, on: snapshot) {
+            case let .actions(actions, _): return .actions(actions)
+            case .several: return .ambiguousTabClose(name: asked.name)
+            case nil: return .needsPlanner
+            }
         }
     }
 
@@ -134,10 +152,8 @@ public struct ScreenIntentResolver: Sendable {
 
     /// Menu titles tried for full screen, as macOS and common apps write them in Portuguese and English.
     public static func fullScreenMenuTitles(enter: Bool) -> [String] {
-        enter ? ["Enter Full Screen", "Entrar em Tela Cheia", "Usar Tela Cheia",
-                 "Entrar em ecrã inteiro", "Entrar em ecrã completo", "Entrar no modo de ecrã inteiro"]
-            : ["Exit Full Screen", "Sair da Tela Cheia", "Sair do Modo Tela Cheia",
-               "Sair do ecrã inteiro", "Sair do ecrã completo", "Sair do modo de ecrã inteiro"]
+        let goal: LocalVisibleMenuPurpose.Goal = enter ? .enterFullScreen : .exitFullScreen
+        return goal.menuTitles
     }
 
     // MARK: - Intents
@@ -217,6 +233,33 @@ public struct ScreenIntentResolver: Sendable {
             guard let title = item.title, wanted.contains(normalizedName(title)) else { return false }
             return isDirectMenuItem(item)
         }
+    }
+
+    /// Recover only the original bounded evidence for an item already chosen
+    /// by the local fullscreen resolver. No native read or action occurs here.
+    static func visibleWindowMenuPurpose(enter: Bool, itemID: ElementID, on snapshot: AccessibilitySnapshot?,
+                                         generation: UInt64?, stepID: UUID) -> LocalVisibleMenuPurpose? {
+        guard let snapshot, let window = snapshot.windowCaptureIdentity, let generation, generation != 0 else { return nil }
+        let matches = visibleWindowMenuItems(titledAnyOf: fullScreenMenuTitles(enter: enter), in: snapshot)
+        guard matches.count == 1, let item = matches.first, item.id == itemID,
+              let original = LocalVisibleMenuPurpose.Subject(item) else { return nil }
+        // visibleWindowMenuItems has already rejected duplicate IDs and
+        // verified that the chain terminates at the scoped window/menu bar.
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard byID.count == snapshot.elements.count else { return nil }
+        guard let direct = byID[original.parentID], direct.app?.pid == window.pid else { return nil }
+        let top: ScreenElement
+        if direct.role == .menu {
+            guard direct.rawRole == "AXMenu", let topID = direct.parent, let resolved = byID[topID] else { return nil }
+            top = resolved
+        } else { top = direct }
+        guard let topIdentity = LocalVisibleMenuPurpose.Subject(top),
+              let bar = byID[topIdentity.parentID], bar.role == .menuBar, bar.app?.pid == window.pid else { return nil }
+        let roots = snapshot.elements.filter { $0.role == .window && $0.rawRole == "AXWindow"
+            && $0.depth == 0 && $0.parent == nil && $0.app?.pid == window.pid }
+        guard roots.count == 1, let root = roots.first else { return nil }
+        return LocalVisibleMenuPurpose(stepID: stepID, goal: enter ? .enterFullScreen : .exitFullScreen,
+            target: original, topMenu: topIdentity, root: root.id, window: window, generation: generation)
     }
 
     /// The captions button of a player on screen; without one, whoever reads the screen decides. Whether the captions show is
@@ -503,7 +546,11 @@ public struct ScreenIntentResolver: Sendable {
             if ["e", "and"].contains(words[index]), parts > 0 { index += 1 }
             guard index + 1 < words.count, let unit = units[words[index + 1]],
                   let count = ["um", "uma", "one"].contains(words[index]) ? 1 : Int(words[index]) else { return nil }
-            total += count * unit
+            let (seconds, productOverflow) = count.multipliedReportingOverflow(by: unit)
+            guard !productOverflow else { return nil }
+            let (sum, sumOverflow) = total.addingReportingOverflow(seconds)
+            guard !sumOverflow else { return nil }
+            total = sum
             parts += 1
             index += 2
         }

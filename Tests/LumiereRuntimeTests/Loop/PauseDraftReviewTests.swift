@@ -38,7 +38,7 @@ struct PauseDraftReviewTests {
     ) -> Session {
         let generator = PausePlanner(answers)
         let log = PauseLog()
-        var engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
+        var engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true).usingImmediateFixtureModelClock()
         engine.onSpeculation = { log.append($0) }
         let executor = FakeStepExecutor(), observer = FakeObserver(reobserveHandler: reobserve), overlay = LoopFakeOverlay()
         let gate: any StepGate = realGate ? SafetyStepGate(taintTracker: TaintTracker(), preferencesStore: InMemoryConfirmationPreferencesStore()) : FakeStepGate()
@@ -242,43 +242,14 @@ struct PauseDraftReviewTests {
 
     // MARK: 3. Privacy
 
-    /// The tree is read first and the picture taken after it. A password manager that comes to the front in between is
-    /// in the picture, and nothing in the tree says so.
+    /// The browser's foreground and tree were read first, but the captured pixels are the vault.
     @Test func aPictureTakenAfterAPasswordManagerCameForwardIsNotSent() async throws {
-        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 10)
-        let vault = AppRef(bundleID: "com.1password.1password", name: "1Password", pid: 11)
-        let page = AccessibilitySnapshot(app: safari, windowTitle: "Agenda", elements: [
-            ScreenElement(id: ElementID(rawValue: "e1"), role: .button, rawRole: "AXButton", label: "Organizar",
-                          frame: Rect(x: 0, y: 0, width: 80, height: 30), app: safari),
-        ], capturedAt: Date())
-        let reader = FakeAccessibilityReader(snapshots: [page], frontmost: safari)
-        let picture = ImagePayload(data: Data("1password-vault".utf8), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10)
-        let (captured, capture) = AsyncStream.makeStream(of: Void.self)
-        let source = SwitchingScreen(frame: ScreenFrame(
-            id: 1, display: DisplayID(rawValue: 1), capturedAt: Date(), frameInPoints: Rect(x: 0, y: 0, width: 10, height: 10),
-            scale: 1, image: picture)) {
-                reader.setSnapshots([page], frontmost: vault)
-                capture.yield()
-            }
-        // These two limits run on the real clock. Past the reuse window a stalled machine reads the screen again, now with
-        // the password manager in front, and no draft ever starts on such a screen.
-        let observer = ScreenObserver(accessibilityReader: reader, screenSource: source, configuration: .init(
-            snapshotReuseWindow: .seconds(3_600), ownProcessID: 1, frontmostLookupTimeout: .seconds(3_600)))
         let generator = PausePlanner([.never])
-        let engine = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: true)
-        let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-            router: engine, gate: FakeStepGate(), executor: FakeStepExecutor(), observer: observer,
-            voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()))
-        await coordinator.beginPanelSpeech(handsOverPartials: true)
-        await coordinator.speculate(partial: spoken())
-        // Waits for both facts, on no clock. Only the suite's time limit ends a wait for one that never comes.
-        for await _ in captured { break }
-        for await _ in generator.started { break }
-        let front = try await reader.frontmostApplication()
-        #expect(front == vault && generator.starts == 1,
-                "the draft never left with the password manager in front")
-        #expect(!generator.images.contains(picture), "the picture of the password manager left the Mac during the speech")
-        await coordinator.stop()
+        let result = await checkOrderedPrivacyCapture(.foregroundReadFirst, transcript: spoken(), generator: generator,
+            starts: { generator.starts }, started: generator.started, images: { generator.images })
+        #expect(result.captureReachedVault && result.routedWithExpectedContext)
+        #expect(result.starts == 1, "The original non-sensitive context must still produce its text-only draft.")
+        #expect(!result.sentPrivateFrame && !result.sentAnyImage, "No vault pixels may enter that draft.")
     }
 
     // MARK: 4. The same words
@@ -352,17 +323,6 @@ struct PauseDraftReviewTests {
         #expect(await waitUntil { generator.ends == 1 })
         #expect(held == nil)
     }
-}
-
-/// Takes the picture after `onCapture`: what is in front may have changed since the tree was read.
-final class SwitchingScreen: ScreenSource, @unchecked Sendable {
-    private let frame: ScreenFrame
-    private let onCapture: @Sendable () -> Void
-    init(frame: ScreenFrame, onCapture: @escaping @Sendable () -> Void) { self.frame = frame; self.onCapture = onCapture }
-    func displays() async throws -> [DisplayInfo] { [] }
-    func capture(_ config: CaptureConfiguration) async throws -> ScreenFrame { onCapture(); return frame }
-    func frames(_ config: CaptureConfiguration) -> AsyncThrowingStream<ScreenFrame, Error> { AsyncThrowingStream { _ in } }
-    func setActivity(_ level: CaptureActivity) async {}
 }
 
 final class PausePlanner: GeneratorProvider, @unchecked Sendable {

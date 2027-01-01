@@ -40,11 +40,23 @@ public enum SessionProviderPolicy: String, Codable, Hashable, Sendable {
               !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               let name = raw.lowercased().split(separator: "/").last else { return false }
         let components = name.split(separator: ":", omittingEmptySubsequences: false)
-        // Catch `:cloud`, `:8b-cloud` and `-cloud:latest`, without banning unrelated names containing 'cloud'.
-        guard !components.contains(where: { $0 == "cloud" || $0.hasSuffix("-cloud") }),
+        guard !containsExplicitCloudComponent(components),
               let base = components.first, !base.isEmpty else { return false }
         let embeddingFamilies = ["text-embedding", "nomic-embed-text", "mxbai-embed-large"]
         return !embeddingFamilies.contains { base == $0 || base.hasPrefix($0 + "-") }
+    }
+
+    /// A local-looking endpoint does not authorize an explicitly cloud-labelled
+    /// model. Share the same literal alias test with the classic explicit CLI.
+    /// A server may still forward arbitrary model IDs; this is not offline proof.
+    public static func isExplicitCloudModelAlias(_ raw: String) -> Bool {
+        guard let name = raw.lowercased().split(separator: "/").last else { return false }
+        return containsExplicitCloudComponent(name.split(separator: ":", omittingEmptySubsequences: false))
+    }
+
+    private static func containsExplicitCloudComponent(_ components: [Substring]) -> Bool {
+        // Catch `:cloud`, `:8b-cloud` and `-cloud:latest`, without banning unrelated names containing 'cloud'.
+        components.contains { $0 == "cloud" || $0.hasSuffix("-cloud") }
     }
 
     /// A normalized marker from a catalog's explicit remote-host/model declaration.

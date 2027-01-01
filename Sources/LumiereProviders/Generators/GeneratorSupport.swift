@@ -114,7 +114,7 @@ enum GeneratorSupport {
             return LumiereError.cancelled
         }
         // Preserve the terminal cut: recasting it as a network error would permit provider fallback.
-        if error is GenerationCutOff { return GenerationCutOff() }
+        if let cut = error as? GenerationCutOff { return cut }
         if let geminiError = error as? GeminiGeneratorError {
             // Typed generator errors pass through, with the model name scrubbed like any
             // other string-bearing error (it must never carry a secret or a URL).
@@ -288,6 +288,13 @@ enum GeneratorSupport {
         return joined.isEmpty ? nil : joined
     }
 
+    /// Inspect only the event kind and emptiness for an enabled diagnostic; never store the text.
+    private static func carriesText<Event>(_ event: Event) -> Bool {
+        if let plain = event as? GenerationEvent, case let .textDelta(text) = plain { return !text.isEmpty }
+        if let rich = event as? RichGenerationEvent, case let .textDelta(text) = rich { return !text.isEmpty }
+        return false
+    }
+
     /// Runs a streaming request over `HTTPTransport`, wiring immediate task cancellation,
     /// SSE framing/terminator validation, and normalized redacted errors.
     ///
@@ -302,13 +309,16 @@ enum GeneratorSupport {
         transport: any HTTPTransport,
         initialModel: String,
         reasoningEffort: String? = nil,
+        limits: ResponseStreamingLimits = .standard,
         httpErrorMapper: (@Sendable (any Error) async -> (any Error)?)? = nil,
         processEvent: @escaping @Sendable (SSEEvent, inout StreamState) throws -> StreamStep<Event>,
         finalize: @escaping @Sendable (inout StreamState) -> [Event]
     ) -> AsyncThrowingStream<Event, Error> {
         let alreadyCancelled = Task.isCancelled
+        let attempt = ProviderAttemptMeasurements.current?.begin()
         return AsyncThrowingStream { continuation in
             if alreadyCancelled {
+                attempt?.mark(.end(.cancelled))
                 continuation.finish(throwing: LumiereError.cancelled)
                 return
             }
@@ -319,7 +329,18 @@ enum GeneratorSupport {
                 var state = StreamState(model: initialModel, startedAt: startedAt, apiKey: apiKey)
                 state.reasoningEffort = reasoningEffort
                 var parser = SSEParser()
+                var budget = ResponseStreamingBudget(limits)
                 var address: URL?
+                var pendingFirstText = attempt
+                func publish(_ event: Event) throws {
+                    if Task.isCancelled { throw LumiereError.cancelled }
+                    let delivery = continuation.yield(event)
+                    if case .terminated = delivery { throw LumiereError.cancelled }
+                    if let probe = pendingFirstText, case .enqueued = delivery, carriesText(event) {
+                        probe.mark(.firstEnqueuedText)
+                        pendingFirstText = nil
+                    }
+                }
 
                 do {
                     if Task.isCancelled {
@@ -332,7 +353,17 @@ enum GeneratorSupport {
                     }
 
                     address = httpRequest.url
-                    let byteStream = transport.stream(httpRequest)
+                    let byteStream: AsyncThrowingStream<Data, Error>
+                    if let attempt {
+                        attempt.mark(.prepared)
+                        byteStream = ProviderAttemptMeasurements.Attempt.$opening.withValue(attempt) { transport.stream(httpRequest) }
+                    } else if ProviderAttemptMeasurements.Attempt.opening != nil {
+                        // A nested diagnostic wrapper may inherit its parent binding. An
+                        // unmeasured/omitted child must never borrow that earlier HTTP lane.
+                        byteStream = ProviderAttemptMeasurements.Attempt.$opening.withValue(nil) { transport.stream(httpRequest) }
+                    } else {
+                        byteStream = transport.stream(httpRequest)
+                    }
                     var finishedExplicitly = false
 
                     streamLoop: for try await chunk in byteStream {
@@ -340,15 +371,20 @@ enum GeneratorSupport {
                             throw LumiereError.cancelled
                         }
 
-                        let sseEvents = try parser.feed(chunk)
+                        try budget.consumeChunk(bytes: chunk.count)
+                        let sseEvents = try parser.feed(chunk, maximumEvents: budget.nextFeedMaximum)
+                        try budget.consumeFrames(sseEvents.count)
                         for sseEvent in sseEvents {
                             if Task.isCancelled {
                                 throw LumiereError.cancelled
                             }
                             state.sawDataEvent = true
                             let step = try processEvent(sseEvent, &state)
+                            // Admit the complete control/text batch before yielding any of it.
+                            // In particular a terminal tool-call bundle cannot lose its last event.
+                            try budget.consumeOutputEvents(step.events.count)
                             for event in step.events {
-                                continuation.yield(event)
+                                try publish(event)
                             }
                             if step.isDone {
                                 finishedExplicitly = true
@@ -362,14 +398,18 @@ enum GeneratorSupport {
                             throw LumiereError.cancelled
                         }
                         let trailingEvents = try parser.finish()
+                        try budget.consumeFrames(trailingEvents.count)
                         for sseEvent in trailingEvents {
                             if Task.isCancelled {
                                 throw LumiereError.cancelled
                             }
                             state.sawDataEvent = true
                             let step = try processEvent(sseEvent, &state)
+                            // Admit the complete control/text batch before yielding any of it.
+                            // In particular a terminal tool-call bundle cannot lose its last event.
+                            try budget.consumeOutputEvents(step.events.count)
                             for event in step.events {
-                                continuation.yield(event)
+                                try publish(event)
                             }
                             if step.isDone {
                                 finishedExplicitly = true
@@ -392,23 +432,35 @@ enum GeneratorSupport {
                                 "\(providerName) SSE stream ended before \(requiredTerminator)"
                             )
                         }
-                        for event in finalize(&state) {
-                            continuation.yield(event)
+                        let finalEvents = finalize(&state)
+                        try budget.consumeOutputEvents(finalEvents.count)
+                        for event in finalEvents {
+                            try publish(event)
                         }
                     }
 
+                    attempt?.mark(.end(.finished))
                     continuation.finish()
                 } catch let raw {
+                    // A capacity/cut error is terminal, even before the first output.
+                    // Do not hand it to provider-specific HTTP fallback/credential handlers.
+                    if let cut = raw as? GenerationCutOff, !Task.isCancelled {
+                        attempt?.mark(.end(.cut))
+                        continuation.finish(throwing: cut)
+                        return
+                    }
                     let error = address.map { OpenCodeRefusal.explaining(raw, from: $0) } ?? raw
                     let mappedError: (any Error)? = Task.isCancelled ? nil : await httpErrorMapper?(error)
-                    continuation.finish(
-                        throwing: mappedError
-                            ?? normalizeError(error, cancelled: Task.isCancelled, apiKey: apiKey)
-                    )
+                    let finalError = mappedError ?? normalizeError(error, cancelled: Task.isCancelled, apiKey: apiKey)
+                    if let attempt {
+                        attempt.mark(.end((finalError as? LumiereError) == .cancelled ? .cancelled : .failed))
+                    }
+                    continuation.finish(throwing: finalError)
                 }
             }
 
-            continuation.onTermination = { _ in
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { attempt?.mark(.end(.cancelled)) }
                 task.cancel()
             }
         }
@@ -450,6 +502,11 @@ enum GeneratorSupport {
         },
         stream: @escaping @Sendable (String?) -> AsyncThrowingStream<Event, Error>
     ) -> AsyncThrowingStream<Event, Error> {
+        // A newly created Task is unstructured and need not inherit its caller's
+        // cancellation. A stopped turn must not open even its first provider request.
+        if Task.isCancelled {
+            return AsyncThrowingStream { $0.finish(throwing: LumiereError.cancelled) }
+        }
         guard ladder.count > 1 else { return stream(ladder.first ?? nil) }
         return AsyncThrowingStream { continuation in
             let task = Task {
@@ -457,14 +514,18 @@ enum GeneratorSupport {
                 while true {
                     var yielded = false
                     do {
+                        if Task.isCancelled { throw LumiereError.cancelled }
                         for try await event in stream(ladder[rung]) {
+                            if Task.isCancelled { throw LumiereError.cancelled }
                             yielded = true
-                            continuation.yield(event)
+                            if case .terminated = continuation.yield(event) { throw LumiereError.cancelled }
                         }
+                        if Task.isCancelled { throw LumiereError.cancelled }
                         memory.remember(rung, for: model)
                         continuation.finish()
                         return
-                    } catch where !yielded && !Task.isCancelled && rung < ladder.count - 1 && isRefusal(error) {
+                    } catch where !yielded && !Task.isCancelled && rung < ladder.count - 1
+                        && !(error is GenerationCutOff) && isRefusal(error) {
                         rung += 1
                     } catch {
                         continuation.finish(throwing: error)

@@ -86,6 +86,12 @@ public struct ToolCallAccumulator: Sendable {
         var name: String?
         var arguments = ""
         var completed = false
+
+        mutating func append(_ delta: ToolCallDelta) {
+            if let id = delta.id, !id.isEmpty { self.id = id }
+            if let name = delta.name, !name.isEmpty { self.name = name }
+            if !delta.argumentsDelta.isEmpty { arguments.append(contentsOf: delta.argumentsDelta) }
+        }
     }
 
     private var partials: [Int: Partial] = [:]
@@ -96,17 +102,7 @@ public struct ToolCallAccumulator: Sendable {
 
     /// Appends one delta fragment for a tool call index.
     public mutating func append(_ delta: ToolCallDelta) {
-        var entry = partials[delta.index] ?? Partial()
-        if let id = delta.id, !id.isEmpty {
-            entry.id = id
-        }
-        if let name = delta.name, !name.isEmpty {
-            entry.name = name
-        }
-        if !delta.argumentsDelta.isEmpty {
-            entry.arguments.append(contentsOf: delta.argumentsDelta)
-        }
-        partials[delta.index] = entry
+        partials[delta.index, default: Partial()].append(delta)
     }
 
     /// Finalizes and returns the tool call at `index`, if present and not already finalized.

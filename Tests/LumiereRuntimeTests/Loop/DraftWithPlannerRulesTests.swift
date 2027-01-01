@@ -20,7 +20,7 @@ struct DraftWithPlannerRulesTests {
     }
 
     private func engine(_ writer: Writer, drafting: Bool = true, decision: (any DecisionProvider)? = nil) -> TurnRouterEngine {
-        var engine = TurnRouterEngine(decisionProvider: decision, generator: writer, plannerSpeculationEnabled: drafting)
+        var engine = TurnRouterEngine(decisionProvider: decision, generator: writer, plannerSpeculationEnabled: drafting).usingImmediateFixtureModelClock()
         engine.textModelWait = Self.patient
         return engine
     }

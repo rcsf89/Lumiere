@@ -86,6 +86,33 @@ struct WindowsSessionBoundaryTests {
         #expect(base.recordedRequests().count == 1)
     }
 
+    @Test func delayedConnectionTestCannotMintFreshAuthorityAcrossLockAndUnlock() async throws {
+        var settings = WindowsSettingsTestState()
+        let admitted = settings.beginAuthorizedTest(generation: 1, available: true, expectedEpoch: 7, observedEpoch: 7)
+        let old = try #require(admitted)
+        let endpoint = try #require(URL(string: "http://127.0.0.1:1234/api/v1/models"))
+        let base = MockHTTPTransport()
+        base.addResponse(HTTPResponse(statusCode: 200), for: endpoint)
+        let oldTransport = WindowsSessionTransport(boundary: old, base: base)
+        // Synchronous assembly fence revokes the outstanding test and changes epoch.
+        settings.revokeTest()
+        #expect(settings.beginAuthorizedTest(generation: 2, available: false, expectedEpoch: 7, observedEpoch: 8) == nil)
+        // Unlock does not make the pre-lock callback an explicit activation again.
+        #expect(settings.beginAuthorizedTest(generation: 3, available: true, expectedEpoch: 7, observedEpoch: 9) == nil)
+        #expect(!settings.hasTest)
+        do {
+            _ = try await oldTransport.send(HTTPRequest(url: endpoint))
+            Issue.record("Revoked model metadata test sent HTTP")
+        } catch { }
+        #expect(base.recordedRequests().isEmpty)
+        let freshAdmission = settings.beginAuthorizedTest(generation: 3, available: true,
+            expectedEpoch: 9, observedEpoch: 9)
+        let fresh = try #require(freshAdmission)
+        #expect(try await WindowsSessionTransport(boundary: fresh, base: base).send(HTTPRequest(url: endpoint)).statusCode == 200)
+        #expect(base.recordedRequests().count == 1)
+        settings.finishTest(fresh)
+    }
+
     @Test func saveRevokesPendingConnectionTestAndRejectsLateKeyBeforeHTTP() async throws {
         var settings = WindowsSettingsTestState()
         let startedTest = settings.beginTest(generation: 1)
@@ -161,6 +188,36 @@ struct WindowsSessionBoundaryTests {
         #expect(result == nil)
         #expect(!settings.accepts(old))
         settings.endSave()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func savingRevokesOnlyTheAdmittedInFlightAuthCommand() async throws {
+        var settings = WindowsSettingsTestState()
+        let oldBoundary = settings.beginTest(generation: 1)
+        let old = try #require(oldBoundary)
+        let base = CancellableFixtureCommandRunner()
+        let runner = WindowsSettingsCommandRunner(boundary: old, base: base)
+        let executable = URL(fileURLWithPath: "fixture.exe")
+        let task = Task {
+            await runner.run(executable: executable, arguments: ["auth", "status", "--json"],
+                             environment: [:], timeout: .seconds(5))
+        }
+        await base.waitForStart()
+        let saving = settings.beginSave()
+        #expect(saving)
+        let late = await task.value
+        #expect(late == nil, "A cancelled command's deliberately late success must be discarded")
+        #expect(await base.cancellations == 1)
+        #expect(await base.calls == 1)
+        #expect(!settings.accepts(old))
+        settings.endSave()
+        let newBoundary = settings.beginTest(generation: 2)
+        let fresh = try #require(newBoundary)
+        let freshRunner = WindowsSettingsCommandRunner(boundary: fresh, base: ImmediateFixtureCommandRunner())
+        let result = await freshRunner.run(executable: executable, arguments: ["auth", "status", "--json"],
+                                           environment: [:], timeout: .seconds(5))
+        #expect(result?.status == 0)
+        #expect(settings.accepts(fresh))
+        settings.finishTest(fresh)
     }
 
     @Test func aKeyLookupFinishingAfterRevocationIsDiscarded() async {
@@ -247,5 +304,46 @@ private struct NeverFixtureCommandRunner: ClaudeCodeCommandRunner {
         -> (status: Int32, output: Data)? {
         Issue.record("Revoked settings test launched an auth command")
         return nil
+    }
+}
+
+/// Returns a forged late success deliberately after observing cancellation.
+/// A boundary must not report it, even when the injected runner ignores the
+/// cancellation in its return value.
+private actor CancellableFixtureCommandRunner: ClaudeCodeCommandRunner {
+    private(set) var calls = 0
+    private(set) var cancellations = 0
+    private var started: CheckedContinuation<Void, Never>?
+    private var result: CheckedContinuation<(status: Int32, output: Data)?, Never>?
+
+    func run(executable: URL, arguments: [String], environment: [String: String], timeout: Duration) async
+        -> (status: Int32, output: Data)? {
+        calls += 1
+        started?.resume()
+        started = nil
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if cancellations > 0 { continuation.resume(returning: (0, Data(#"{"loggedIn":true}"#.utf8))) }
+                else { result = continuation }
+            }
+        } onCancel: { Task { await self.cancelled() } }
+    }
+
+    func waitForStart() async {
+        if calls > 0 { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    private func cancelled() {
+        cancellations += 1
+        result?.resume(returning: (0, Data(#"{"loggedIn":true}"#.utf8)))
+        result = nil
+    }
+}
+
+private struct ImmediateFixtureCommandRunner: ClaudeCodeCommandRunner {
+    func run(executable: URL, arguments: [String], environment: [String: String], timeout: Duration) async
+        -> (status: Int32, output: Data)? {
+        (0, Data(#"{"loggedIn":true}"#.utf8))
     }
 }

@@ -165,9 +165,13 @@ struct VoiceEndpointingConfigurationOverrideTests {
     @Test func savedValuesInRangeApply() {
         let store = defaults()
         store.set(125, forKey: VoiceEndpointingConfiguration.minimumSpeechMillisecondsKey)
+        materializeLinuxFixtureDefaults(store)
         store.set("200", forKey: VoiceEndpointingConfiguration.bargeInMinimumSpeechMillisecondsKey)
+        materializeLinuxFixtureDefaults(store)
         store.set(3.0, forKey: VoiceEndpointingConfiguration.bargeInEchoMarginKey)
+        materializeLinuxFixtureDefaults(store)
         store.set(false, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        materializeLinuxFixtureDefaults(store)
         let configuration = VoiceEndpointingConfiguration.load(from: store)
         #expect(configuration.minimumSpeechDuration == .milliseconds(125))
         #expect(configuration.bargeInMinimumSpeechDuration == .milliseconds(200))
@@ -193,18 +197,23 @@ struct VoiceEndpointingConfigurationOverrideTests {
     @Test func marginZeroIsAcceptedToTurnTheReferenceOff() {
         let store = defaults()
         store.set(0, forKey: VoiceEndpointingConfiguration.bargeInEchoMarginKey)
+        materializeLinuxFixtureDefaults(store)
         #expect(VoiceEndpointingConfiguration.load(from: store).bargeInEchoMargin == 0)
     }
 
     @Test func adaptiveFloorCanBeTurnedOnAndOff() {
         let store = defaults()
         store.set(false, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        materializeLinuxFixtureDefaults(store)
         #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled == false)
         store.set(true, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        materializeLinuxFixtureDefaults(store)
         #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled)
         store.set(0, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        materializeLinuxFixtureDefaults(store)
         #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled == false)
         store.set(1, forKey: VoiceEndpointingConfiguration.adaptiveNoiseFloorKey)
+        materializeLinuxFixtureDefaults(store)
         #expect(VoiceEndpointingConfiguration.load(from: store).adaptiveNoiseFloorEnabled)
     }
 }

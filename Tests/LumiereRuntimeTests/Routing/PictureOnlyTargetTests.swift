@@ -52,7 +52,9 @@ struct PictureOnlyTargetTests {
             capabilities: textModelSees ? [.textInput, .imageInput, .textGeneration, .streamingOutput]
                 : [.textInput, .textGeneration, .streamingOutput],
             fallbackEvents: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))], canTurnThinkingOff: true)
-        let engine = TurnRouterEngine(decisionProvider: decider, generator: textModel ? writer : nil, plannerSpeculationEnabled: false)
+        var engine = TurnRouterEngine(decisionProvider: decider, generator: textModel ? writer : nil, plannerSpeculationEnabled: false)
+        // Every model in this routing fixture returns immediate canned data.
+        engine.textModelWaitClock = ManualWaitClock().waitClock
         let now = Date()
         let decision = try await engine.route(
             transcript: Transcript(id: UUID(), text: said, isFinal: true, locale: "pt-BR", confidence: 1, startedAt: now,

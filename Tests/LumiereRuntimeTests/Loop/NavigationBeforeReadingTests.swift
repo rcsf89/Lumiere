@@ -48,7 +48,7 @@ struct NavigationBeforeReadingTests {
 
     private static func harness(_ observer: FakeObserver, route: (@Sendable (Transcript, RoutingContext) async throws -> TurnRoute)? = nil) -> LoopTestHarness {
         let engine = TurnRouterEngine()
-        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [-1]), preferencesStore: InMemoryConfirmationPreferencesStore())
         return LoopTestHarness(
             observer: observer,
             router: FakeTurnRouter(routeHandler: route ?? { try await engine.route(transcript: $0, context: $1) },
@@ -170,7 +170,7 @@ struct NavigationBeforeReadingTests {
             .checkout, .banking, .messaging, .deletion, .installation, .sharing, .upload, .browserPermission, .accountAccess,
             .authentication, .sensitiveForm, .securitySettings, .dataLoss, .documentEditing, .notice, .plainReturn,
         ]
-        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+        let gate = SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(pids: [-1]), preferencesStore: InMemoryConfirmationPreferencesStore())
         for bundle in ["com.example.browser", "com.google.Chrome", "test.editor"] {
             let app = AppRef(bundleID: bundle, name: "App", pid: 50)
             for (text, actions) in Self.table {

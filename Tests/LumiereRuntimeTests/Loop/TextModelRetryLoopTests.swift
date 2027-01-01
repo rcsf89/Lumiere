@@ -97,14 +97,27 @@ struct TextModelRetryLoopTests {
         await harness.coordinator.stop()
     }
 
-    @Test("A model line buffered before a transport timeout never acts; only the completed retry acts")
+#if os(Windows)
+    @Test("The Windows default withholds uncommitted actions before a transport timeout")
+#else
+    @Test("The Windows default withholds uncommitted actions before a transport timeout", .disabled("Windows-default integration; explicit identical policy is tested on this platform below"))
+#endif
     func noStepFromUncommittedAnswer() async throws {
+        try await Self.checkPreCommitTimeout(explicitCommitBarrier: false)
+    }
+
+    @Test("The explicit Windows commit barrier never acts on a buffered line and only executes the finished retry")
+    func explicitCommitBarrierRunsOnlyFinishedRetry() async throws {
+        try await Self.checkPreCommitTimeout(explicitCommitBarrier: true)
+    }
+
+    private static func checkPreCommitTimeout(explicitCommitBarrier: Bool) async throws {
         let model = LateScriptedTextModel(
             id: "quebragalho", name: "QuebraGalho",
             planner: [.linesThenTransportTimeout(["press cmd+p"]), .lines(["press cmd+n", "done"])]
         )
         let log = RetestLogLines()
-        let harness = LoopTestHarness(router: Self.router([model], calls: RetestLogLines()), diagnostics: log.append)
+        let harness = LoopTestHarness(router: Self.router([model], calls: RetestLogLines(), explicitCommitBarrier: explicitCommitBarrier), diagnostics: log.append)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("cria um documento novo no TextEdit"))
         let completeAction: Action = .press(try KeyCombo(key: "n", modifiers: [.command]))
         #expect(await harness.coordinator.state == .idle)
@@ -223,9 +236,13 @@ struct TextModelRetryLoopTests {
     // MARK: - Helpers
 
     private static func router(
-        _ models: [LateScriptedTextModel], calls: RetestLogLines, hanging: Int = 0
+        _ models: [LateScriptedTextModel], calls: RetestLogLines, hanging: Int = 0, explicitCommitBarrier: Bool = false
     ) -> FakeTurnRouter {
-        var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: GeneratorFallback.make(models))
+        // Tests-only: default callers retain their host's real parser policy. This fixture can
+        // exercise the Windows barrier on Linux without asserting anything about a Windows binary.
+        var parser = StreamingPlanParser()
+        if explicitCommitBarrier { parser.configuration.waitsForProviderEnd = true }
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: GeneratorFallback.make(models), planParser: parser)
         engine.onPlannerCall = { calls.append($0.logLine) }
         let base = engine
         let planner: @Sendable () -> TurnRouterEngine = {

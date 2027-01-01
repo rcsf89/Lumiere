@@ -12,6 +12,8 @@ final class WindowsSessionBoundary: @unchecked Sendable {
     private var state: State = .building
     /// Raw handles only (no reference cycle to the boundary-wrapped handle).
     private var claudeProcesses: [ObjectIdentifier: any ClaudeCodeProcessHandle] = [:]
+    /// Only short commands explicitly admitted to this boundary, never global processes.
+    private var settingsCommands: [ObjectIdentifier: SettingsCommandLease] = [:]
     let generation: UInt64
     let captureGate = WindowsCaptureGate()
 
@@ -27,16 +29,19 @@ final class WindowsSessionBoundary: @unchecked Sendable {
     }
 
     func revoke() {
-        let processes = lock.withLock { () -> [any ClaudeCodeProcessHandle] in
+        let retired = lock.withLock { () -> ([any ClaudeCodeProcessHandle], [SettingsCommandLease]) in
             state = .revoked
             captureGate.invalidate()
-            let retired = Array(claudeProcesses.values)
+            let processes = Array(claudeProcesses.values)
+            let commands = Array(settingsCommands.values)
             claudeProcesses.removeAll()
-            return retired
+            settingsCommands.removeAll()
+            return (processes, commands)
         }
-        // Request termination, without waiting for the external process to exit.
-        // Old handles cannot send again once the boundary is revoked.
-        for process in processes { process.terminate() }
+        // Cancel only the leases/processes this exact boundary admitted, without
+        // waiting for an external child or taking the boundary lock again.
+        for command in retired.1 { command.cancel() }
+        for process in retired.0 { process.terminate() }
     }
 
     /// The launch can race a settings change: never return a handle that
@@ -52,6 +57,18 @@ final class WindowsSessionBoundary: @unchecked Sendable {
 
     func forgetClaudeProcess(_ process: any ClaudeCodeProcessHandle) {
         lock.withLock { _ = claudeProcesses.removeValue(forKey: ObjectIdentifier(process)) }
+    }
+
+    func registerSettingsCommand(_ lease: SettingsCommandLease) -> Bool {
+        lock.withLock {
+            guard case .active = state else { return false }
+            settingsCommands[ObjectIdentifier(lease)] = lease
+            return true
+        }
+    }
+
+    func forgetSettingsCommand(_ lease: SettingsCommandLease) {
+        lock.withLock { _ = settingsCommands.removeValue(forKey: ObjectIdentifier(lease)) }
     }
 
     func claudePool(policy: SessionProviderPolicy,
@@ -96,13 +113,17 @@ struct WindowsSessionTransport: HTTPTransport {
     }
 
     func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
+        // The unstructured pump does not inherit caller cancellation. Reject
+        // an already cancelled/revoked invocation before it can create a task.
+        do { try boundary.checkActive() }
+        catch { return AsyncThrowingStream { $0.finish(throwing: error) } }
+        return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     try boundary.checkActive()
                     for try await data in base.stream(request) {
                         try boundary.checkActive()
-                        continuation.yield(data)
+                        if case .terminated = continuation.yield(data) { throw CancellationError() }
                     }
                     try boundary.checkActive()
                     continuation.finish()
@@ -162,6 +183,14 @@ struct WindowsSettingsTestState {
 
     mutating func endSave() { isSaving = false }
 
+    /// Called under the assembly's session lock, which also owns the WTS fence.
+    /// A delayed settings callback cannot mint a new boundary after lock/unlock.
+    mutating func beginAuthorizedTest(generation: UInt64, available: Bool,
+                                      expectedEpoch: UInt64, observedEpoch: UInt64) -> WindowsSessionBoundary? {
+        guard available, expectedEpoch == observedEpoch else { return nil }
+        return beginTest(generation: generation)
+    }
+
     mutating func beginTest(generation: UInt64) -> WindowsSessionBoundary? {
         guard !isSaving else { return nil }
         revokeTest()
@@ -186,18 +215,68 @@ struct WindowsSettingsTestState {
     }
 }
 
-/// Claude's auth-status test does not use HTTPTransport. Apply the same
-/// lifetime guard to its separate command launch, as well as result delivery.
+/// One cancellable short-command task. Attach can race revocation; the
+/// cancellation is remembered and delivered once the task has been installed.
+final class SettingsCommandLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var cancellation: (@Sendable () -> Void)?
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func attach(_ action: @escaping @Sendable () -> Void) {
+        let runNow = lock.withLock {
+            if cancelled { return true }
+            cancellation = action
+            return false
+        }
+        if runNow { action() }
+    }
+
+    func cancel() {
+        let action = lock.withLock {
+            cancelled = true
+            let action = cancellation
+            cancellation = nil
+            return action
+        }
+        action?()
+    }
+
+    func disarm() { lock.withLock { cancellation = nil } }
+}
+
+/// Claude's auth-status test does not use HTTPTransport. A short command is
+/// attached only to the same one-way settings-test boundary, before launch.
 struct WindowsSettingsCommandRunner: ClaudeCodeCommandRunner {
     let boundary: WindowsSessionBoundary
     let base: any ClaudeCodeCommandRunner
 
     func run(executable: URL, arguments: [String], environment: [String: String], timeout: Duration) async
         -> (status: Int32, output: Data)? {
-        guard boundary.isActive, !Task.isCancelled else { return nil }
-        let result = await base.run(executable: executable, arguments: arguments,
-                                    environment: environment, timeout: timeout)
-        guard boundary.isActive, !Task.isCancelled else { return nil }
+        let lease = SettingsCommandLease()
+        guard !Task.isCancelled, boundary.registerSettingsCommand(lease) else { return nil }
+        defer {
+            lease.disarm()
+            boundary.forgetSettingsCommand(lease)
+        }
+        // Arm this particular Task only after its cancellation action is
+        // installed. A lock/save between registration and arming has already
+        // revoked the lease; no new authority is sampled after an await.
+        let launch = AsyncStream<Void>.makeStream()
+        let task = Task { [boundary, base] () -> (status: Int32, output: Data)? in
+            for await _ in launch.stream { break }
+            guard !Task.isCancelled, !lease.isCancelled, boundary.isActive else { return nil }
+            return await base.run(executable: executable, arguments: arguments,
+                                  environment: environment, timeout: timeout)
+        }
+        lease.attach { task.cancel() }
+        let result = await withTaskCancellationHandler {
+            guard !Task.isCancelled, !lease.isCancelled else { lease.cancel(); launch.continuation.finish(); return nil as (status: Int32, output: Data)? }
+            launch.continuation.yield(())
+            launch.continuation.finish()
+            return await task.value
+        } onCancel: { lease.cancel() }
+        guard boundary.isActive, !Task.isCancelled, !lease.isCancelled else { return nil }
         return result
     }
 }
@@ -236,6 +315,8 @@ final class WindowsSessionClaudeHandle: ClaudeCodeProcessHandle, Sendable {
 
     var processIdentifier: Int32 { base.processIdentifier }
     var isRunning: Bool { boundary.isActive && base.isRunning }
+    // The boundary wrapper must not turn a typed pipe overflow into silent EOF.
+    var outputFailure: GenerationCutOff? { base.outputFailure }
 
     var lines: AsyncStream<String> {
         AsyncStream { continuation in

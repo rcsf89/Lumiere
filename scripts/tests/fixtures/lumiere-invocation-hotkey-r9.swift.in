@@ -1,0 +1,54 @@
+// Synthetic shell for a read-only test of the two production methods in
+// Sources/LumiereWinApp/main.swift. Replace the marker with their verbatim source.
+// No Foundation/UserDefaults, registry, keyboard hook or desktop is accessed.
+@MainActor final class UserDefaults {
+    static let standard = UserDefaults()
+    var saved: String?
+    var writes: [String] = []
+    func string(forKey key: String) -> String? { precondition(key == "fixture"); return saved }
+    func set(_ value: String, forKey key: String) { precondition(key == "fixture"); writes.append(value); saved=value }
+}
+enum WindowsSessionAssembly { static let hotkeyDefaultsKey="fixture" }
+@MainActor final class Host {
+    var last: String?
+    var calls=0
+    var collision=false
+    func setHotkey(modifiers: UInt32, vk: UInt32) -> Bool {
+        calls += 1
+        let wire="\(modifiers),\(vk)"
+        guard wire == "0,0" || (wire == "6,32" && !collision) else { return false }
+        last=wire
+        return true
+    }
+}
+@MainActor final class Fixture {
+    let host=Host()
+// INJECT_REAL_METHODS
+    func run() {
+        let d=UserDefaults.standard
+        var checks=0
+        func check(_ condition: Bool){ precondition(condition); checks+=1 }
+        restoreInvocationShortcut()
+        check(host.calls==0 && d.writes.isEmpty)
+        for legacy in ["3,32","3,76","6,122"] {
+            d.saved=legacy; let n=host.calls; restoreInvocationShortcut()
+            check(host.calls==n+1 && host.last==nil && d.saved==legacy && d.writes.isEmpty)
+        }
+        let before=host.calls; d.saved="6,011"; restoreInvocationShortcut()
+        check(host.calls==before && d.saved=="6,011" && d.writes.isEmpty)
+        d.saved="3,76"; host.collision=true; applyInvocationShortcut("6,32", persist:true)
+        check(host.last==nil && d.saved=="3,76" && d.writes.isEmpty)
+        host.collision=false; applyInvocationShortcut("6,32", persist:true)
+        check(host.last=="6,32" && d.saved=="6,32" && d.writes==["6,32"])
+        let reopened=Fixture(); reopened.restoreInvocationShortcut()
+        check(reopened.host.last=="6,32" && d.writes==["6,32"])
+        reopened.applyInvocationShortcut("0,0", persist:true)
+        check(reopened.host.last=="0,0" && d.saved=="0,0" && d.writes==["6,32","0,0"])
+        let off=Fixture(); off.restoreInvocationShortcut()
+        check(off.host.last=="0,0" && d.writes==["6,32","0,0"])
+        off.applyInvocationShortcut("3,32",persist:true)
+        check(off.host.last=="0,0" && d.saved=="0,0" && d.writes==["6,32","0,0"])
+        print("PASS \(checks) Swift shortcut persistence assertions (production methods; fake host/store)")
+    }
+}
+@main struct Run { @MainActor static func main() { Fixture().run() } }

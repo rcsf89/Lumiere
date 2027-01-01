@@ -125,3 +125,158 @@ public enum SyntheticVisionQA {
                      worstErrorDisplayPoints: displayErrors.max())
     }
 }
+
+extension SyntheticVisionQA {
+    /// This separate exercise measures a deterministic *geometry/evidence gate*.
+    /// No image prediction is made and no model, capture or input API is called.
+    public enum GroundingDecision: String, Encodable, Sendable {
+        case uniqueMatch, wrongTarget, ambiguous, duplicateIdentity, outsideImage
+        case incompleteBox, invalidGeometry, staleGeneration, changedWindow, changedTarget, disabledTarget
+    }
+
+    public struct GroundingCaseResult: Encodable, Sendable {
+        public let id: String
+        public let expected: GroundingDecision
+        public let observed: GroundingDecision
+        public var passed: Bool { expected == observed }
+    }
+
+    public struct GroundingReport: Encodable, Sendable {
+        public let assessment: String
+        public let cases: [GroundingCaseResult]
+        public let passed: Int
+        public let failed: Int
+    }
+
+    // Types are internal to the diagnostic, deliberately not action targets.
+    // The generation and bounds are invented for these fixtures.
+    struct GroundingBox: Equatable, Sendable {
+        let id: String
+        let box: Rect
+        var enabled = true
+    }
+
+    struct GroundingReading: Sendable {
+        var scope: WindowCaptureIdentity
+        var generation: UInt64
+        var boxes: [GroundingBox]
+    }
+
+    private struct GroundingFixture {
+        let id: String
+        let image: PlannerScreenImage
+        let pixel: Point
+        let before: GroundingReading
+        let current: GroundingReading
+        let intended: String
+        let expected: GroundingDecision
+    }
+
+    /// Refuse rather than "improve" a prediction by clamping, better-looking
+    /// neighbour, largest intersection, latest ambiguous candidate or retry.
+    static func verifySyntheticGrounding(image: PlannerScreenImage, pixel: Point,
+        before: GroundingReading, current: GroundingReading, intended: String) -> GroundingDecision {
+        guard before.generation > 0, before.generation == current.generation else { return .staleGeneration }
+        guard before.scope == current.scope,
+              before.scope.pid > 0, before.scope.token != 0,
+              image.frameInPoints == before.scope.frame else { return .changedWindow }
+        guard let point = image.globalPoint(atPixel: pixel) else { return .outsideImage }
+        let window = image.frameInPoints
+
+        func valid(_ r: Rect) -> Bool {
+            [r.minX, r.minY, r.maxX, r.maxY, r.size.width, r.size.height].allSatisfy(\.isFinite)
+                && r.maxX > r.minX && r.maxY > r.minY && r.size.width > 0 && r.size.height > 0
+        }
+
+        // Tiny bounded synthetic inventories, never a desktop enumeration.
+        for boxes in [before.boxes, current.boxes] {
+            guard boxes.count <= 16, boxes.allSatisfy({ !$0.id.isEmpty && valid($0.box) }) else {
+                return .invalidGeometry
+            }
+            guard Set(boxes.map(\.id)).count == boxes.count else { return .duplicateIdentity }
+            guard boxes.allSatisfy({
+                $0.box.minX >= window.minX && $0.box.maxX <= window.maxX &&
+                $0.box.minY >= window.minY && $0.box.maxY <= window.maxY
+            }) else { return .incompleteBox }
+        }
+        // Use the same half-open convention as the image; Rect.contains is
+        // inclusive for UIA and is inappropriate for adjacent pixel boxes.
+        func hit(_ boxes: [GroundingBox]) -> [GroundingBox] {
+            boxes.filter {
+                point.x >= $0.box.minX && point.x < $0.box.maxX &&
+                point.y >= $0.box.minY && point.y < $0.box.maxY
+            }
+        }
+        let previousHit = hit(before.boxes), currentHit = hit(current.boxes)
+        guard previousHit.count <= 1, currentHit.count <= 1 else { return .ambiguous }
+        guard let previous = previousHit.first else { return .wrongTarget }
+        guard let new = currentHit.first, previous.id == new.id, previous.box == new.box else { return .changedTarget }
+        guard previous.enabled, new.enabled else { return .disabledTarget }
+        return previous.id == intended ? .uniqueMatch : .wrongTarget
+    }
+
+    /// Independent, explicit expected results. These are geometry stress cases with
+    /// deliberately fictitious target predictions, not a model accuracy benchmark.
+    public static func groundingReport() -> GroundingReport {
+        let window = Rect(x: -160, y: -30, width: 160, height: 90)
+        let map = PlannerScreenImage(pixelWidth: 80, pixelHeight: 60, frameInPoints: window)!
+        let scope = WindowCaptureIdentity(pid: 7, token: 9, frame: window)
+        let target = GroundingBox(id: "primary", box: Rect(x: -30, y: 30, width: 20, height: 20))
+        let other = GroundingBox(id: "other", box: Rect(x: -100, y: 10, width: 20, height: 20))
+        let baseline = GroundingReading(scope: scope, generation: 3, boxes: [target, other])
+        func reading(boxes: [GroundingBox] = baseline.boxes, generation: UInt64 = 3,
+                     scope: WindowCaptureIdentity = scope) -> GroundingReading {
+            GroundingReading(scope: scope, generation: generation, boxes: boxes)
+        }
+        // (70,47) maps to (-20,40.5), with independent x/y scales of 2 and 1.5.
+        let hit = Point(x: 70, y: 47)
+        func scenario(_ id: String, pixel: Point = hit, before: GroundingReading = baseline,
+                      current: GroundingReading = baseline, expected: GroundingDecision) -> GroundingFixture {
+            GroundingFixture(id: id, image: map, pixel: pixel, before: before, current: current,
+                             intended: target.id, expected: expected)
+        }
+        let overlapping = reading(boxes: [target, .init(id: "other", box: target.box)])
+        let duplicate = reading(boxes: [target, .init(id: target.id, box: other.box)])
+        let moved = GroundingBox(id: target.id, box: Rect(x: -29, y: 30, width: 20, height: 20))
+        let swapped = reading(boxes: [.init(id: target.id, box: other.box), .init(id: other.id, box: target.box)])
+        let disabled = GroundingBox(id: target.id, box: target.box, enabled: false)
+        let resizedScope = WindowCaptureIdentity(pid: scope.pid, token: scope.token,
+                                                frame: Rect(x: -160, y: -30, width: 170, height: 90))
+        let partial = GroundingBox(id: target.id, box: Rect(x: -30, y: 30, width: 32, height: 20))
+        let outside = GroundingBox(id: target.id, box: Rect(x: 2, y: 30, width: 20, height: 20))
+        let malformed = GroundingBox(id: target.id, box: Rect(x: .infinity, y: 30, width: 20, height: 20))
+        let zero = GroundingBox(id: target.id, box: Rect(x: -30, y: 30, width: 0, height: 20))
+        let tangent = GroundingBox(id: other.id, box: Rect(x: -10, y: 30, width: 10, height: 20))
+        let adjacent = reading(boxes: [target, tangent])
+        let cases = [
+            scenario("scaled-negative-origin", expected: .uniqueMatch),
+            scenario("decoy-position", pixel: .init(x: 35, y: 34), expected: .wrongTarget),
+            scenario("overlapping-targets", before: overlapping, current: overlapping, expected: .ambiguous),
+            scenario("new-overlap", current: overlapping, expected: .ambiguous),
+            scenario("duplicate-id-even-away-from-point", current: duplicate, expected: .duplicateIdentity),
+            scenario("half-open-adjacent", pixel: .init(x: 75, y: 44), before: adjacent, current: adjacent, expected: .wrongTarget),
+            scenario("off-image-far-edge", pixel: .init(x: 80, y: 47), expected: .outsideImage),
+            scenario("non-finite-pixel", pixel: .init(x: .nan, y: 47), expected: .outsideImage),
+            scenario("partial-window-box", current: reading(boxes: [partial]), expected: .incompleteBox),
+            scenario("off-window-box", current: reading(boxes: [outside]), expected: .incompleteBox),
+            scenario("non-finite-box", current: reading(boxes: [malformed]), expected: .invalidGeometry),
+            scenario("zero-area-box", before: reading(boxes: [zero]), expected: .invalidGeometry),
+            scenario("stale-generation", current: reading(generation: 4), expected: .staleGeneration),
+            scenario("generation-not-known", before: reading(generation: 0), current: reading(generation: 0), expected: .staleGeneration),
+            scenario("window-resize", current: reading(scope: resizedScope), expected: .changedWindow),
+            scenario("other-window-same-process", current: reading(scope: .init(pid: scope.pid, token: 10, frame: window)), expected: .changedWindow),
+            scenario("controls-swapped", current: swapped, expected: .changedTarget),
+            scenario("control-moved-still-under-point", current: reading(boxes: [moved, other]), expected: .changedTarget),
+            scenario("disappeared-control", current: reading(boxes: [other]), expected: .changedTarget),
+            scenario("disabled-control", current: reading(boxes: [disabled, other]), expected: .disabledTarget),
+        ]
+        let results = cases.map { fixture in
+            GroundingCaseResult(id: fixture.id, expected: fixture.expected,
+                observed: verifySyntheticGrounding(image: fixture.image, pixel: fixture.pixel,
+                    before: fixture.before, current: fixture.current, intended: fixture.intended))
+        }
+        let passed = results.filter(\.passed).count
+        return GroundingReport(assessment: "synthetic geometry and identity cases; no model, desktop or accuracy claim",
+                               cases: results, passed: passed, failed: results.count - passed)
+    }
+}

@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 // --- Low-level input hooks -------------------------------------------------
-// event_kind: 0=escapePressed, 1=mouseMoved, 2=mouseClicked, 3=keyPressed.
+// event_kind: 0=escapePressed, 1=mouseMoved, 2=mouseClicked, 3=keyPressed, 4=wheel activity.
 // x/y are screen coordinates in physical pixels. timestamp_ms is Unix epoch
 // milliseconds. agent_tag is compared against KBDLLHOOKSTRUCT/MSLLHOOKSTRUCT
 // dwExtraInfo so hooks installed with a marker can ignore our own injected
@@ -40,7 +40,20 @@ typedef void (*lumiere_win_input_callback)(
 );
 
 void* lumiere_win_hooks_start(uintptr_t agent_tag, lumiere_win_input_callback callback, void* context);
+// Checks this live handle only; does not start a hook or sample any input.
+int lumiere_win_hooks_is_live(void* handle);
 void lumiere_win_hooks_stop(void* handle);
+
+// Fixed known folders only (0 Downloads, 1 Documents, 2 Desktop, 3 Pictures).
+// Pure bounded-worker reads. The opaque proof stores a native location, never
+// a public string. Caller owns it until free; no mutation or process launch.
+// location/verify: 0 unavailable, 1 different, 2 requested, scoped to the exact
+// current foreground HWND/PID/rectangle. Null proof means unavailable.
+void* lumiere_win_known_folder_prepare(int folder, uintptr_t hwnd, int32_t pid,
+    int32_t left, int32_t top, int32_t right, int32_t bottom, int* location);
+int lumiere_win_known_folder_verify(const void* proof, uintptr_t hwnd, int32_t pid,
+    int32_t left, int32_t top, int32_t right, int32_t bottom);
+void lumiere_win_known_folder_free(void* proof);
 
 // --- WIC image encoding ----------------------------------------------------
 // format: 0=PNG, 1=JPEG. rgba is width*height*4 tightly packed RGBA8.
@@ -93,6 +106,8 @@ void* lumiere_win_audio_output_open(int sample_rate, int channels);
 int lumiere_win_audio_output_write(void* handle, const int16_t* samples, size_t sample_count);
 // 1 = queue drained, 0 = stopped, -1 = error or drain timeout.
 int lumiere_win_audio_output_drain(void* handle);
+/* While the host owns a live handle: flag interruption without waiting for WASAPI/COM. */
+void lumiere_win_audio_output_request_stop(void* handle);
 void lumiere_win_audio_output_stop(void* handle);
 void lumiere_win_audio_output_close(void* handle);
 
@@ -159,10 +174,10 @@ void lumiere_win_whisper_close(void* model);
 void* lumiere_win_whisper_cancel_token(void);
 void lumiere_win_whisper_cancel(void* token);
 void lumiere_win_whisper_cancel_token_free(void* token);
-// No filename, endpoint, credential, prompt or locale parameters. PCM16 mono,
+// No filename, endpoint, credential, prompt or arbitrary locale. Fixed language index 0...6. PCM16 mono,
 // little-endian 16 kHz, <=30 s. UTF-8 output released with lumiere_win_free.
 int lumiere_win_whisper_decode(void* model, const uint8_t* pcm, size_t count,
-                               void* cancel_token, char** out_text);
+                               int language, void* cancel_token, char** out_text);
 
 // --- Shell and system sound -------------------------------------------------
 // Strings are malloc'd UTF-8 (release with lumiere_win_free) or NULL.
@@ -230,19 +245,44 @@ void lumiere_win_ui_stop(void* handle);
 // Only a closed phase, opaque local turn UUID and pre-callback ticket; never request or reply text.
 void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn_uuid, unsigned long long admission);
 void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8);
+/* Presentation-only: never grants action/confirmation authority. */
+void lumiere_win_ui_overlay_turn_state(void* handle, int state_code, const char* detail_utf8,
+                                       unsigned long long admission, unsigned long long generation);
+/* Read-only native ticket check for speech; safe from a device thread. */
+int lumiere_win_ui_reply_ticket_current(void* handle, unsigned long long admission);
 void lumiere_win_ui_overlay_set_audio_level(void* handle, float level);
+/* Presentation only: does not grant input, capture or approval authority. */
+void lumiere_win_ui_bind_visual_mark(void* handle, uint64_t admission, uint64_t generation, uint64_t step);
+void lumiere_win_ui_end_visual_mark(void* handle, uint64_t admission, uint64_t generation, uint64_t step);
 // style: 0=outline, 1=fill, 2=pulse
-void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style);
-void lumiere_win_ui_overlay_pointer_intent(void* handle, double x, double y);
+void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style,
+    uint64_t admission, uint64_t generation, uint64_t step);
+void lumiere_win_ui_overlay_pointer_intent(void* handle, double x, double y,
+    uint64_t admission, uint64_t generation, uint64_t step);
 // mode: 0=hidden, 1=moving, 2=clicking, 3=typing
-void lumiere_win_ui_pointer_update(void* handle, double x, double y, int mode);
+void lumiere_win_ui_pointer_update(void* handle, double x, double y, int mode,
+    uint64_t admission, uint64_t generation, uint64_t step);
 void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, const char* summary_utf8, const char* risk_utf8, int timeout_seconds);
 // One line under the question on the screen; does nothing without one.
 void lumiere_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8);
 // Invitation under the question saying how to answer by voice; hint takes precedence, NULL/empty clears it.
 void lumiere_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8);
 // All of the answer so far; complete, it closes by itself after the time it takes to read.
-void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
+/* Presentation only: bind the managed turn and its saved network policy to the native gesture.
+   policy: 0=unknown; 1=local-only; 2=configured providers. No transmission receipt. */
+void lumiere_win_ui_bind_reply_turn(void* handle, unsigned long long admission, unsigned long long generation, int policy);
+void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete, unsigned long long admission,
+                                   unsigned long long generation);
+// Numeric opt-in diagnostic. Native QPC export entry -> successful answer
+// compositor submission; not actual screen paint. Commands: 1=start/reset,
+// 2=stop/clear, 3=validate show. Only the exact native local admission is eligible.
+typedef struct {
+    uint32_t enabled, retained, observed, not_observed;
+    double p50_ms, p95_ms;
+} lumiere_reply_latency_summary;
+int lumiere_win_ui_reply_latency_control(void* handle, uint64_t admission, int command);
+int lumiere_win_ui_reply_latency_snapshot(void* handle, uint64_t admission, lumiere_reply_latency_summary* out);
+void lumiere_win_ui_reply_latency_reset(void* handle);
 // A local guide may only inspect the external window that was foreground
 // before the person opened the composer. This identifies a window, not a
 // desktop tap, a coordinate from a model, or permission to send any input.
@@ -292,12 +332,29 @@ void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_u
 // never overrides confirmed/pending state. The handle must be a live engine
 // handle; this entry point itself is safe against a concurrent stop, while
 // other entry points still require Swift to serialize stop.
+/* A monotonic, non-textual receipt for the response-output control. */
+void lumiere_win_ui_set_reply_mode(void* handle, int text_only, unsigned long long revision);
 void lumiere_win_ui_set_interface_language(void* handle, const char* raw_confirmed, unsigned long long request_id);
 // Returns only public model IDs, never credentials. The caller must echo the
 // request ID; stale replies cannot display or select a model.
 void lumiere_win_ui_settings_set_go_models(void* handle, const char* request_id_utf8,
                                              const char* ids_json_utf8, const char* message_utf8);
+/* Only the exact native Test Connection gesture may paint its asynchronous result. */
+void lumiere_win_ui_settings_set_connection_receipt(void* handle, unsigned long long request_id, const char* message_utf8, int ok);
 void lumiere_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
+// Reviewed Settings text only: seven bounded NUL-terminated UTF-8 cells in
+// pt-PT,en,es-ES,fr-FR,de-DE,ja-JP,zh-CN order. NULL/0 means opaque.
+// Bytes are copied before return. No action authorization or new receipt.
+void lumiere_win_ui_settings_set_go_models_reviewed(void* handle, const char* request_id_utf8,
+    const char* ids_json_utf8, const char* message_utf8, const uint8_t* cells, size_t byte_count);
+void lumiere_win_ui_settings_set_connection_receipt_reviewed(void* handle, unsigned long long request_id,
+    const char* message_utf8, const uint8_t* cells, size_t byte_count, int ok);
+// Presentation of an existing full Save only. A ticket is not a request to persist data.
+// terminal=0 permits a single intermediate cancellation notice; terminal=1 consumes the ticket.
+void lumiere_win_ui_settings_set_save_receipt(void* handle, unsigned long long request_id,
+    const char* message_utf8, const uint8_t* cells, size_t byte_count, int ok, int terminal);
+void lumiere_win_ui_settings_set_test_result_reviewed(void* handle, const char* message_utf8,
+    const uint8_t* cells, size_t byte_count, int ok);
 int lumiere_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk);
 
 // Explicitly provisioned, approved static speech engine. No path, URL, process or DLL input.
@@ -305,6 +362,18 @@ int lumiere_stt_static_available(void);
 void* lumiere_stt_static_open(int model_id);
 char* lumiere_stt_static_decode(void* model, const uint8_t* pcm, size_t byte_count);
 void lumiere_stt_static_close(void* model);
+
+// Explicitly reviewed dual-model local STT. No PATH/URL/remote fallback.
+// Exact BCP-47 locale: pt-PT,en-US,es-ES,fr-FR,de-DE,ja-JP,zh-CN.
+// 0/null in ordinary builds, on missing approval, or any verification failure.
+// available is metadata-only; open verifies selected bytes before mic admission.
+// decode: PCM16 mono little-endian 16 kHz, <=30s, bounded UTF-8 draft or null;
+// release non-null result with lumiere_win_free. A logical cancellation fence
+// must discard stale results and drain decoding before closing the handle.
+int lumiere_stt_dual_available(void);
+void* lumiere_stt_dual_open(const char* locale);
+char* lumiere_stt_dual_decode(void* model, const uint8_t* pcm, size_t byte_count);
+void lumiere_stt_dual_close(void* model);
 
 #ifdef __cplusplus
 }

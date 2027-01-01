@@ -184,9 +184,9 @@ function foldArrow(s){
 }
 
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
-const titles=['Bem-vindo ao Lumiere','Permissões','Voz','Provedores e chaves','Atalho e teste final','Tudo pronto']
-const copy=['O Lumiere vê a sua tela e age por você. Você interrompe a qualquer hora com Esc×2, voz ou mouse, e ações arriscadas pedem confirmação.','Ative as permissões nos Ajustes do Sistema. O Lumiere nunca aprova nada sozinho e revalida quando você volta ao app.','Escolha como transformar sua fala em texto. Você pode pular agora e usar só texto.','Adicione uma chave para o Jev 1.16 (decisão padrão) ou ative o modo local (FastPath). Geradores de texto são opcionais.','Defina o atalho global e faça um teste seguro, como “abre a Calculadora”.','Configuração concluída. Chame o Lumiere pelo atalho quando quiser.']
-const permissions=['Acessibilidade','Gravação de Tela','Monitoramento de Entrada','Microfone','Reconhecimento de Fala']
+const titles=['Welcome to Lumiere','Permissions','Voice','Providers and keys','Shortcut and final test','All set']
+const copy=['Lumiere can see your screen and act for you. Stop it at any time with Esc twice, your voice or your mouse. Risky actions require confirmation.','Enable permissions in System Settings. Lumiere never approves them for you and checks them again when you return to the app.','Choose how to turn speech into text, or skip this step and type instead.','Add a key for Jev 1.16 (the default decision provider) or enable local mode (FastPath). Text generators are optional.','Set the global shortcut and try a safe test, such as “open Calculator”.','Setup complete. Use the shortcut to open Lumiere whenever you like.']
+const permissions=['Accessibility','Screen Recording','Input Monitoring','Microphone','Speech Recognition']
 let step=0, granted=new Set(), voice=-1, provider=false, tested=false, tick, frame, opening=false, closing=false
 const ease=x=>{x=Math.min(1,Math.max(0,x));return x*x*(3-2*x)}
 function spring(s,r=.62,d=.8){const t=Math.max(s,0)*2*Math.PI/r,f=Math.sqrt(1-d*d);return 1-Math.exp(-d*t)*(Math.cos(f*t)+d/f*Math.sin(f*t))}
@@ -198,29 +198,29 @@ function drawParakeet(){
  const card=$('#parakeet')
  if(!card)return
  const ready=progress===100, busy=!!download
- card.innerHTML='<div class="spacer"><b>Parakeet local</b><small>'+(busy?'Baixando · '+progress+'%':ready?'Pronto para usar':'Transcrição no Mac · download opcional')+'</small></div>'+(busy?'<progress max="100" value="'+progress+'"></progress>':'')+'<button>'+(busy?'Cancelar':ready?(voice===1?'✓ Selecionado':'Usar'):'Baixar (630 MB)')+'</button>'
+ card.innerHTML='<div class="spacer"><b>Local Parakeet</b><small>'+(busy?'Downloading · '+progress+'%':ready?'Ready to use':'On-Mac transcription · optional download')+'</small></div>'+(busy?'<progress max="100" value="'+progress+'"></progress>':'')+'<button>'+(busy?'Cancel':ready?(voice===1?'✓ Selected':'Use'):'Download (630 MB)')+'</button>'
  card.querySelector('button').onclick=()=>{
   if(ready){voice=1;render(2);return}
   if(busy){clearInterval(download);download=null;progress=0;drawParakeet();return}
   download=setInterval(()=>{
    progress+=2
    if(progress>=100){clearInterval(download);download=null;drawParakeet()}
-   else if($('#parakeet')){$('#parakeet small').textContent='Baixando · '+progress+'%';$('#parakeet progress').value=progress}
+   else if($('#parakeet')){$('#parakeet small').textContent='Downloading · '+progress+'%';$('#parakeet progress').value=progress}
   },90)
   drawParakeet()
  }
 }
 let role=0,groups,configured
 function presets(){
- groups=[['Jev 1.16','Gemini Decision'],['QuebraGalho','Compatível com OpenAI'],['Apple Speech','OpenAI Speech-to-Text']]
+ groups=[['Jev 1.16','Gemini Decision'],['QuebraGalho','Compatible with OpenAI'],['Apple Speech','OpenAI Speech-to-Text']]
  configured=new Set(['Apple Speech']);role=0
 }
 presets()
 function providers(){
- const list=groups[role],tabs=['Decisão','Texto','Voz']
- section.querySelector('p').textContent='O primeiro provedor é o principal. Arraste os demais para ordenar as reservas.'
+ const list=groups[role],tabs=['Decision','Text','Voice']
+ section.querySelector('p').textContent='The first provider is the primary one. Drag the others to reorder fallbacks.'
  $('#directory')?.remove()
- section.insertAdjacentHTML('beforeend','<div id="directory"><div class="rail">'+tabs.map((name,i)=>'<button aria-pressed="'+(i===role)+'">'+name+'</button>').join('')+'</div><div id="offers"></div><small>Simulação offline. Nenhuma chave real é necessária.</small></div>')
+ section.insertAdjacentHTML('beforeend','<div id="directory"><div class="rail">'+tabs.map((name,i)=>'<button aria-pressed="'+(i===role)+'">'+name+'</button>').join('')+'</div><div id="offers"></div><small>Offline simulation. No real key is required.</small></div>')
  section.querySelectorAll('.rail button').forEach((button,index)=>button.onclick=()=>{role=index;providers()})
  const offers=$('#offers')
  function move(from,to){
@@ -229,17 +229,17 @@ function providers(){
  list.forEach((name,index)=>{
   const row=document.createElement('div')
   row.className='row';row.draggable=true
-  row.innerHTML='<button class="handle" aria-label="Trocar posição de '+name+'">⠿</button><div class="spacer"><b>'+name+'</b><small>'+(index?'Reserva '+index:'Principal')+'</small></div>'+(configured.has(name)?'<b class="ok">✓ Configurado</b>':'<small>Falta a chave</small>')+'<button class="edit">Configurar</button>'
+  row.innerHTML='<button class="handle" aria-label="Move '+name+'">⠿</button><div class="spacer"><b>'+name+'</b><small>'+(index?'Fallback '+index:'Primary')+'</small></div>'+(configured.has(name)?'<b class="ok">✓ Configured</b>':'<small>Key required</small>')+'<button class="edit">Configure</button>'
   row.ondragstart=e=>e.dataTransfer.setData('text/plain',String(index))
   row.ondragover=e=>e.preventDefault()
   row.ondrop=e=>{e.preventDefault();const value=e.dataTransfer.getData('text/plain');if(/^[01]$/.test(value))move(+value,index)}
   row.querySelector('.handle').onclick=()=>move(index,1-index)
   row.querySelector('.edit').onclick=()=>{
-   offers.innerHTML='<div class="row"><b class="spacer">'+name+'</b><button id="cancel">Cancelar</button></div>'
-   if(name==='Compatível com OpenAI'){
-    offers.insertAdjacentHTML('beforeend','<div class="fields"><input aria-label="Nome" placeholder="Nome"><input aria-label="Endereço" placeholder="Endereço da API"><select aria-label="Modelo"><option>Modelo de exemplo A</option><option>Modelo de exemplo B</option></select></div>')
+   offers.innerHTML='<div class="row"><b class="spacer">'+name+'</b><button id="cancel">Cancel</button></div>'
+   if(name==='Compatible with OpenAI'){
+    offers.insertAdjacentHTML('beforeend','<div class="fields"><input aria-label="Name" placeholder="Name"><input aria-label="Address" placeholder="API address"><select aria-label="Model"><option>Sample model A</option><option>Sample model B</option></select></div>')
    }
-   offers.insertAdjacentHTML('beforeend','<div class="row"><div class="spacer">Chave de demonstração</div><button id="save">Simular chave</button></div>')
+   offers.insertAdjacentHTML('beforeend','<div class="row"><div class="spacer">Demo key</div><button id="save">Simulate key</button></div>')
    $('#cancel').onclick=providers
    $('#save').onclick=()=>{configured.add(name);if(role===0)provider=true;validate();providers()}
   }
@@ -262,42 +262,42 @@ function render(i){
    tick=setTimeout(()=>coffee.classList.add('hit'),1140)
   }
  }else if(i===1){
-  permissions.forEach((p,n)=>row(p,n<3?'Obrigatória':'Opcional',granted.has(n)?'<b class="ok">✓ Concedida</b>':'<button data-grant="'+n+'">Abrir Ajustes</button><button data-grant="'+n+'">Solicitar</button>'))
+  permissions.forEach((p,n)=>row(p,n<3?'Required':'Optional',granted.has(n)?'<b class="ok">✓ Granted</b>':'<button data-grant="'+n+'">Open Settings</button><button data-grant="'+n+'">Request</button>'))
   section.querySelectorAll('button').forEach(b=>b.onclick=()=>{
-    granted.add(+b.dataset.grant);const r=b.closest('.row');r.lastChild.remove();r.lastChild.outerHTML='<b class="ok">✓ Concedida</b>';validate()
+    granted.add(+b.dataset.grant);const r=b.closest('.row');r.lastChild.remove();r.lastChild.outerHTML='<b class="ok">✓ Granted</b>';validate()
   })
  }else if(i===2){
   section.insertAdjacentHTML('beforeend','<div class="wave">'+Array.from({length:48},(_,j)=>'<i style="--level:'+(granted.has(3)?8+45*Math.sin(j*.65)**2:4)+'px;animation-delay:-'+j*.07+'s"></i>').join('')+'</div>')
-  row('Apple Speech (no Mac)','Recomendado','<button id="apple">'+(voice===0?'✓ Selecionado':'Selecionar')+'</button>')
+  row('Apple Speech (on Mac)','Recommended','<button id="apple">'+(voice===0?'✓ Selected':'Select')+'</button>')
   section.insertAdjacentHTML('beforeend','<div id="parakeet" class="row"></div>')
   drawParakeet()
-  row('Nuvem (sua chave)','Compatível com OpenAI','<button id="cloud">'+(voice===2?'✓ Selecionado':'Selecionar')+'</button>')
+  row('Cloud (your key)','Compatible with OpenAI','<button id="cloud">'+(voice===2?'✓ Selected':'Select')+'</button>')
   $('#apple').onclick=()=>{voice=0;render(2)}
   $('#cloud').onclick=()=>{voice=2;render(2)}
-  section.insertAdjacentHTML('beforeend','<small>Parakeet Ultra · FluidInference / Moondream / NVIDIA · CC BY 4.0<br>Simulação offline. Nenhum arquivo será baixado.</small>')
+  section.insertAdjacentHTML('beforeend','<small>Parakeet Ultra · FluidInference / Moondream / NVIDIA · CC BY 4.0<br>Offline simulation. No file will be downloaded.</small>')
  }else if(i===3){
   providers()
  }else if(i===4){
-  section.insertAdjacentHTML('beforeend','<div class="keys"><kbd>⌥</kbd><kbd>Espaço</kbd></div>')
-  row('Ativar ou parar a escuta','Option+Space','Ativo')
-  row('Teste local','Sem microfone nem rede.','<button>Testar “abre a Calculadora”</button>')
+  section.insertAdjacentHTML('beforeend','<div class="keys"><kbd>⌥</kbd><kbd>Space</kbd></div>')
+  row('Start or stop listening','Option+Space','Active')
+  row('Local test','No microphone or network.','<button>Test “open Calculator”</button>')
   $('section button').onclick=()=>{
    tested=true;validate();$('#calc')?.remove()
-   section.insertAdjacentHTML('beforeend','<div id="calc">0<div>'+[...'789÷456×123−0,=+'].map(s=>'<span>'+s+'</span>').join('')+'</div></div>')
+   section.insertAdjacentHTML('beforeend','<div id="calc">0<div>'+[...'789÷456×123−0.=+'].map(s=>'<span>'+s+'</span>').join('')+'</div></div>')
   }
- }else row('O Lumiere está na barra de menus.','','✓')
+ }else row('Lumiere is in the menu bar.','','✓')
  ;(i===0?$('.pill'):$('#brand')).prepend(mark)
  if(old.width && !opening){
   const pos=mark.getBoundingClientRect()
   animate(mark,[{transform:'translate('+(old.x-pos.x)+'px,'+(old.y-pos.y)+'px) rotate(-38deg)'},{transform:'none'}],460)
  }
  $('#back').hidden=i===0||i===5
- $('#skip').hidden=i!==2&&i!==3;$('#skip').textContent=i===2?'Pular por enquanto':'Usar só modo local'
- next.textContent=['Começar','Continuar','Salvar voz','Continuar','Concluir','Fechar'][i]
+ $('#skip').hidden=i!==2&&i!==3;$('#skip').textContent=i===2?'Skip for now':'Use local mode only'
+ next.textContent=['Get started','Continue','Save voice','Continue','Finish','Close'][i]
  next.style.minWidth=i===0?'140px':'115px'
  if(!$('#dots').children.length)$('#dots').innerHTML='<i></i>'.repeat(5)
  Array.from($('#dots').children).forEach((d,n)=>d.className=(n<=i?'lit ':'')+(n===i?'here':''))
- $('#dots').setAttribute('aria-label',i===5?titles[i]:'Etapa '+(i+1)+' de 5')
+ $('#dots').setAttribute('aria-label',i===5?titles[i]:'Step '+(i+1)+' of 5')
  validate()
  if(!opening && i!==0){
   section.animate([{opacity:0,transform:'translateX('+(reduced.matches?0:dir*22)+'px)'},{opacity:1,transform:'none'}],{duration:310,easing:'ease-out'})
@@ -350,7 +350,7 @@ function play(reverse=false){
 next.onclick=()=>step===5?play(true):render(step+1)
 $('#back').onclick=()=>render(step-1);$('#skip').onclick=()=>render(step+1)
 $('#close').onclick=()=>play(true);$('#again').onclick=()=>{voice=-1;tested=provider=false;granted.clear();presets();clearInterval(download);download=null;progress=0;play()}
-function theme(dark){document.documentElement.classList.toggle('dark',dark);$('#theme').textContent=dark?'Aparência clara':'Aparência escura'}
+function theme(dark){document.documentElement.classList.toggle('dark',dark);$('#theme').textContent=dark?'Light appearance':'Dark appearance'}
 theme(matchMedia('(prefers-color-scheme:dark)').matches)
 $('#theme').onclick=()=>theme(!document.documentElement.classList.contains('dark'))
 addEventListener('click',e=>{if(opening){e.stopPropagation();settle(false)}},true)

@@ -166,6 +166,9 @@ public actor FailureLogStore {
             try handle.seekToEnd()
             try handle.write(contentsOf: line)
         } else {
+#if os(Windows)
+            try WindowsPublication.write(line, to: activeURL, replace: false)
+#else
             guard FileManager.default.createFile(
                 atPath: activeURL.path,
                 contents: line,
@@ -173,6 +176,7 @@ public actor FailureLogStore {
             ) else {
                 throw LumiereError.system(operation: "failure-log.create", code: -1)
             }
+#endif
         }
     }
 

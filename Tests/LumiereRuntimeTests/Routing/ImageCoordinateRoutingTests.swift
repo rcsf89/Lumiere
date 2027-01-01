@@ -56,7 +56,7 @@ struct ImageCoordinateRoutingTests {
     }
 
     @Test func theFirstRoundAndTheNextOnesUseTheFrameOfTheirOwnObservation() async throws {
-        let router = TurnRouterEngine(generator: Self.generator("click 192,108"), plannerSpeculationEnabled: false)
+        let router = TurnRouterEngine(generator: Self.generator("click 192,108"), plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         let transcript = RoutingFixtures.transcript(Self.request)
         let first = try await steps(try await router.route(transcript: transcript, context: Self.context()))
         #expect(points(first) == [Point(x: -1440, y: 70)])
@@ -68,8 +68,8 @@ struct ImageCoordinateRoutingTests {
 
     @Test func aModelThatGotNoImageCannotPointAtTheScreen() async throws {
         let transcript = RoutingFixtures.transcript(Self.request)
-        let textOnly = TurnRouterEngine(generator: Self.generator("click 192,108", images: false), plannerSpeculationEnabled: false)
-        let withImage = TurnRouterEngine(generator: Self.generator("click 192,108"), plannerSpeculationEnabled: false)
+        let textOnly = TurnRouterEngine(generator: Self.generator("click 192,108", images: false), plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
+        let withImage = TurnRouterEngine(generator: Self.generator("click 192,108"), plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         for (router, context) in [
             (textOnly, Self.context()),
             (withImage, Self.context(image: nil, frame: nil)),
@@ -98,7 +98,7 @@ struct ImageCoordinateRoutingTests {
 
     @Test func aRequestPreparedFromAnEarlierImageIsBuiltAgain() async throws {
         let generator = Self.generator("click 192,108")
-        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false)
+        let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         let earlier = ImagePayload(data: Data([9]), mimeType: "image/jpeg", pixelWidth: 384, pixelHeight: 216)
         let prepared = try #require(await router.speculate(
             transcript: RoutingFixtures.transcript(Self.request, final: false),
@@ -134,7 +134,7 @@ struct ImageCoordinateRoutingTests {
         let overlay = LoopFakeOverlay(confirmationBehavior: .deny())
         let coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
-                router: TurnRouterEngine(generator: Self.generator(line), plannerSpeculationEnabled: false),
+                router: TurnRouterEngine(generator: Self.generator(line), plannerSpeculationEnabled: false).usingImmediateFixtureModelClock(),
                 gate: SafetyStepGate(taintTracker: TaintTracker(), preferencesStore: InMemoryConfirmationPreferencesStore()),
                 executor: executor, observer: observer, voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus()

@@ -10,12 +10,14 @@ import LumiereTestSupport
 private final class ScriptedClaude: ClaudeCodeLauncher, ClaudeCodeCommandRunner, @unchecked Sendable {
     let lines: [String]
     let loggedIn: Bool
+    private let authReceipt: (status: Int32, output: Data)?
     private let lock = NSLock()
     private(set) var launches = 0
 
-    init(lines: [String], loggedIn: Bool = true) {
+    init(lines: [String], loggedIn: Bool = true, authReceipt: (status: Int32, output: Data)? = nil) {
         self.lines = lines
         self.loggedIn = loggedIn
+        self.authReceipt = authReceipt
     }
 
     func launch(_ launch: ClaudeCodeLaunch) throws -> any ClaudeCodeProcessHandle {
@@ -26,7 +28,7 @@ private final class ScriptedClaude: ClaudeCodeLauncher, ClaudeCodeCommandRunner,
     func run(
         executable: URL, arguments: [String], environment: [String: String], timeout: Duration
     ) async -> (status: Int32, output: Data)? {
-        (loggedIn ? 0 : 1, Data(#"{"loggedIn":\#(loggedIn)}"#.utf8))
+        authReceipt ?? (loggedIn ? 0 : 1, Data(#"{"loggedIn":\#(loggedIn)}"#.utf8))
     }
 
     final class Handle: ClaudeCodeProcessHandle, @unchecked Sendable {
@@ -76,7 +78,10 @@ struct ClaudeCodeSubscriptionConfigurationTests {
     private func consent(accepted: Bool) -> ClaudeCodeRiskConsent {
         let defaults = UserDefaults(suiteName: "claude-code-tests-\(UUID().uuidString)")!
         let consent = ClaudeCodeRiskConsent(defaults: defaults)
-        if accepted { consent.accept(at: Date(timeIntervalSince1970: 1_800_000_000)) }
+        if accepted {
+            consent.accept(at: Date(timeIntervalSince1970: 1_800_000_000))
+            materializeLinuxFixtureDefaults(defaults)
+        }
         return consent
     }
 
@@ -117,11 +122,13 @@ struct ClaudeCodeSubscriptionConfigurationTests {
         #expect(consent.acceptedAt == nil)
         let when = Date(timeIntervalSince1970: 1_800_000_000)
         consent.accept(at: when)
+        materializeLinuxFixtureDefaults(defaults)
         #expect(consent.isAccepted)
         #expect(consent.acceptedAt == when)
         let stored = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("Lumiere.claudeCode") }
         #expect(Set(stored.keys) == [ClaudeCodeRiskConsent.acceptedKey, ClaudeCodeRiskConsent.acceptedAtKey])
         consent.revoke()
+        materializeLinuxFixtureDefaults(defaults)
         #expect(!consent.isAccepted)
     }
 
@@ -253,11 +260,14 @@ struct ClaudeCodeSubscriptionConfigurationTests {
     }
 
     @Test func acceptingTheRiskChangesTheState() async {
-        let model = ClaudeCodeSubscriptionModel(consent: consent(accepted: false), discovery: discovery(ScriptedClaude(lines: Self.answer)))
+        let defaults = UserDefaults(suiteName: "claude-code-tests-\(UUID().uuidString)")!
+        let model = ClaudeCodeSubscriptionModel(consent: ClaudeCodeRiskConsent(defaults: defaults), discovery: discovery(ScriptedClaude(lines: Self.answer)))
         #expect(await model.state() == .riskNotAccepted)
         model.acceptRisk()
+        materializeLinuxFixtureDefaults(defaults)
         #expect(await model.state() == .ready)
         await model.revokeRisk()
+        materializeLinuxFixtureDefaults(defaults)
         #expect(await model.state() == .riskNotAccepted)
     }
 
@@ -269,6 +279,18 @@ struct ClaudeCodeSubscriptionConfigurationTests {
         #expect(changed.providers.map(\.model) == ["sonnet"])
         #expect(throws: LumiereError.self) { try model.choosingModel("--tools", in: added) }
         #expect(ClaudeCodeSubscriptionModel.suggestedModels == ["claude-haiku-5-5", "sonnet", "opus"])
+    }
+
+    @Test func unconfirmedAuthDoesNotBecomeReadyOrLaunchGeneration() async {
+        let claude = ScriptedClaude(lines: Self.answer, authReceipt: (7, Data(#"{"loggedIn":true}"#.utf8)))
+        let accepted = consent(accepted: true)
+        let model = ClaudeCodeSubscriptionModel(consent: accepted, discovery: discovery(claude))
+        #expect(await model.state() == .unconfirmed)
+        let report = await ProviderConnectionTester(secretStore: InMemorySecretStore(), transport: MockHTTPTransport(),
+            claudeCodeConsent: accepted, claudeCodeDiscovery: discovery(claude)).test(.claudeCodeSubscription())
+        #expect(!report.isSuccess && report.failure == .decoding)
+        #expect(InterfaceLanguage.allCases.allSatisfy { !ClaudeCodeSubscriptionSupport.unconfirmedMessage(language: $0).isEmpty })
+        #expect(claude.launches == 0)
     }
 
     @Test func connectionTesterChecksWithoutGenerating() async {

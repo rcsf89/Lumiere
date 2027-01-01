@@ -4,12 +4,19 @@
 
 #include "lumiere_uia.h"
 #include "uia_event_lifetime.h"
+#include "uia_privacy_bounds.h"
+#include "uia_walk_budget.h"
+#include "uia_field_privacy.h"
+#include "uia_media_slider_receipt.h"
+#include "uia_a11y_wakeup.h"
+#include "uia_cache_policy.h"
 
 #include <windows.h>
 #include <UIAutomation.h>
 
 #include <cctype>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -190,16 +197,25 @@ public:
         }
         element->AddRef();
         auto orderIt = order_.insert(order_.end(), id);
-        entries_.emplace(id, Entry{element, orderIt});
+        const auto generation = nextGeneration_ == UINT64_MAX ? 0 : nextGeneration_++;
+        entries_.emplace(id, Entry{element, orderIt, generation});
     }
 
     // Returns an AddRef'd element (caller owns the reference) or nullptr.
-    IUIAutomationElement* get(const std::string& id) {
+    IUIAutomationElement* get(const std::string& id, uint64_t* generation = nullptr) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = entries_.find(id);
         if (it == entries_.end()) return nullptr;
+        if (generation) *generation = it->second.generation;
         it->second.element->AddRef();
         return it->second.element;
+    }
+
+    bool stillCurrent(const std::string& id, IUIAutomationElement* element, uint64_t generation) {
+        if (!generation) return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = entries_.find(id);
+        return it != entries_.end() && it->second.element == element && it->second.generation == generation;
     }
 
     void remove(const std::string& id) {
@@ -215,8 +231,10 @@ private:
     struct Entry {
         IUIAutomationElement* element;
         std::list<std::string>::iterator orderIt;
+        uint64_t generation;
     };
     std::mutex mutex_;
+    uint64_t nextGeneration_ = 1;
     std::unordered_map<std::string, Entry> entries_;
     std::list<std::string> order_;
 };
@@ -230,7 +248,8 @@ ElementHandleCache& elementHandleCache() {
 // ids sit one slot away from a different control type (50020 is Text,
 // 50027 is Thumb, 50033 is Pane), and a shifted table silently feeds the
 // gate wrong roles.
-std::string controlTypeName(int id) {
+std::string controlTypeName(int id, bool* recognized = nullptr) {
+    if (recognized) *recognized = true;
     switch (id) {
         case UIA_ButtonControlTypeId: return "Button";
         case UIA_CalendarControlTypeId: return "Calendar";
@@ -271,7 +290,9 @@ std::string controlTypeName(int id) {
         case UIA_TableControlTypeId: return "Table";
         case UIA_TitleBarControlTypeId: return "TitleBar";
         case UIA_SeparatorControlTypeId: return "Separator";
-        default: return "ControlType" + std::to_string(id);
+        default:
+            if (recognized) *recognized = false;
+            return "ControlType" + std::to_string(id);
     }
 }
 
@@ -305,13 +326,14 @@ struct NodeInfo {
     bool password = false;
     bool selected = false;
     bool hasRect = false;
+    bool hasPrivacyRect = false;
     bool invokeAvailable = false;
     bool toggleAvailable = false;
     bool expandCollapseAvailable = false;
     bool selectionItemAvailable = false;
     bool valueAvailable = false;
     bool scrollItemAvailable = false;
-    RECT rect{};
+    RECT rect{}, privacyRect{};
 };
 
 bool cachedString(IUIAutomationElement* element, PROPERTYID id, std::string& out) {
@@ -334,6 +356,20 @@ bool cachedBool(IUIAutomationElement* element, PROPERTYID id, bool& out) {
     return ok;
 }
 
+// Do not accept UIA's substitute VARIANT_FALSE for an unsupported property.
+// Only an actual provider-supplied BOOL, cached or read live, is evidence.
+bool explicitBooleanProperty(IUIAutomationElement* element, PROPERTYID id, bool cached, bool& out) {
+    VARIANT value;
+    VariantInit(&value);
+    const HRESULT hr = cached
+        ? element->GetCachedPropertyValueEx(id, TRUE, &value)
+        : element->GetCurrentPropertyValueEx(id, TRUE, &value);
+    const bool isBool = value.vt == VT_BOOL;
+    const bool known = lumiere_uia_field_privacy::explicitBool(hr == S_OK, isBool, isBool ? value.boolVal : 0, out);
+    VariantClear(&value);
+    return known;
+}
+
 bool cachedInt(IUIAutomationElement* element, PROPERTYID id, int& out) {
     VARIANT value;
     VariantInit(&value);
@@ -353,32 +389,42 @@ bool cachedDouble(IUIAutomationElement* element, PROPERTYID id, double& out) {
     return ok;
 }
 
-bool cachedRect(IUIAutomationElement* element, RECT& out) {
-    // Cached BoundingRectangle arrives as VT_ARRAY|VT_R8 with four doubles:
-    // left, top, width, height. readNode falls back to
-    // get_CurrentBoundingRectangle when the array is absent.
+enum class CachedRectResult { missing, malformed, valid };
+
+CachedRectResult cachedRect(IUIAutomationElement* element, RECT& action, RECT& privacy, bool& hasPrivacy) {
+    hasPrivacy = false;
     VARIANT value;
     VariantInit(&value);
-    HRESULT hr = element->GetCachedPropertyValue(UIA_BoundingRectanglePropertyId, &value);
-    if (FAILED(hr) || value.vt != (VT_ARRAY | VT_R8) || !value.parray) {
+    const HRESULT hr = element->GetCachedPropertyValue(UIA_BoundingRectanglePropertyId, &value);
+    if (FAILED(hr) || value.vt == VT_EMPTY || value.vt == VT_NULL || value.vt == VT_UNKNOWN) {
         VariantClear(&value);
-        return false;
+        return CachedRectResult::missing;
+    }
+    if (value.vt != (VT_ARRAY | VT_R8) || !value.parray) {
+        VariantClear(&value);
+        return CachedRectResult::malformed;
     }
     SAFEARRAY* array = value.parray;
     value.parray = nullptr;
     VariantClear(&value);
-    bool ok = false;
-    DOUBLE* data = nullptr;
-    if (SUCCEEDED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data))) && data) {
-        out.left = static_cast<LONG>(std::floor(data[0]));
-        out.top = static_cast<LONG>(std::floor(data[1]));
-        out.right = out.left + static_cast<LONG>(std::floor(data[2]));
-        out.bottom = out.top + static_cast<LONG>(std::floor(data[3]));
-        ok = true;
-        SafeArrayUnaccessData(array);
+    CachedRectResult result = CachedRectResult::malformed;
+    LONG lower = 0, upper = 0;
+    if (SafeArrayGetDim(array) == 1 && SUCCEEDED(SafeArrayGetLBound(array,1,&lower))
+        && SUCCEEDED(SafeArrayGetUBound(array,1,&upper))
+        && lumiere_uia_bounds::isFourDoubleArray(1,lower,upper,SafeArrayGetElemsize(array))) {
+        DOUBLE* data = nullptr;
+        if (SUCCEEDED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data)))) {
+            lumiere_uia_bounds::Pair bounds{};
+            if (lumiere_uia_bounds::convert(data,bounds,hasPrivacy)) {
+                action = {bounds.action.left,bounds.action.top,bounds.action.right,bounds.action.bottom};
+                privacy = {bounds.privacy.left,bounds.privacy.top,bounds.privacy.right,bounds.privacy.bottom};
+                result = CachedRectResult::valid;
+            }
+            SafeArrayUnaccessData(array);
+        }
     }
     SafeArrayDestroy(array);
-    return ok;
+    return result;
 }
 
 // Truncate to maxBytes without splitting a UTF-8 sequence (snapshot JSON
@@ -409,12 +455,14 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     node.focused = !focusedId.empty() && node.runtimeId == focusedId;
     ComPtr<IUIAutomationElement> updated;
     IUIAutomationElement* cachedSource = element;
+    bool cacheBuilt = prefetched;
     if (cache && !prefetched) {
         if (SUCCEEDED(element->BuildUpdatedCache(cache, updated.out())) && updated) {
             cachedSource = updated.get();
+            cacheBuilt = true;
         }
     }
-    cachedString(cachedSource, UIA_NamePropertyId, node.name);
+    const bool nameSupplied = cachedString(cachedSource, UIA_NamePropertyId, node.name);
     cachedString(cachedSource, UIA_ClassNamePropertyId, node.className);
     cachedString(cachedSource, UIA_HelpTextPropertyId, node.help);
     cachedString(cachedSource, UIA_FrameworkIdPropertyId, node.framework);
@@ -431,7 +479,7 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     cachedInt(cachedSource, UIA_ControlTypePropertyId, node.controlType);
     cachedInt(cachedSource, UIA_ProcessIdPropertyId, node.pid);
     cachedBool(cachedSource, UIA_IsEnabledPropertyId, node.enabled);
-    cachedBool(cachedSource, UIA_IsKeyboardFocusablePropertyId, node.focusable);
+    const bool focusabilityKnown = explicitBooleanProperty(cachedSource, UIA_IsKeyboardFocusablePropertyId, true, node.focusable);
     cachedBool(cachedSource, UIA_IsOffscreenPropertyId, node.offscreen);
     cachedBool(cachedSource, UIA_SelectionItemIsSelectedPropertyId, node.selected);
     cachedBool(cachedSource, UIA_IsInvokePatternAvailablePropertyId, node.invokeAvailable);
@@ -442,37 +490,41 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     cachedBool(cachedSource, UIA_IsValuePatternAvailablePropertyId, node.valueAvailable);
     cachedBool(cachedSource, UIA_IsScrollItemPatternAvailablePropertyId, node.scrollItemAvailable);
     {
-        bool passwordRead = cachedBool(cachedSource, UIA_IsPasswordPropertyId, node.password);
-        if (!passwordRead) {
-            // Fail closed: without a live fallback a cache miss would leave
-            // password=false and the gate would treat a secret field as plain.
-            BOOL isPassword = FALSE;
-            if (SUCCEEDED(element->get_CurrentIsPassword(&isPassword))) {
-                node.password = isPassword != FALSE;
-                passwordRead = true;
-            }
-        }
-        if (!passwordRead && (node.controlType == UIA_EditControlTypeId || node.controlType == UIA_DocumentControlTypeId || node.focusable)) {
-            // Both reads failed on an editable-looking element: assume secret.
-            node.password = true;
-        }
+        bool password = false;
+        const bool passwordKnown = explicitBooleanProperty(cachedSource, UIA_IsPasswordPropertyId, true, password)
+            || explicitBooleanProperty(element, UIA_IsPasswordPropertyId, false, password);
+        node.password = lumiere_uia_field_privacy::classify(node.controlType, UIA_EditControlTypeId,
+            UIA_DocumentControlTypeId, UIA_CustomControlTypeId, passwordKnown, password, focusabilityKnown, node.focusable,
+            node.textAvailable, node.valueAvailable, [&] {
+                CONTROLTYPEID actual = 0;
+                return element->get_CurrentControlType(&actual) == S_OK ? static_cast<int>(actual) : 0;
+            }, [&](int resolvedType) {
+                bool recognized = false;
+                node.roleName = controlTypeName(resolvedType, &recognized);
+                return recognized;
+            });
     }
-    node.hasRect = cachedRect(cachedSource, node.rect);
-    if (node.name.empty()) {
+    const auto rectStatus = cachedRect(cachedSource, node.rect, node.privacyRect, node.hasPrivacyRect);
+    node.hasRect = rectStatus == CachedRectResult::valid;
+    // Trust a supplied empty name from the batched cache; re-read live
+    // only on cache-build failure or a cached miss (uia_cache_policy.h).
+    if (lumiere_uia_cache_policy::liveNameFallback(cacheBuilt, nameSupplied, node.name.empty())) {
         BSTR bstr = nullptr;
         if (SUCCEEDED(element->get_CurrentName(&bstr)) && bstr) {
             node.name = utf8FromBSTR(bstr);
             SysFreeString(bstr);
         }
     }
-    if (node.controlType == 0) {
-        CONTROLTYPEID typeId = 0;
-        if (SUCCEEDED(element->get_CurrentControlType(&typeId))) node.controlType = static_cast<int>(typeId);
+    if (lumiere_uia_cache_policy::liveRectFallback(
+            rectStatus == CachedRectResult::valid ? lumiere_uia_cache_policy::CachedValue::supplied
+            : rectStatus == CachedRectResult::malformed ? lumiere_uia_cache_policy::CachedValue::malformed
+            : lumiere_uia_cache_policy::CachedValue::missing)) {
+        node.hasRect = SUCCEEDED(element->get_CurrentBoundingRectangle(&node.rect))
+            && lumiere_uia_bounds::validInteger({node.rect.left,node.rect.top,node.rect.right,node.rect.bottom},false);
+        // The live integer RECT is retained only for action geometry.
+        // It cannot prove the original fractional mask edges. A secure
+        // field without a valid cached rectangle will block capture.
     }
-    if (!node.hasRect) {
-        node.hasRect = SUCCEEDED(element->get_CurrentBoundingRectangle(&node.rect));
-    }
-    node.roleName = controlTypeName(node.controlType);
     if (!node.password) {
         // ValuePattern where offered (Edit, Document, and rich editors that
         // expose it despite a Custom control type, like modern Notepad).
@@ -526,6 +578,12 @@ std::string elementJson(const NodeInfo& node) {
     } else {
         out += "null";
     }
+    out += ",\"privacy_rect\":";
+    if (node.hasPrivacyRect) {
+        const RECT& p = node.privacyRect;
+        out += "[" + std::to_string(p.left) + "," + std::to_string(p.top) + "," +
+               std::to_string(int64_t(p.right) - p.left) + "," + std::to_string(int64_t(p.bottom) - p.top) + "]";
+    } else { out += "null"; }
     out += ",\"enabled\":" + std::string(node.enabled ? "true" : "false");
     out += ",\"focusable\":" + std::string(node.focusable ? "true" : "false");
     out += ",\"focused\":" + std::string(node.focused ? "true" : "false");
@@ -601,7 +659,7 @@ ComPtr<IUIAutomationCacheRequest> makeCacheRequest(IUIAutomation* uia) {
     const PROPERTYID properties[] = {
         UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId,
         UIA_IsKeyboardFocusablePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-        UIA_HasKeyboardFocusPropertyId, UIA_ProcessIdPropertyId, UIA_ClassNamePropertyId,
+        UIA_ProcessIdPropertyId, UIA_ClassNamePropertyId,
         UIA_IsPasswordPropertyId, UIA_RuntimeIdPropertyId,
         UIA_HelpTextPropertyId, UIA_SelectionItemIsSelectedPropertyId,
         UIA_IsInvokePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
@@ -615,9 +673,11 @@ ComPtr<IUIAutomationCacheRequest> makeCacheRequest(IUIAutomation* uia) {
     for (PROPERTYID id : properties) {
         cache->AddProperty(id);
     }
-    // Element scope: BuildUpdatedCache is called per visited node, so a
-    // Subtree cache would re-fetch the whole subtree per node (O(n·depth)
-    // cross-process calls, uncapped by maxElements).
+    // Element scope: the walker/BuildUpdatedCache call per visited node
+    // is the batch. A Children/Subtree cache has no result-count limit
+    // in UIA, so it would fetch siblings/descendants past the visit
+    // budget, maxDepth and deadline in one uninterruptible call
+    // (see uia_cache_policy.h).
     cache->put_TreeScope(TreeScope_Element);
     return cache;
 }
@@ -786,7 +846,50 @@ std::unique_lock<std::timed_mutex> treeReadTurn() {
     return std::unique_lock<std::timed_mutex>(lock, std::chrono::milliseconds(200));
 }
 
-char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, int maxDepth, int interactiveOnly, int includeOffscreen) {
+// Chromium/Electron keep their accessibility tree off until a client
+// sends WM_GETOBJECT with UiaRootObjectId; without this the walk below
+// sees only the bare window. Bounded and fail-open: a target that does
+// not answer costs at most the wake budget and the snapshot proceeds
+// exactly as before. Policy (when to wake/retry) is pinned by
+// uia_a11y_wakeup.h and its portable fixture.
+void wakeAccessibilityTree(HWND window) {
+    if (!window || !IsWindow(window)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) return;
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(lumiere_uia_a11y_wakeup::kWakeBudgetMs);
+    auto sendWake = [&deadline](HWND target) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) return;
+        const UINT timeout = static_cast<UINT>(std::min<long long>(
+            remaining, lumiere_uia_a11y_wakeup::kWakeTimeoutMs));
+        DWORD_PTR ignored = 0;
+        SendMessageTimeoutW(target, WM_GETOBJECT, 0,
+                            static_cast<LPARAM>(lumiere_uia_a11y_wakeup::kUiaRootObjectId),
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK, timeout, &ignored);
+    };
+    sendWake(window);
+    // The render widget that owns the page tree is a direct child
+    // (Chrome_RenderWidgetHostHWND); wake it too, within the same budget.
+    int children = 0;
+    for (HWND child = GetWindow(window, GW_CHILD);
+         child && children < lumiere_uia_a11y_wakeup::kMaxWakeChildren;
+         child = GetWindow(child, GW_HWNDNEXT), ++children) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        sendWake(child);
+    }
+}
+
+char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, int maxDepth, int interactiveOnly, int includeOffscreen,
+                   int* nodeCountOut = nullptr, bool* truncatedOut = nullptr) {
+    const int initialElements = maxElements > 0 ? maxElements : 200;
+    int initialVisits = 0, pageVisits = 0;
+    // A clamped Int32 query must not overflow native visit arithmetic or
+    // wrap into a partial traversal reported as complete.
+    if (!lumiere_uia_walk_budget::visits(initialElements,0,initialVisits) ||
+        (maxInPage > 0 && !lumiere_uia_walk_budget::visits(maxInPage,0,pageVisits))) return nullptr;
     IUIAutomation* uia = sharedUIA();
     if (!uia || !root) return nullptr;
     auto turn = treeReadTurn();
@@ -798,8 +901,8 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
     state.walker = walker.get();
     state.cache = cache.get();
     state.focusedId = focusedRuntimeId(uia);
-    state.maxElements = maxElements > 0 ? maxElements : 200;
-    state.maxVisited = state.maxElements * 20 + 500;
+    state.maxElements = initialElements;
+    state.maxVisited = initialVisits;
     // 0 is the window alone, what a short check asks for.
     state.maxDepth = maxDepth >= 0 ? maxDepth : 8;
     state.interactiveOnly = interactiveOnly != 0;
@@ -808,8 +911,11 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
     if (!state.pages.empty()) {
         state.readingPage = true;
         const int allowed = maxInPage > 0 ? maxInPage : state.maxElements;
-        state.maxElements = maxInPage > 0 ? static_cast<int>(state.nodes.size()) + allowed : state.maxElements;
-        state.maxVisited = state.visited + allowed * 20 + 500;
+        // Combined first/page budget must still fit before another
+        // provider traversal. Refuse the snapshot, never truncate it.
+        if (maxInPage > 0 &&
+            !lumiere_uia_walk_budget::extendElements(state.nodes.size(),allowed,state.maxElements)) return nullptr;
+        if (!lumiere_uia_walk_budget::visits(allowed,state.visited,state.maxVisited)) return nullptr;
         // A reading of what shows is waited for; one of the whole page is not.
         if (maxInPage > 0 && !state.includeOffscreen) state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
         for (auto& page : state.pages) {
@@ -848,6 +954,8 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
         json += elementJson(state.nodes[i]);
     }
     json += "]}";
+    if (nodeCountOut) *nodeCountOut = static_cast<int>(state.nodes.size());
+    if (truncatedOut) *truncatedOut = state.truncated;
     return dupJson(json);
 }
 
@@ -1087,6 +1195,134 @@ int checkedMutation(lumiere_uia_mutation_check check, void* context, Dispatch&& 
     return SUCCEEDED(dispatch()) ? 0 : 3;
 }
 
+// A typed receipt demands the documented success result, not a generic
+// SUCCEEDED code such as S_FALSE. Keep the existing generic action ABI intact.
+template <class Dispatch>
+int checkedReceiptMutation(lumiere_uia_mutation_check check, void* context, Dispatch&& dispatch) {
+    if (!check || check(context) == 0) return 4;
+    return dispatch() == S_OK ? 0 : 3;
+}
+
+// A provider lookup failure or a missing interface pointer is not a declaration that
+// selection is unsupported. Only the explicit pre-dispatch answer can permit a new route.
+constexpr int selectionLookupStatus(HRESULT hr, bool hasPattern) {
+    return hr == S_OK && hasPattern ? 0
+         : hr == UIA_E_NOTSUPPORTED && !hasPattern ? LUMIERE_UIA_SELECTION_PATTERN_ABSENT : 2;
+}
+static_assert(selectionLookupStatus(S_OK, true) == 0);
+static_assert(selectionLookupStatus(UIA_E_NOTSUPPORTED, false) == LUMIERE_UIA_SELECTION_PATTERN_ABSENT);
+static_assert(selectionLookupStatus(UIA_E_ELEMENTNOTAVAILABLE, false) == 2);
+static_assert(selectionLookupStatus(E_FAIL, false) == 2);
+static_assert(selectionLookupStatus(S_OK, false) == 2);
+static_assert(selectionLookupStatus(UIA_E_NOTSUPPORTED, true) == 2);
+
+// Typed cache-bound receipts need an actual explicit one-dimensional I4 ID,
+// never a default, prefix of a multidimensional array or unchecked bound.
+static std::string exactRuntimeIdString(IUIAutomationElement* element) {
+    if (!element) return {};
+    VARIANT raw;
+    VariantInit(&raw);
+    const HRESULT hr = element->GetCurrentPropertyValueEx(UIA_RuntimeIdPropertyId, TRUE, &raw);
+    std::array<LONG, 256> units{};
+    size_t count = 0;
+    if (hr == S_OK && raw.vt == (VT_ARRAY | VT_I4) && raw.parray) {
+        SAFEARRAY* array = raw.parray;
+        VARTYPE type = VT_EMPTY;
+        LONG lower = 0, upper = -1;
+        if (SafeArrayGetDim(array) == 1 && SafeArrayGetElemsize(array) == sizeof(LONG)
+            && SafeArrayGetVartype(array, &type) == S_OK && type == VT_I4
+            && SafeArrayGetLBound(array, 1, &lower) == S_OK && SafeArrayGetUBound(array, 1, &upper) == S_OK) {
+            // LONG's extreme signed values fit in int64_t. Index by a bounded
+            // count, not a LONG loop whose last increment could overflow.
+            const int64_t length = static_cast<int64_t>(upper) - static_cast<int64_t>(lower) + 1;
+            if (length > 0 && length <= static_cast<int64_t>(units.size())) {
+                void* data = nullptr;
+                if (SafeArrayAccessData(array, &data) == S_OK) {
+                    if (data) {
+                        count = static_cast<size_t>(length);
+                        std::memcpy(units.data(), data, count * sizeof(LONG));
+                    }
+                    if (SafeArrayUnaccessData(array) != S_OK) count = 0;
+                }
+            }
+        }
+    }
+    // Do not leak or return identity proof if a malformed provider's array
+    // could not be released. Allocate the string only after unlocking.
+    if (VariantClear(&raw) != S_OK || count == 0) return {};
+    std::string result;
+    for (size_t i = 0; i < count; ++i) {
+        if (i) result += ',';
+        result += std::to_string(units[i]);
+    }
+    return result;
+}
+
+// Private checkbox state only. It must never ask for ValuePattern/RangeValue,
+// enumerate a form or fall back to another window if its cached ID disappeared.
+bool currentScopedControl(IUIAutomationElement* element, const std::string& id, HWND window, int32_t pid, CONTROLTYPEID expected) {
+    if (!element || id.empty() || !window || pid <= 0 || window != GetForegroundWindow()
+        || IsIconic(window) || !IsWindowVisible(window) || exactRuntimeIdString(element) != id) return false;
+    CONTROLTYPEID type = 0;
+    int process = 0;
+    bool enabled = false, offscreen = true, password = true;
+    if (element->get_CurrentControlType(&type) != S_OK || type != expected
+        || element->get_CurrentProcessId(&process) != S_OK || process != pid
+        || !explicitBooleanProperty(element, UIA_IsEnabledPropertyId, false, enabled) || !enabled
+        || !explicitBooleanProperty(element, UIA_IsOffscreenPropertyId, false, offscreen) || offscreen
+        || !explicitBooleanProperty(element, UIA_IsPasswordPropertyId, false, password) || password) return false;
+    DWORD owner = 0;
+    if (!GetWindowThreadProcessId(window, &owner) || owner != static_cast<DWORD>(pid)) return false;
+    // Climb only the original element's ancestry, not the desktop tree.
+    IUIAutomation* uia = sharedUIA();
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (!uia || uia->get_ControlViewWalker(walker.out()) != S_OK || !walker) return false;
+    ComPtr<IUIAutomationElement> cursor;
+    cursor.ptr = element; element->AddRef();
+    for (int level = 0; level < 64 && cursor; ++level) {
+        UIA_HWND handle = nullptr;
+        if (cursor->get_CurrentNativeWindowHandle(&handle) != S_OK) return false;
+        if (handle) {
+            return GetAncestor(static_cast<HWND>(handle), GA_ROOT) == window
+                && GetForegroundWindow() == window && exactRuntimeIdString(element) == id;
+        }
+        ComPtr<IUIAutomationElement> parent;
+        if (walker->GetParentElement(cursor.get(), parent.out()) != S_OK) return false;
+        cursor = std::move(parent);
+    }
+    return false;
+}
+
+bool currentCheckbox(IUIAutomationElement* element, const std::string& id, HWND window, int32_t pid) {
+    return currentScopedControl(element, id, window, pid, UIA_CheckBoxControlTypeId);
+}
+
+bool boundCheckbox(const std::string& id, HWND window, int32_t pid,
+                   ComPtr<IUIAutomationElement>& element,
+                   ComPtr<IUIAutomationTogglePattern>& pattern, uint64_t& generation) {
+    if (id.empty() || !window || GetForegroundWindow() != window) return false;
+    element.ptr = elementHandleCache().get(id, &generation);
+    return generation != 0 && currentCheckbox(element.get(), id, window, pid)
+        && element->GetCurrentPatternAs(UIA_TogglePatternId,
+             __uuidof(IUIAutomationTogglePattern), reinterpret_cast<void**>(pattern.out())) == S_OK && pattern;
+}
+
+int typedToggleState(IUIAutomationElement* element) {
+    if (!element) return -1;
+    // Accessors can supply UIA defaults; a receipt needs the provider's
+    // actual integer state, not a substituted value when unsupported.
+    VARIANT raw;
+    VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(UIA_ToggleToggleStatePropertyId, TRUE, &raw);
+    int state = -1;
+    if (hr == S_OK && raw.vt == VT_I4) {
+        if (raw.lVal == ToggleState_Off) state = 0;
+        else if (raw.lVal == ToggleState_On) state = 1;
+    }
+    VariantClear(&raw);
+    return state;
+}
+
 } // namespace
 
 extern "C" {
@@ -1096,9 +1332,31 @@ char* lumiere_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia || hwnd == 0) return nullptr;
+        const HWND window = reinterpret_cast<HWND>(hwnd);
+        // Wake a sleeping Chromium/Electron tree before walking it.
+        if (lumiere_uia_a11y_wakeup::shouldWake(IsWindow(window) != FALSE, false, max_depth))
+            wakeAccessibilityTree(window);
         ComPtr<IUIAutomationElement> root;
-        if (FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
-        return snapshotJson(root.get(), max_elements, max_in_page, max_depth, interactive_only, include_offscreen);
+        if (FAILED(uia->ElementFromHandle(window, root.out())) || !root) return nullptr;
+        int nodeCount = -1;
+        bool truncated = false;
+        char* json = snapshotJson(root.get(), max_elements, max_in_page, max_depth,
+                                  interactive_only, include_offscreen, &nodeCount, &truncated);
+        // The tree may need a moment to materialise after the wake-up:
+        // one bounded retry, keeping the first result if the retry fails.
+        if (json && lumiere_uia_a11y_wakeup::shouldRetry(nodeCount, truncated, max_depth, false)) {
+            Sleep(lumiere_uia_a11y_wakeup::kRetryDelayMs);
+            wakeAccessibilityTree(window);
+            ComPtr<IUIAutomationElement> freshRoot;
+            if (SUCCEEDED(uia->ElementFromHandle(window, freshRoot.out())) && freshRoot) {
+                if (char* retryJson = snapshotJson(freshRoot.get(), max_elements, max_in_page,
+                                                   max_depth, interactive_only, include_offscreen)) {
+                    std::free(json);
+                    return retryJson;
+                }
+            }
+        }
+        return json;
     } catch (...) {
         return nullptr;
     }
@@ -1147,8 +1405,846 @@ char* lumiere_uia_element_by_runtime_id(const char* runtime_id) {
     }
 }
 
+int lumiere_uia_checkbox_state(const char* runtime_id, uintptr_t window_token, int32_t pid, uint64_t* handle_generation) {
+    if (!handle_generation) return -1;
+    *handle_generation = 0;
+    try {
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationTogglePattern> pattern;
+        uint64_t generation = 0;
+        if (!boundCheckbox(id, window, pid, element, pattern, generation)) return -1;
+        const int state = typedToggleState(element.get());
+        if (state < 0 || !currentCheckbox(element.get(), id, window, pid)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return -1;
+        *handle_generation = generation;
+        return state;
+    } catch (...) { return -1; }
+}
+
+int lumiere_uia_checkbox_toggle_checked(const char* runtime_id, uintptr_t window_token, int32_t pid,
+                                       int expected_was_on, uint64_t expected_generation,
+                                       lumiere_uia_mutation_check check, void* context) {
+    bool dispatched = false;
+    try {
+        if (expected_was_on != 0 && expected_was_on != 1) return 2;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationTogglePattern> pattern;
+        uint64_t generation = 0;
+        if (!boundCheckbox(id, window, pid, element, pattern, generation) || generation != expected_generation
+            || typedToggleState(element.get()) != expected_was_on
+            || !currentCheckbox(element.get(), id, window, pid)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return 2;
+        return checkedReceiptMutation(check, context, [&] {
+            dispatched = true;
+            return pattern->Toggle();
+        });
+    } catch (...) { return dispatched ? 3 : 2; }
+}
+
+// The checkbox source and this typed selection path share only the strict
+// identity check and the private retained-handle cache. Never resolve a
+// replacement element or inspect a selection container/form.
+static bool selectionTypeAllowed(CONTROLTYPEID type, int kind) {
+    switch (kind) {
+        case 0: return type == UIA_ListItemControlTypeId || type == UIA_DataItemControlTypeId
+                    || type == UIA_TreeItemControlTypeId || type == UIA_HeaderItemControlTypeId;
+        case 1: return type == UIA_TabItemControlTypeId;
+        case 2: return type == UIA_HeaderControlTypeId;
+        case 3: return type == UIA_RadioButtonControlTypeId;
+        default: return false;
+    }
+}
+
+static int boundSelection(const std::string& id, HWND window, int32_t pid, int kind,
+                          ComPtr<IUIAutomationElement>& element,
+                          ComPtr<IUIAutomationSelectionItemPattern>& pattern,
+                          uint64_t& generation, CONTROLTYPEID& nativeType) {
+    if (id.empty() || !window || window != GetForegroundWindow()) return 2;
+    element.ptr = elementHandleCache().get(id, &generation);
+    if (!element || !generation || element->get_CurrentControlType(&nativeType) != S_OK
+        || !selectionTypeAllowed(nativeType, kind)
+        || !currentScopedControl(element.get(), id, window, pid, nativeType)) return 2;
+    const auto hr = element->GetCurrentPatternAs(UIA_SelectionItemPatternId,
+        __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(pattern.out()));
+    const auto result = selectionLookupStatus(hr, pattern.get() != nullptr);
+    if (!currentScopedControl(element.get(), id, window, pid, nativeType)
+        || !elementHandleCache().stillCurrent(id, element.get(), generation)) return 2;
+    return result;
+}
+
+int lumiere_uia_selection_state(const char* runtime_id, uintptr_t window_token, int32_t pid, int kind,
+                                uint64_t* handle_generation, int32_t* native_type) {
+    if (!handle_generation || !native_type) return -1;
+    *handle_generation = 0; *native_type = 0;
+    try {
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationSelectionItemPattern> pattern;
+        uint64_t generation = 0; CONTROLTYPEID type = 0;
+        const int status = boundSelection(id, window, pid, kind, element, pattern, generation, type);
+        if (status == LUMIERE_UIA_SELECTION_PATTERN_ABSENT) return -2;
+        if (status != 0) return -1;
+        bool selected = false;
+        if (!explicitBooleanProperty(element.get(), UIA_SelectionItemIsSelectedPropertyId, false, selected)
+            || !currentScopedControl(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return -1;
+        *handle_generation = generation; *native_type = type;
+        return selected ? 1 : 0;
+    } catch (...) { return -1; }
+}
+
+int lumiere_uia_selection_select_checked(const char* runtime_id, uintptr_t window_token, int32_t pid, int kind,
+                                          uint64_t expected_generation, int32_t expected_type,
+                                          lumiere_uia_mutation_check check, void* context) {
+    bool dispatched = false;
+    try {
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationSelectionItemPattern> pattern;
+        uint64_t generation = 0; CONTROLTYPEID type = 0;
+        bool selected = true;
+        if (boundSelection(id, window, pid, kind, element, pattern, generation, type) != 0
+            || generation != expected_generation || type != expected_type
+            || !explicitBooleanProperty(element.get(), UIA_SelectionItemIsSelectedPropertyId, false, selected) || selected
+            || !currentScopedControl(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return 2;
+        return checkedReceiptMutation(check, context, [&] {
+            dispatched = true;
+            return pattern->Select();
+        });
+    } catch (...) { return dispatched ? 3 : 2; }
+}
+
+// A selected bit alone cannot identify a recycled item. Compare only the
+// exact already-approved labels/content on the same retained native handle.
+// This read never resolves another handle and never serializes current text.
+static bool selectionIdentityUnits(const uint16_t* units, size_t count, size_t maxBytes) {
+    if (count > maxBytes || (count && !units)) return false;
+    size_t bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const uint16_t c = units[i];
+        if (c == 0) return false;
+        if (c >= 0xd800 && c <= 0xdbff) {
+            if (++i >= count || units[i] < 0xdc00 || units[i] > 0xdfff) return false;
+            bytes += 4;
+        } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+        else bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+        if (bytes > maxBytes) return false;
+    }
+    return true;
+}
+
+static bool exactSelectionIdentityProperty(IUIAutomationElement* element, PROPERTYID property,
+                                           const uint16_t* expected, size_t count) {
+    VARIANT raw;
+    VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(property, TRUE, &raw);
+    bool matches = hr == S_OK && raw.vt == VT_BSTR && raw.bstrVal && SysStringLen(raw.bstrVal) == count;
+    if (matches) for (size_t i = 0; i < count; ++i) {
+        if (static_cast<uint16_t>(raw.bstrVal[i]) != expected[i]) { matches = false; break; }
+    }
+    VariantClear(&raw);
+    return matches;
+}
+
+// Dialog/Modal and class-name flags supply the same optional subrole metadata
+// as the ordinary native projection, with its documented default false/empty.
+// They do not prove selection or the item's content. A malformed read refuses.
+static bool selectionProjectionFlag(IUIAutomationElement* element, PROPERTYID property, bool& value) {
+    VARIANT raw;
+    VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(property, FALSE, &raw);
+    const bool isBool = raw.vt == VT_BOOL;
+    const bool known = lumiere_uia_field_privacy::explicitBool(hr == S_OK, isBool, isBool ? raw.boolVal : 0, value);
+    VariantClear(&raw);
+    return known;
+}
+
+static bool selectionProjectionSubrole(IUIAutomationElement* element, CONTROLTYPEID type, int32_t& result) {
+    if (type == UIA_TabItemControlTypeId) { result = 1; return true; }
+    bool dialog = false, modal = false;
+    if (!selectionProjectionFlag(element, UIA_IsDialogPropertyId, dialog)
+        || !selectionProjectionFlag(element, UIA_WindowIsModalPropertyId, modal)) return false;
+    VARIANT raw;
+    VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(UIA_ClassNamePropertyId, FALSE, &raw);
+    const bool known = hr == S_OK && raw.vt == VT_BSTR && raw.bstrVal;
+    constexpr uint16_t dialogClass[] = {'#','3','2','7','7','0'};
+    bool classIsDialog = known && SysStringLen(raw.bstrVal) == 6;
+    if (classIsDialog) for (size_t i = 0; i < 6; ++i) {
+        if (static_cast<uint16_t>(raw.bstrVal[i]) != dialogClass[i]) { classIsDialog = false; break; }
+    }
+    VariantClear(&raw);
+    if (!known) return false;
+    result = dialog || modal || classIsDialog ? 2 : 0;
+    return true;
+}
+
+// R12: strictly bounded expansion. The existing generic UIA mutation is not
+// a receipt. Read only the original retained menu and its ancestor chain, never
+// resolve a replacement, enumerate siblings, focus a window or synthesize input.
+static int exactMenuExpansion(IUIAutomationElement* element) {
+    VARIANT raw; VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(UIA_ExpandCollapseExpandCollapseStatePropertyId, TRUE, &raw);
+    int value = -1;
+    if (hr == S_OK && raw.vt == VT_I4) {
+        if (raw.lVal == ExpandCollapseState_Collapsed) value = 0;
+        else if (raw.lVal == ExpandCollapseState_Expanded) value = 1;
+    }
+    return VariantClear(&raw) == S_OK ? value : -1;
+}
+
+static bool exactMenuRoot(IUIAutomationElement* target, IUIAutomationElement* root,
+        const std::string& rootID, HWND window, int32_t pid) {
+    if (!target || !root || !window || rootID.empty() || GetForegroundWindow() != window
+        || exactRuntimeIdString(root) != rootID) return false;
+    UIA_HWND rootHandle = nullptr; int rootPID = 0;
+    IUIAutomation* uia = sharedUIA();
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (root->get_CurrentNativeWindowHandle(&rootHandle) != S_OK || static_cast<HWND>(rootHandle) != window
+        || root->get_CurrentProcessId(&rootPID) != S_OK || rootPID != pid
+        || !uia || uia->get_ControlViewWalker(walker.out()) != S_OK || !walker) return false;
+    ComPtr<IUIAutomationElement> cursor; cursor.ptr = target; target->AddRef();
+    for (int level = 0; level < 64 && cursor; ++level) {
+        BOOL same = FALSE; int ancestorPID = 0;
+        if (cursor->get_CurrentProcessId(&ancestorPID) != S_OK || ancestorPID != pid
+            || uia->CompareElements(cursor.get(), root, &same) != S_OK) return false;
+        if (same == TRUE) return level != 0 && exactRuntimeIdString(cursor.get()) == rootID
+            && GetForegroundWindow() == window;
+        UIA_HWND handle = nullptr;
+        if (cursor->get_CurrentNativeWindowHandle(&handle) != S_OK
+            || (handle && GetAncestor(static_cast<HWND>(handle), GA_ROOT) != window)) return false;
+        ComPtr<IUIAutomationElement> parent;
+        if (walker->GetParentElement(cursor.get(), parent.out()) != S_OK) return false;
+        cursor = std::move(parent);
+    }
+    return false;
+}
+
+static bool approvedMenuIdentity(const lumiere_uia_menu_identity& a) {
+    return a.name_length && selectionIdentityUnits(a.name, a.name_length, 16384)
+        && selectionIdentityUnits(a.help, a.help_length, 16384) && (a.kind == 0 || a.kind == 1)
+        && (a.subrole == 0 || a.subrole == 2)
+        && lumiere_uia_bounds::validInteger({a.left, a.top, a.right, a.bottom}, true);
+}
+
+static bool approvedMenuLocation(IUIAutomationElement* element, const lumiere_uia_menu_identity& a,
+        CONTROLTYPEID type, bool compareEmptyHelp = false) {
+    RECT frame{}; int32_t subrole = -1;
+    return exactSelectionIdentityProperty(element, UIA_NamePropertyId, a.name, a.name_length)
+        && ((!compareEmptyHelp && !a.help_length)
+            || exactSelectionIdentityProperty(element, UIA_HelpTextPropertyId, a.help, a.help_length))
+        && selectionProjectionSubrole(element, type, subrole) && subrole == a.subrole
+        && element->get_CurrentBoundingRectangle(&frame) == S_OK && frame.left == a.left && frame.top == a.top
+        && frame.right == a.right && frame.bottom == a.bottom;
+}
+
+static bool readRetainedMenu(const std::string& id, const std::string& rootID, HWND window, int32_t pid,
+        const lumiere_uia_menu_identity& a, ComPtr<IUIAutomationExpandCollapsePattern>& pattern,
+        lumiere_uia_menu_state& out) {
+    if (id.empty() || rootID.empty() || id == rootID || !window || GetForegroundWindow() != window
+        || !approvedMenuIdentity(a) || a.kind != 0) return false;
+    // The Menu container is structural; only a MenuItem has the supported
+    // expand/collapse operation in the native menu control contract.
+    const CONTROLTYPEID type = UIA_MenuItemControlTypeId;
+    uint64_t generation = 0, rootGeneration = 0; bool available = false;
+    ComPtr<IUIAutomationElement> element, root;
+    element.ptr = elementHandleCache().get(id, &generation);
+    root.ptr = elementHandleCache().get(rootID, &rootGeneration);
+    if (!generation || !rootGeneration || !currentScopedControl(element.get(), id, window, pid, type)
+        || !exactMenuRoot(element.get(), root.get(), rootID, window, pid)
+        || !explicitBooleanProperty(element.get(), UIA_IsExpandCollapsePatternAvailablePropertyId, false, available)
+        || !available || element->GetCurrentPatternAs(UIA_ExpandCollapsePatternId,
+             __uuidof(IUIAutomationExpandCollapsePattern), reinterpret_cast<void**>(pattern.out())) != S_OK || !pattern) return false;
+    const int first = exactMenuExpansion(element.get());
+    if (first < 0 || !approvedMenuLocation(element.get(), a, type)
+        || !exactMenuRoot(element.get(), root.get(), rootID, window, pid)
+        || !currentScopedControl(element.get(), id, window, pid, type)
+        || exactMenuExpansion(element.get()) != first
+        || !elementHandleCache().stillCurrent(rootID, root.get(), rootGeneration)
+        || !elementHandleCache().stillCurrent(id, element.get(), generation)) return false;
+    out = {first, generation, rootGeneration};
+    return true;
+}
+
+int lumiere_uia_menu_read(const char* target_id, const char* root_id, uintptr_t window, int32_t pid,
+        const lumiere_uia_menu_identity* approved, lumiere_uia_menu_state* out) {
+    if (!out) return -1;
+    *out = {};
+    try {
+        ensureThreadCOM(); ComPtr<IUIAutomationExpandCollapsePattern> pattern;
+        return approved && target_id && root_id && readRetainedMenu(target_id, root_id,
+            reinterpret_cast<HWND>(window), pid, *approved, pattern, *out) ? 0 : -1;
+    } catch (...) { return -1; }
+}
+
+int lumiere_uia_menu_set_checked(const char* target_id, const char* root_id, uintptr_t window, int32_t pid,
+        const lumiere_uia_menu_identity* approved, const lumiere_uia_menu_state* before, int expanded,
+        lumiere_uia_mutation_check check, lumiere_uia_mutation_check commit, void* context) {
+    bool dispatched = false;
+    try {
+        if (!approved || !before || !target_id || !root_id || !check || !commit || (expanded != 0 && expanded != 1)
+            || before->expanded != 1 - expanded || !before->generation || !before->root_generation) return 2;
+        // Authorization may wait for the UI host. Re-read all native facts AFTER
+        // that check, then atomically claim the live request at the final line.
+        if (!check(context)) return 4;
+        ensureThreadCOM(); ComPtr<IUIAutomationExpandCollapsePattern> pattern;
+        lumiere_uia_menu_state now{};
+        if (!readRetainedMenu(target_id, root_id, reinterpret_cast<HWND>(window), pid, *approved, pattern, now)
+            || now.expanded != before->expanded || now.generation != before->generation
+            || now.root_generation != before->root_generation) return 2;
+        return checkedReceiptMutation(commit, context, [&] {
+            dispatched = true;
+            return expanded ? pattern->Expand() : pattern->Collapse();
+        });
+    } catch (...) { return dispatched ? 3 : 2; }
+}
+
+// Real direct-parent relation, not ID-prefix, rectangle overlap or title
+// similarity. Only a single intermediate Menu container is allowed.
+static bool exactDirectMenuChild(IUIAutomationElement* child, IUIAutomationElement* parent,
+        const std::string& parentID, HWND window, int32_t pid) {
+    IUIAutomation* uia = sharedUIA(); ComPtr<IUIAutomationTreeWalker> walker;
+    ComPtr<IUIAutomationElement> first, second;
+    if (!uia || !child || !parent || uia->get_ControlViewWalker(walker.out()) != S_OK || !walker
+        || walker->GetParentElement(child, first.out()) != S_OK || !first) return false;
+    BOOL same = FALSE;
+    if (uia->CompareElements(first.get(), parent, &same) != S_OK) return false;
+    if (same == TRUE) return exactRuntimeIdString(first.get()) == parentID;
+    if (!currentScopedControl(first.get(), exactRuntimeIdString(first.get()), window, pid, UIA_MenuControlTypeId)
+        || walker->GetParentElement(first.get(), second.out()) != S_OK || !second) return false;
+    same = FALSE;
+    return uia->CompareElements(second.get(), parent, &same) == S_OK && same == TRUE
+        && exactRuntimeIdString(second.get()) == parentID;
+}
+
+static bool terminalMenuItem(IUIAutomationElement* item) {
+    bool canExpand = false;
+    if (!explicitBooleanProperty(item, UIA_IsExpandCollapsePatternAvailablePropertyId, false, canExpand)) return false;
+    if (!canExpand) return true;
+    VARIANT raw; VariantInit(&raw);
+    const auto hr = item->GetCurrentPropertyValueEx(UIA_ExpandCollapseExpandCollapseStatePropertyId, TRUE, &raw);
+    const bool leaf = hr == S_OK && raw.vt == VT_I4 && raw.lVal == ExpandCollapseState_LeafNode;
+    return VariantClear(&raw) == S_OK && leaf;
+}
+
+static bool retainedMenuChild(const std::string& itemID, const lumiere_uia_menu_identity& approvedItem,
+        const std::string& parentID, const lumiere_uia_menu_identity& approvedParent, const std::string& rootID,
+        HWND window, int32_t pid, ComPtr<IUIAutomationInvokePattern>& invoke, lumiere_uia_menu_child_binding& out) {
+    if (itemID.empty() || parentID.empty() || rootID.empty() || itemID == parentID || parentID == rootID
+        || itemID == rootID || !approvedMenuIdentity(approvedItem) || approvedItem.kind != 0
+        || !approvedMenuIdentity(approvedParent) || GetForegroundWindow() != window) return false;
+    ComPtr<IUIAutomationElement> item, parent, root; uint64_t i = 0, p = 0, r = 0;
+    item.ptr = elementHandleCache().get(itemID, &i);
+    parent.ptr = elementHandleCache().get(parentID, &p);
+    root.ptr = elementHandleCache().get(rootID, &r);
+    const CONTROLTYPEID parentType = approvedParent.kind == 0 ? UIA_MenuItemControlTypeId : UIA_MenuControlTypeId;
+    bool available = false;
+    if (!i || !p || !r || !currentScopedControl(item.get(), itemID, window, pid, UIA_MenuItemControlTypeId)
+        || !currentScopedControl(parent.get(), parentID, window, pid, parentType)
+        || !exactMenuRoot(parent.get(), root.get(), rootID, window, pid)
+        || !exactDirectMenuChild(item.get(), parent.get(), parentID, window, pid) || !terminalMenuItem(item.get())
+        || !explicitBooleanProperty(item.get(), UIA_IsInvokePatternAvailablePropertyId, false, available) || !available
+        || item->GetCurrentPatternAs(UIA_InvokePatternId, __uuidof(IUIAutomationInvokePattern),
+                                     reinterpret_cast<void**>(invoke.out())) != S_OK || !invoke
+        // An empty observed help string is still part of the terminal
+        // command's meaning. Only an explicitly supported, zero-length BSTR
+        // matches it; unsupported, null or changed text never permits Invoke.
+        || !approvedMenuLocation(parent.get(), approvedParent, parentType, true)
+        || !approvedMenuLocation(item.get(), approvedItem, UIA_MenuItemControlTypeId, true)
+        || !exactDirectMenuChild(item.get(), parent.get(), parentID, window, pid)
+        || !exactMenuRoot(parent.get(), root.get(), rootID, window, pid)
+        || !currentScopedControl(parent.get(), parentID, window, pid, parentType)
+        || !currentScopedControl(item.get(), itemID, window, pid, UIA_MenuItemControlTypeId)
+        || !terminalMenuItem(item.get()) || !elementHandleCache().stillCurrent(rootID, root.get(), r)
+        || !elementHandleCache().stillCurrent(parentID, parent.get(), p)
+        || !elementHandleCache().stillCurrent(itemID, item.get(), i)) return false;
+    out = {i, p, r}; return true;
+}
+
+int lumiere_uia_menu_child_read(const char* item, const lumiere_uia_menu_identity* item_identity,
+        const char* parent, const lumiere_uia_menu_identity* parent_identity, const char* root,
+        uintptr_t window, int32_t pid, lumiere_uia_menu_child_binding* out) {
+    if (!out) return -1;
+    *out = {};
+    try {
+        ensureThreadCOM(); ComPtr<IUIAutomationInvokePattern> invoke;
+        return item && parent && root && item_identity && parent_identity
+            && retainedMenuChild(item, *item_identity, parent, *parent_identity, root,
+                reinterpret_cast<HWND>(window), pid, invoke, *out) ? 0 : -1;
+    } catch (...) { return -1; }
+}
+
+int lumiere_uia_menu_child_invoke_checked(const char* item, const lumiere_uia_menu_identity* item_identity,
+        const char* parent, const lumiere_uia_menu_identity* parent_identity, const char* root,
+        uintptr_t window, int32_t pid, const lumiere_uia_menu_child_binding* prior,
+        lumiere_uia_mutation_check check, lumiere_uia_mutation_check commit, void* context) {
+    bool dispatched = false;
+    try {
+        if (!item || !parent || !root || !item_identity || !parent_identity || !prior || !check || !commit) return 2;
+        if (!check(context)) return 4;
+        ensureThreadCOM(); ComPtr<IUIAutomationInvokePattern> invoke; lumiere_uia_menu_child_binding now{};
+        if (!retainedMenuChild(item, *item_identity, parent, *parent_identity, root, reinterpret_cast<HWND>(window),
+             pid, invoke, now) || now.item_generation != prior->item_generation
+             || now.parent_generation != prior->parent_generation || now.root_generation != prior->root_generation) return 2;
+        return checkedReceiptMutation(commit, context, [&] { dispatched = true; return invoke->Invoke(); });
+    } catch (...) { return dispatched ? 3 : 2; }
+}
+
+// Exact post-Toggle receipt: the opposite explicit state now belongs to the
+// same retained logical checkbox. Its state is not its naming identity.
+// This read never resolves another handle, reads generic Value, or dispatches.
+int lumiere_uia_checkbox_confirm_toggled(const char* runtime_id, uintptr_t window_token, int32_t pid,
+        int expected_was_on, uint64_t expected_generation, const uint16_t* name, size_t name_length,
+        int compare_help, const uint16_t* help, size_t help_length, lumiere_uia_checkbox_identity* identity) {
+    if (!identity) return -1;
+    *identity = {};
+    try {
+        if ((expected_was_on != 0 && expected_was_on != 1) || !expected_generation
+            || !selectionIdentityUnits(name, name_length, 16384)
+            || (compare_help != 0 && compare_help != 1)
+            || (!compare_help && (!name_length || help_length))
+            || (compare_help && (!help_length || !selectionIdentityUnits(help, help_length, 16384)))) return -1;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationTogglePattern> pattern;
+        uint64_t generation = 0;
+        RECT frame{};
+        int32_t subrole = 0;
+        const int expectedNow = expected_was_on ? 0 : 1;
+        if (!boundCheckbox(id, window, pid, element, pattern, generation) || generation != expected_generation
+            || typedToggleState(element.get()) != expectedNow
+            || !exactSelectionIdentityProperty(element.get(), UIA_NamePropertyId, name, name_length)
+            || (compare_help && !exactSelectionIdentityProperty(element.get(), UIA_HelpTextPropertyId, help, help_length))
+            || element->get_CurrentBoundingRectangle(&frame) != S_OK
+            || !lumiere_uia_bounds::validInteger({frame.left, frame.top, frame.right, frame.bottom}, true)
+            || !selectionProjectionSubrole(element.get(), UIA_CheckBoxControlTypeId, subrole)
+            || typedToggleState(element.get()) != expectedNow
+            || !currentCheckbox(element.get(), id, window, pid)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return -1;
+        *identity = {frame.left, frame.top, frame.right, frame.bottom, subrole};
+        return 0;
+    } catch (...) { return -1; }
+}
+
+// The ordinary Swift projection uses ToggleState in preference to Value.
+// A direct Value comparison cannot prove that projected unnamed-cell content
+// unless the current provider explicitly offers Value but not Toggle. No
+// TextPattern or default availability is accepted in this narrow proof.
+static bool selectedValueOnlyCell(IUIAutomationElement* element) {
+    bool toggleAvailable = true, valueAvailable = false;
+    return explicitBooleanProperty(element, UIA_IsTogglePatternAvailablePropertyId, false, toggleAvailable) && !toggleAvailable
+        && explicitBooleanProperty(element, UIA_IsValuePatternAvailablePropertyId, false, valueAvailable) && valueAvailable;
+}
+
+int lumiere_uia_selection_confirm_selected(const char* runtime_id, uintptr_t window_token, int32_t pid, int kind,
+        uint64_t expected_generation, int32_t expected_type, const uint16_t* name, size_t name_length,
+        int compare_help, const uint16_t* help, size_t help_length,
+        int compare_value, const uint16_t* value, size_t value_length, lumiere_uia_selected_identity* identity) {
+    if (!identity) return -1;
+    *identity = {};
+    try {
+        // Generic snapshots truncate a cell's content to at most 500 UTF-8 bytes.
+        // A 497–500 byte observed prefix might already have been truncated at a
+        // scalar boundary; it cannot be used to certify an unchanged item.
+        if (!expected_generation || expected_type <= 0 || !selectionIdentityUnits(name, name_length, 16384)
+            || (compare_help != 0 && compare_help != 1) || (compare_value != 0 && compare_value != 1)
+            || (!compare_help && (!name_length || help_length || compare_value))
+            || (compare_help && !selectionIdentityUnits(help, help_length, 16384))
+            || (compare_help && kind == 2 && !compare_value)
+            || (compare_help && kind != 2 && !help_length)
+            || (compare_value && (kind != 2 || !value_length || !selectionIdentityUnits(value, value_length, 496)))
+            || (!compare_value && value_length)) return -1;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationSelectionItemPattern> pattern;
+        uint64_t generation = 0; CONTROLTYPEID type = 0;
+        bool selected = false;
+        if (boundSelection(id, window, pid, kind, element, pattern, generation, type) != 0
+            || generation != expected_generation || type != expected_type
+            || !explicitBooleanProperty(element.get(), UIA_SelectionItemIsSelectedPropertyId, false, selected) || !selected
+            || !exactSelectionIdentityProperty(element.get(), UIA_NamePropertyId, name, name_length)
+            || (compare_help && !exactSelectionIdentityProperty(element.get(), UIA_HelpTextPropertyId, help, help_length))) return -1;
+        // Content is needed only for a formerly unnamed selected cell. Never
+        // read Value on a named item, another role, or a stale/secure handle.
+        if (compare_value && (!currentScopedControl(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)
+            || !selectedValueOnlyCell(element.get())
+            || !exactSelectionIdentityProperty(element.get(), UIA_ValueValuePropertyId, value, value_length)
+            || !selectedValueOnlyCell(element.get()))) return -1;
+        RECT frame{};
+        int32_t subrole = 0;
+        if (element->get_CurrentBoundingRectangle(&frame) != S_OK
+            || !lumiere_uia_bounds::validInteger({frame.left, frame.top, frame.right, frame.bottom}, true)
+            || !selectionProjectionSubrole(element.get(), type, subrole)
+            || !explicitBooleanProperty(element.get(), UIA_SelectionItemIsSelectedPropertyId, false, selected) || !selected
+            || !currentScopedControl(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return -1;
+        const int32_t rawRole = type == UIA_HeaderControlTypeId || type == UIA_HeaderItemControlTypeId ? 1
+            : type == UIA_TabItemControlTypeId || type == UIA_RadioButtonControlTypeId ? 2 : 0;
+        *identity = {frame.left, frame.top, frame.right, frame.bottom, rawRole, subrole};
+        return 0;
+    } catch (...) { return -1; }
+}
+
+// Whole-field writes use only a typed editable ValuePattern on the retained
+// target. The reader returns equality, never the COM field string.
+static constexpr size_t kMaxWholeValueUnits = 65'536;
+
+static bool wholeValueUnitsValid(const uint16_t* units, size_t count) {
+    return count <= kMaxWholeValueUnits && (count == 0 || units != nullptr);
+}
+
+static bool desiredValueValid(const uint16_t* units, size_t count) {
+    if (!wholeValueUnitsValid(units, count)) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const auto c = units[i];
+        if ((c < 0x20 && c != 0x09 && c != 0x0a && c != 0x0d) ||
+            c == 0x7f || (c >= 0xf700 && c <= 0xf8ff)) return false;
+    }
+    return true;
+}
+
+static bool wholeValueSame(const uint16_t* one, size_t a, const uint16_t* two, size_t b) {
+    if (a != b) return false;
+    for (size_t i = 0; i < a; ++i) if (one[i] != two[i]) return false;
+    return true;
+}
+
+static bool valueTypeAllowed(CONTROLTYPEID type, int kind) {
+    return (kind == 0 && type == UIA_EditControlTypeId)
+        || (kind == 1 && (type == UIA_EditControlTypeId || type == UIA_DocumentControlTypeId));
+}
+
+static bool currentPlainEditable(IUIAutomationElement* element, const std::string& id, HWND window, int32_t pid, CONTROLTYPEID type) {
+    bool readOnly = true;
+    return currentScopedControl(element, id, window, pid, type)
+        && explicitBooleanProperty(element, UIA_ValueIsReadOnlyPropertyId, false, readOnly) && !readOnly;
+}
+
+static bool boundWholeValue(const std::string& id, HWND window, int32_t pid, int kind,
+                            ComPtr<IUIAutomationElement>& element,
+                            ComPtr<IUIAutomationValuePattern>& pattern,
+                            uint64_t& generation, CONTROLTYPEID& nativeType) {
+    if (id.empty() || !window || window != GetForegroundWindow()) return false;
+    element.ptr = elementHandleCache().get(id, &generation);
+    return element && generation != 0 && element->get_CurrentControlType(&nativeType) == S_OK
+        && valueTypeAllowed(nativeType, kind) && currentPlainEditable(element.get(), id, window, pid, nativeType)
+        && element->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern),
+              reinterpret_cast<void**>(pattern.out())) == S_OK && pattern
+        && currentPlainEditable(element.get(), id, window, pid, nativeType)
+        && elementHandleCache().stillCurrent(id, element.get(), generation);
+}
+
+// Explicit provider property only: a default empty VARIANT is not an empty
+// field. Compare exact UTF-16, not normalized strings, summaries or prefixes.
+static int compareExplicitWholeValue(IUIAutomationElement* element, const uint16_t* expected, size_t count) {
+    VARIANT raw;
+    VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(UIA_ValueValuePropertyId, TRUE, &raw);
+    int matched = -1;
+    if (hr == S_OK && raw.vt == VT_BSTR && raw.bstrVal) {
+        const size_t actual = SysStringLen(raw.bstrVal);
+        bool masksOnly = actual != 0 && actual <= kMaxWholeValueUnits;
+        if (masksOnly) {
+            for (size_t i = 0; i < actual; ++i) {
+                switch (static_cast<uint16_t>(raw.bstrVal[i])) {
+                    case 0x2022: case 0x25cf: case 0x2219: case 0x00b7: case 0x002a: case 0x25e6: case 0x2981: break;
+                    default: masksOnly = false; break;
+                }
+                if (!masksOnly) break;
+            }
+        }
+        if (actual <= kMaxWholeValueUnits && !masksOnly) {
+            matched = actual == count ? 1 : 0;
+            if (matched == 1) {
+                for (size_t i = 0; i < count; ++i) {
+                    if (static_cast<uint16_t>(raw.bstrVal[i]) != expected[i]) { matched = 0; break; }
+                }
+            }
+        }
+    }
+    VariantClear(&raw);
+    return matched;
+}
+
+int lumiere_uia_whole_value_compare(const char* runtime_id, uintptr_t window_token, int32_t pid, int kind,
+                                    const uint16_t* expected, size_t length, uint64_t* handle_generation, int32_t* native_type) {
+    if (!handle_generation || !native_type) return -1;
+    *handle_generation = 0; *native_type = 0;
+    try {
+        if (!wholeValueUnitsValid(expected, length)) return -1;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationValuePattern> pattern;
+        uint64_t generation = 0; CONTROLTYPEID type = 0;
+        if (!boundWholeValue(id, window, pid, kind, element, pattern, generation, type)) return -1;
+        const int matched = compareExplicitWholeValue(element.get(), expected, length);
+        if (matched < 0 || !currentPlainEditable(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return -1;
+        *handle_generation = generation; *native_type = type;
+        return matched;
+    } catch (...) { return -1; }
+}
+
+// A whole-value no-op is still about a particular approved field. Read only
+// its original retained handle, exact named identity, actual role/geometry
+// and complete current value. No text is serialized or mutation is issued.
+static bool readWholeIdentityMetadata(IUIAutomationElement* element, PROPERTYID property,
+                                      BOOL ignoreDefaults, std::u16string& text) {
+    VARIANT raw;
+    VariantInit(&raw);
+    const auto hr = element->GetCurrentPropertyValueEx(property, ignoreDefaults, &raw);
+    bool known = hr == S_OK && raw.vt == VT_BSTR && raw.bstrVal;
+    try {
+        if (known) {
+            const size_t count = SysStringLen(raw.bstrVal);
+            known = count <= 16384;
+            if (known) {
+                std::vector<uint16_t> units;
+                units.reserve(count);
+                for (size_t i = 0; i < count; ++i) units.push_back(static_cast<uint16_t>(raw.bstrVal[i]));
+                known = selectionIdentityUnits(units.data(), units.size(), 16384);
+                if (known) text.assign(units.begin(), units.end());
+            }
+        }
+    } catch (...) { VariantClear(&raw); throw; }
+    VariantClear(&raw);
+    return known;
+}
+
+static bool wholeIdentityRole(IUIAutomationElement* element, CONTROLTYPEID type, int kind, int32_t& role) {
+    std::u16string metadata;
+    if (type == UIA_EditControlTypeId) {
+        // Match the native projection's multiline role from its current ARIA
+        // metadata, rather than borrowing a prior approved Edit subtype.
+        if (!readWholeIdentityMetadata(element, UIA_AriaPropertiesPropertyId, FALSE, metadata)) return false;
+        role = metadata.find(u"multiline=true") != std::u16string::npos ? 1 : 0;
+    } else if (type == UIA_DocumentControlTypeId) {
+        // Browser documents are AXWebArea, not approved plain text areas.
+        if (!readWholeIdentityMetadata(element, UIA_FrameworkIdPropertyId, TRUE, metadata) || metadata.empty()
+            || metadata == u"Chrome" || metadata == u"Gecko" || metadata == u"InternetExplorer"
+            || metadata == u"MicrosoftEdge") return false;
+        role = 1;
+    } else return false;
+    return role == kind;
+}
+
+int lumiere_uia_whole_value_confirm_equal(const char* runtime_id, uintptr_t window_token, int32_t pid, int kind,
+        uint64_t expected_generation, int32_t expected_type, const uint16_t* name, size_t name_length,
+        int compare_help, const uint16_t* help, size_t help_length,
+        const uint16_t* value, size_t value_length, lumiere_uia_whole_identity* identity) {
+    if (!identity) return -1;
+    *identity = {};
+    try {
+        if (!expected_generation || expected_type <= 0 || !selectionIdentityUnits(name, name_length, 16384)
+            || (compare_help != 0 && compare_help != 1)
+            || (!compare_help && (!name_length || help_length))
+            || (compare_help && (!help_length || !selectionIdentityUnits(help, help_length, 16384)))
+            || !desiredValueValid(value, value_length)) return -1;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationValuePattern> pattern;
+        uint64_t generation = 0; CONTROLTYPEID type = 0;
+        RECT frame{};
+        int32_t role = 0, subrole = 0;
+        if (!boundWholeValue(id, window, pid, kind, element, pattern, generation, type)
+            || generation != expected_generation || type != expected_type
+            || !exactSelectionIdentityProperty(element.get(), UIA_NamePropertyId, name, name_length)
+            || (compare_help && !exactSelectionIdentityProperty(element.get(), UIA_HelpTextPropertyId, help, help_length))
+            || !wholeIdentityRole(element.get(), type, kind, role)
+            || element->get_CurrentBoundingRectangle(&frame) != S_OK
+            || !lumiere_uia_bounds::validInteger({frame.left, frame.top, frame.right, frame.bottom}, true)
+            || !selectionProjectionSubrole(element.get(), type, subrole)
+            || !currentPlainEditable(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)
+            || compareExplicitWholeValue(element.get(), value, value_length) != 1
+            || !currentPlainEditable(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) return -1;
+        *identity = {frame.left, frame.top, frame.right, frame.bottom, role, subrole};
+        return 0;
+    } catch (...) { return -1; }
+}
+
+int lumiere_uia_whole_value_set_checked(const char* runtime_id, uintptr_t window_token, int32_t pid, int kind,
+                                        const uint16_t* before, size_t before_length,
+                                        const uint16_t* desired, size_t desired_length,
+                                        uint64_t expected_generation, int32_t expected_type,
+                                        lumiere_uia_mutation_check check, void* context) {
+    bool dispatched = false;
+    BSTR allocated = nullptr;
+    try {
+        if (!wholeValueUnitsValid(before, before_length) || !desiredValueValid(desired, desired_length)
+            || wholeValueSame(before, before_length, desired, desired_length)) return 2;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationValuePattern> pattern;
+        uint64_t generation = 0; CONTROLTYPEID type = 0;
+        if (!boundWholeValue(id, window, pid, kind, element, pattern, generation, type)
+            || generation != expected_generation || type != expected_type) return 2;
+        // A counted BSTR preserves every code unit, including an intentional empty value.
+        allocated = SysAllocStringLen(reinterpret_cast<const OLECHAR*>(desired), static_cast<UINT>(desired_length));
+        if (!allocated) return 2;
+        // The value may have changed since pinning/approval (or pinning may
+        // have returned only a preview). Never replace an unverified baseline.
+        if (compareExplicitWholeValue(element.get(), before, before_length) != 1
+            || !currentPlainEditable(element.get(), id, window, pid, type)
+            || !elementHandleCache().stillCurrent(id, element.get(), generation)) {
+            SysFreeString(allocated); return 2;
+        }
+        const int result = checkedReceiptMutation(check, context, [&] {
+            dispatched = true;
+            return pattern->SetValue(allocated);
+        });
+        SysFreeString(allocated);
+        return result;
+    } catch (...) {
+        if (allocated) SysFreeString(allocated);
+        return dispatched ? 3 : 2;
+    }
+}
+
+// Scoped media slider receipt. No new generic RangeValue setter: use only
+// the original cached control, its exact native type/ancestry/runtime ID, and
+// an explicitly reported writable RangeValue with a known small change.
+static bool explicitMediaDouble(IUIAutomationElement* element, PROPERTYID id, double& out) {
+    if (!element) return false;
+    VARIANT raw;
+    VariantInit(&raw);
+    const HRESULT hr = element->GetCurrentPropertyValueEx(id, TRUE, &raw);
+    const bool known = hr == S_OK && raw.vt == VT_R8 && std::isfinite(raw.dblVal);
+    if (known) out = raw.dblVal;
+    VariantClear(&raw);
+    return known;
+}
+
+// Only the approved native Name/Help identity is compared. Reuse the
+// bounded exact UTF-16 comparator of the retained selected-item receipt;
+// neither string is returned, and no new element or form lookup is allowed.
+static bool meaningfulMediaIdentity(const uint16_t* units, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const uint16_t c = units[i];
+        if (!(c >= 0x09 && c <= 0x0d) && c != 0x20 && c != 0x85 && c != 0xa0 && c != 0x1680
+            && !(c >= 0x2000 && c <= 0x200a) && c != 0x2028 && c != 0x2029 && c != 0x202f
+            && c != 0x205f && c != 0x3000) return true;
+    }
+    return false;
+}
+
+static bool validMediaIdentity(const lumiere_uia_media_slider_identity* identity) {
+    if (!identity || !selectionIdentityUnits(identity->name, identity->name_length, 16384)
+        || (identity->compare_help != 0 && identity->compare_help != 1)
+        || (!identity->compare_help && identity->help_length)
+        || (identity->compare_help && !selectionIdentityUnits(identity->help, identity->help_length, 16384))) return false;
+    const bool named = meaningfulMediaIdentity(identity->name, identity->name_length);
+    return named || (identity->compare_help && meaningfulMediaIdentity(identity->help, identity->help_length));
+}
+
+static bool exactMediaIdentity(IUIAutomationElement* element, const lumiere_uia_media_slider_identity& identity) {
+    int32_t subrole = 0;
+    return exactSelectionIdentityProperty(element, UIA_NamePropertyId, identity.name, identity.name_length)
+        && (!identity.compare_help || exactSelectionIdentityProperty(element, UIA_HelpTextPropertyId,
+                                                identity.help, identity.help_length))
+        && selectionProjectionSubrole(element, UIA_SliderControlTypeId, subrole) && subrole == 0;
+}
+
+static bool boundMediaSlider(const std::string& id, HWND window, int32_t pid,
+                             const lumiere_uia_media_slider_identity* identity,
+                             ComPtr<IUIAutomationElement>& element,
+                             ComPtr<IUIAutomationRangeValuePattern>& pattern,
+                             lumiere_uia_media_slider_reading& state) {
+    if (!validMediaIdentity(identity)) return false;
+    uint64_t generation = 0;
+    element.ptr = elementHandleCache().get(id, &generation);
+    if (!generation || !currentScopedControl(element.get(), id, window, pid, UIA_SliderControlTypeId)
+        || element->GetCurrentPatternAs(UIA_RangeValuePatternId, __uuidof(IUIAutomationRangeValuePattern),
+               reinterpret_cast<void**>(pattern.out())) != S_OK || !pattern) return false;
+    bool readOnly = true;
+    if (!explicitBooleanProperty(element.get(), UIA_RangeValueIsReadOnlyPropertyId, false, readOnly) || readOnly
+        || !explicitMediaDouble(element.get(), UIA_RangeValueMinimumPropertyId, state.minimum)
+        || !explicitMediaDouble(element.get(), UIA_RangeValueMaximumPropertyId, state.maximum)
+        || !explicitMediaDouble(element.get(), UIA_RangeValueSmallChangePropertyId, state.small_change)
+        || !currentScopedControl(element.get(), id, window, pid, UIA_SliderControlTypeId)
+        || !elementHandleCache().stillCurrent(id, element.get(), generation)
+        || !exactMediaIdentity(element.get(), *identity)) return false;
+    RECT rect{};
+    if (!currentScopedControl(element.get(), id, window, pid, UIA_SliderControlTypeId)
+        || element->get_CurrentBoundingRectangle(&rect) != S_OK
+        || !explicitMediaDouble(element.get(), UIA_RangeValueValuePropertyId, state.value)
+        || !elementHandleCache().stillCurrent(id, element.get(), generation)
+        || GetForegroundWindow() != window) return false;
+    state.left = rect.left; state.top = rect.top; state.right = rect.right; state.bottom = rect.bottom;
+    state.handle_generation = generation;
+    return media_slider::valid(state);
+}
+
+int lumiere_uia_media_slider_read(const char* runtime_id, uintptr_t window_token, int32_t pid,
+                                  const lumiere_uia_media_slider_identity* identity,
+                                  lumiere_uia_media_slider_reading* reading) {
+    if (!reading) return -1;
+    *reading = {};
+    try {
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationRangeValuePattern> pattern;
+        lumiere_uia_media_slider_reading current{};
+        if (!boundMediaSlider(id, window, pid, identity, element, pattern, current)) return -1;
+        *reading = current;
+        return 0;
+    } catch (...) { return -1; }
+}
+
+int lumiere_uia_media_slider_step_checked(const char* runtime_id, uintptr_t window_token, int32_t pid,
+                                           const lumiere_uia_media_slider_identity* identity,
+                                           const lumiere_uia_media_slider_reading* expected,
+                                           int forward, double target, double goal,
+                                           lumiere_uia_mutation_check check, void* context) {
+    bool dispatched = false;
+    try {
+        if (!expected || !media_slider::safeStep(*expected, forward, target, goal)) return 2;
+        ensureThreadCOM();
+        const std::string id = runtime_id ? runtime_id : "";
+        HWND window = reinterpret_cast<HWND>(window_token);
+        ComPtr<IUIAutomationElement> element;
+        ComPtr<IUIAutomationRangeValuePattern> pattern;
+        lumiere_uia_media_slider_reading now{};
+        if (!boundMediaSlider(id, window, pid, identity, element, pattern, now)
+            || !media_slider::sameBaseline(*expected, now)
+            || !media_slider::safeStep(now, forward, target, goal)
+            || !elementHandleCache().stillCurrent(id, element.get(), now.handle_generation)
+            || GetForegroundWindow() != window) return 2;
+        return checkedReceiptMutation(check, context, [&] {
+            dispatched = true;
+            return pattern->SetValue(target);
+        });
+    } catch (...) { return dispatched ? 3 : 2; }
+}
+
 int lumiere_uia_perform(const char* runtime_id, const char* action) {
-    return lumiere_uia_perform_checked(runtime_id, action, [](void*) -> int { return 1; }, nullptr);
+    const int result = lumiere_uia_perform_checked(runtime_id, action, [](void*) -> int { return 1; }, nullptr);
+    return result == LUMIERE_UIA_SELECTION_PATTERN_ABSENT ? 2 : result; // preserve the unguarded ABI
 }
 
 int lumiere_uia_perform_checked(const char* runtime_id, const char* action, lumiere_uia_mutation_check check, void* context) {
@@ -1216,22 +2312,15 @@ int lumiere_uia_perform_checked(const char* runtime_id, const char* action, lumi
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId, __uuidof(IUIAutomationTogglePattern), reinterpret_cast<void**>(toggle.out()))) && toggle)) return 2;
             return checkedMutation(check, context, [&] { return toggle->Toggle(); });
         }
-        if (name == "expand" || name == "collapse" || name == "expandcollapse" || name == "axexpand" || name == "axcollapse") {
-            ComPtr<IUIAutomationExpandCollapsePattern> pattern;
-            if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, __uuidof(IUIAutomationExpandCollapsePattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
-            if (name == "expand" || name == "axexpand") return checkedMutation(check, context, [&] { return pattern->Expand(); });
-            if (name == "collapse" || name == "axcollapse") return checkedMutation(check, context, [&] { return pattern->Collapse(); });
-            ExpandCollapseState state = ExpandCollapseState_LeafNode;
-            if (FAILED(pattern->get_CurrentExpandCollapseState(&state))) return 3;
-            if (state == ExpandCollapseState_Collapsed) return checkedMutation(check, context, [&] { return pattern->Expand(); });
-            if (state == ExpandCollapseState_Expanded || state == ExpandCollapseState_PartiallyExpanded) {
-                return checkedMutation(check, context, [&] { return pattern->Collapse(); });
-            }
-            return 2;
-        }
+        // A runtime ID/name cannot attest a bounded expansion; all expansion
+        // routes must use the exact typed API. No generic or ambiguous toggle.
+        if (name == "expand" || name == "collapse" || name == "expandcollapse" || name == "axexpand" || name == "axcollapse") return 2;
         if (name == "select" || name == "axselect") {
             ComPtr<IUIAutomationSelectionItemPattern> pattern;
-            if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
+            const HRESULT hr = element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern),
+                reinterpret_cast<void**>(pattern.out()));
+            const int lookup = selectionLookupStatus(hr, pattern.get() != nullptr);
+            if (lookup != 0) return lookup;
             return checkedMutation(check, context, [&] { return pattern->Select(); });
         }
         if (name == "scrollintoview") {
@@ -1321,6 +2410,7 @@ char* lumiere_uia_page_address(uintptr_t hwnd) {
     try {
         ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
+        if (hwnd != 0) wakeAccessibilityTree(reinterpret_cast<HWND>(hwnd));
         ComPtr<IUIAutomationElement> root;
         if (!uia || hwnd == 0 || FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
         VARIANT type, no;

@@ -4,7 +4,9 @@ import LumiereProviders
 
 @Suite("Incomplete model responses")
 struct GenerationCutOffTests {
-    @Test(arguments: [true, false, nil] as [Bool?])
+    // This fixture verifies the provider's end marker, not executor speed. Explicit
+    // deadline arbitration is exercised separately. A broken stream still fails on hang.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false, nil] as [Bool?])
     func streamEnd(_ wasCut: Bool?) async throws {
         let upstream = AsyncThrowingStream<GenerationEvent, Error> { continuation in
             continuation.yield(.textDelta("partial"))
@@ -12,7 +14,8 @@ struct GenerationCutOffTests {
             continuation.finish()
         }
         let guarded = TextModelWait.guarding(
-            upstream, limits: .default, providerID: "fixture", providerName: "Fixture", round: 0, report: nil
+            upstream, limits: .default, providerID: "fixture", providerName: "Fixture", round: 0, report: nil,
+            clock: ManualWaitClock().waitClock
         )
         var text = ""
         var finished = false

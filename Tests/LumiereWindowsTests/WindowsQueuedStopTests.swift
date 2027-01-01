@@ -112,6 +112,27 @@ struct WindowsQueuedStopTests {
         gate.finishReal(request)
     }
 
+    @Test("An admitted request not yet parked cannot revive after lock/unlock")
+    func unlockDoesNotReadmitOldRealWork() async throws {
+        let gate = WindowsTrainingAdmission()
+        defer { gate.close() }
+        let operations: [WindowsTrainingAdmission.RealOperation] = [.task, .voice, .settings, .confirmation]
+        let old = try operations.map { op in
+            try #require(gate.beginReal(op))
+        }
+        gate.setSessionAvailable(false); gate.setSessionAvailable(true)
+        for ticket in old {
+            #expect(!gate.acceptsRealWork(ticket))
+            if ticket == old[0] || ticket == old[1] {
+                #expect(await gate.waitForEarlierStops(ticket) == false)
+            }
+            gate.finishReal(ticket)
+        }
+        let fresh = try #require(gate.beginReal(.task))
+        #expect(gate.acceptsRealWork(fresh))
+        gate.finishReal(fresh)
+    }
+
     @Test(.timeLimit(.minutes(1))) func availabilityLossAndCloseReleasePendingWaiters() async throws {
         for closing in [false, true] {
             let gate = WindowsTrainingAdmission()

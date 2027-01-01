@@ -420,7 +420,7 @@ document.querySelectorAll('#tiles svg').forEach(svg=>{
   svg.removeAttribute('aria-hidden');
   svg.setAttribute('tabindex','0');
   svg.setAttribute('role','button');
-  svg.setAttribute('aria-label','Ampliar ícone de '+svg.getAttribute('width')+' px');
+  svg.setAttribute('aria-label','Enlarge icon: '+svg.getAttribute('width')+' px');
   svg.onclick=()=>{
     const copy=svg.cloneNode(true);
     copy.removeAttribute('tabindex');
@@ -432,31 +432,31 @@ document.querySelectorAll('#tiles svg').forEach(svg=>{
 });
 zoom.onclick=()=>zoom.close();
 const palette=[
-  ['Fundo','FFFFFF','0A1122'],['Superfície','F1F5FB','142449'],['Texto','0B1735','EFF7FF'],
-  ['Ação','1456E8','A9EDFF'],['Reflexo','65F3FF','65F3FF'],['Erro','BA2345','FF9CAF']
+  ['Background','FFFFFF','0A1122'],['Surface','F1F5FB','142449'],['Text','0B1735','EFF7FF'],
+  ['Action','1456E8','A9EDFF'],['Highlight','65F3FF','65F3FF'],['Error','BA2345','FF9CAF']
 ];
 for(const [token,...hex] of palette)byId('colors').insertAdjacentHTML('beforeend',
   '<div><div>'+token+'</div>'+hex.map(c=>'<span><i style="background:#'+c+'"></i>#'+c+'</span>').join('')+'</div>');
 
-const labels=['Em espera','Ouvindo','Pensando','Agindo','Confirmação','Interrompido','Erro','Peça algo…','Envio simulado'];
-const hints=['Pronto para receber um pedido.','A altura das ondas acompanha a voz.','Organizando os próximos passos.','O cursor se move até o alvo.','Só você autoriza o envio.','Você disse “para”. O cursor foi liberado.','Sem conexão. Seu rascunho foi preservado.','','Mensagem enviada apenas na simulação.'];
+const labels=['Idle','Listening','Thinking','Acting','Confirmation','Stopped','Error','Ask anything…','Simulated send'];
+const hints=['Ready for a request.','Wave height follows the voice.','Planning the next steps.','The cursor moves to its target.','Only you can authorize sending.','You said “stop”. Cursor control has been returned.','No connection. Your draft has been kept.','','Message sent in the simulation only.'];
 const menuIcon=i=>'<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><use href="#state'+i+'"/></svg>';
 byId('options').innerHTML=labels.slice(0,7).map((label,i)=>'<button>'+menuIcon(i)+label+'</button>').join('');
 const glyph=d=>'<svg class="glyph" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4">'+d+'</svg>';
 const logo='<svg class="v" aria-hidden="true" viewBox="0 0 400 400"><use href="#ribbon"/></svg>';
-const stopButton='<button class="stop" aria-label="Parar"></button>';
-const dismiss='<button class="dismiss" aria-label="Fechar">×</button>';
+const stopButton='<button class="stop" aria-label="Stop"></button>';
+const dismiss='<button class="dismiss" aria-label="Close">×</button>';
 const check=glyph('<path d="M16 3L27 7V15Q27 24 16 29Q5 24 5 15V7Z"/><path d="m11 16 3 3 7-7"/>');
 const faces=[
-  logo+'Em espera',
-  '<div class="voiceMark">'+logo+'<div class="meter" aria-hidden="true">'+'<i></i>'.repeat(7)+'</div></div>Ouvindo'+stopButton,
-  '<div class="orbit"></div>Pensando'+stopButton,
-  '<div class="tool"><svg width="32" class="folded" viewBox="0 0 400 400" aria-hidden="true"><use href="#ribbonTail"/><use class="tip" href="#ribbonTip"/></svg><svg class="moving" width="26" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6Q2 1 7 3L28 15Q32 18 27 19L18 20L12 29Q10 32 9 28Z" fill="currentColor"/></svg></div>Agindo'+stopButton,
-  check+'Enviar este e-mail?<button class="cancel">Cancelar</button><button class="confirm">Confirmar</button>',
-  glyph('<path d="M11 8V24M21 8V24" stroke-width="5"/>')+'Interrompido'+dismiss,
-  glyph('<circle cx="16" cy="16" r="12"/><path d="M16 9v8m0 5v.1"/>')+'Erro<button class="again">Tentar de novo</button>',
-  logo+'<input aria-label="Pedido simulado" placeholder="Peça algo…" autocomplete="off"><button class="mic" aria-label="Ouvir">'+glyph('<rect x="12" y="4" width="8" height="16" rx="4"/><path d="M7 15a9 9 0 0 0 18 0m-9 0v4"/>')+'</button>',
-  check+'Envio simulado'+dismiss
+  logo+'Idle',
+  '<div class="voiceMark">'+logo+'<div class="meter" aria-hidden="true">'+'<i></i>'.repeat(7)+'</div></div>Listening'+stopButton,
+  '<div class="orbit"></div>Thinking'+stopButton,
+  '<div class="tool"><svg width="32" class="folded" viewBox="0 0 400 400" aria-hidden="true"><use href="#ribbonTail"/><use class="tip" href="#ribbonTip"/></svg><svg class="moving" width="26" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6Q2 1 7 3L28 15Q32 18 27 19L18 20L12 29Q10 32 9 28Z" fill="currentColor"/></svg></div>Acting'+stopButton,
+  check+'Send this email?<button class="cancel">Cancel</button><button class="confirm">Confirm</button>',
+  glyph('<path d="M11 8V24M21 8V24" stroke-width="5"/>')+'Stopped'+dismiss,
+  glyph('<circle cx="16" cy="16" r="12"/><path d="M16 9v8m0 5v.1"/>')+'Error<button class="again">Try again</button>',
+  logo+'<input aria-label="Simulated request" placeholder="Ask anything…" autocomplete="off"><button class="mic" aria-label="Listen">'+glyph('<rect x="12" y="4" width="8" height="16" rx="4"/><path d="M7 15a9 9 0 0 0 18 0m-9 0v4"/>')+'</button>',
+  check+'Simulated send'+dismiss
 ];
 const widths=[162,230,190,168,438,220,232,466,236];
 class Capsule{
@@ -519,9 +519,9 @@ function choose(i,loop=false,voice=false){
   byId('caption').textContent=hints[i];
   age=0;auto=loop;speaking=voice;
   talk.setAttribute('aria-pressed',String(voice));
-  talk.textContent=voice?'Parar fala':'Simular fala';
+  talk.textContent=voice?'Stop speech':'Simulate speech';
   cycle.classList.toggle('active',auto);
-  cycle.textContent=auto?'Pausar ciclo':'Reproduzir ciclo';
+  cycle.textContent=auto?'Pause cycle':'Play cycle';
 }
 choose(1);
 buttons('options',i=>choose(i));
@@ -627,9 +627,9 @@ function start(){
   field.value='';
   mode='run';clock=0;
   live.show(-1);live.layout(56);
-  send.textContent='Enviar';send.classList.remove('pressed');
+  send.textContent='Send';send.classList.remove('pressed');
   pointer.style.opacity=0;
-  target();status(0,'Acionando');
+  target();status(0,'Activating');
 }
 function finish(){
   mode='idle';placement(94,0,0);
@@ -646,16 +646,16 @@ function hide(again=false){
   mode='exit';clock=0;
   live.show(-1);live.el.inert=true;
   pointer.style.opacity=0;send.classList.remove('pressed');
-  status(0,'Recolhendo');
+  status(0,'Collapsing');
 }
 function result(ok){
   if(mode!=='run'&&mode!=='wait')return;
   mode='result';clock=0;resultY=anchor.y;
-  outcome=ok?'Envio simulado concluído':'Interrompido · nenhum envio';
+  outcome=ok?'Simulated send complete':'Stopped · nothing sent';
   live.show(ok?8:5);
   status(live.state,outcome);
   pointer.style.opacity=0;send.classList.remove('pressed');
-  if(ok)send.textContent='Enviado';
+  if(ok)send.textContent='Sent';
 }
 function command(){
   if(mode==='run'&&live.state===7){editing=false;clock=2600}
@@ -716,7 +716,7 @@ function runFrame(dt){
   const i=t<460?-1:t<800?0:t<2600?7:t<4360?1:t<5800?2:t<7660?3:4;
   if(live.state!==i){
     live.show(i);
-    status(i,i===7?'Digite ou aguarde a fala simulada':i===4?'Aguardando sua confirmação':labels[i]);
+    status(i,i===7?'Type or wait for the simulated speech':i===4?'Waiting for your confirmation':labels[i]);
   }
   const blur=ease((t-785)/320)-ease((t-2610)/340);
   if(reduced){

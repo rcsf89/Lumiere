@@ -270,6 +270,16 @@ final class LocalHTTPServer: @unchecked Sendable {
         }
         let response = "HTTP/1.1 \(stub.status) \(reason)\r\nContent-Type: application/json\r\nContent-Length: \(stub.body.utf8.count)\r\nConnection: close\r\n\r\n\(stub.body)"
         let sent = sendAll(Data(response.utf8), to: client)
+        #if os(Windows)
+        // send() only queues the response. Signal EOF on this Connection: close
+        // reply and let the peer finish before the accept loop closes the socket.
+        // stop() can still interrupt the receive through activeClient.
+        if sent, shutdown(client, SD_SEND) == 0 {
+            var trailing: UInt8 = 0
+            let count = recvBytes(client, &trailing, 1)
+            if count > 0 { Issue.record("Unexpected trailing bytes after the framed loopback request") }
+        }
+        #endif
         locked { if sent { counters.replies += 1 } else { counters.writeFailures += 1 } }
     }
 

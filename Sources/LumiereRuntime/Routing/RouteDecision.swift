@@ -251,6 +251,8 @@ public struct DecisionCallReport: Hashable, Sendable {
 /// The outcome of routing one final transcript: steps ready to run, or a
 /// streaming plan the coordinator consumes, or nothing.
 public enum RouteDecision: Sendable {
+    /// Local, terminal, non-executable menu status. Never a planner answer.
+    case menuNotice(LocalMenuNotice, metrics: RoutingMetrics)
     /// Locally closed steps (FastPath or decision-derived).
     case steps([ActionStep], metrics: RoutingMetrics, route: RouterRouteKind)
     /// Streaming planner output; each `PlannedStep` arrives as its line closes.
@@ -272,7 +274,7 @@ public enum RouteDecision: Sendable {
         case .planned: return .planner
         case .ignored: return .ignore
         case .unableToDecide: return .ignore
-        case .continuous: return .local
+        case .continuous, .menuNotice: return .local
         }
     }
 
@@ -283,7 +285,7 @@ public enum RouteDecision: Sendable {
         case let .planned(_, metrics): return metrics
         case let .ignored(metrics): return metrics
         case let .unableToDecide(_, metrics): return metrics
-        case let .continuous(_, metrics): return metrics
+        case let .continuous(_, metrics), let .menuNotice(_, metrics): return metrics
         }
     }
 }

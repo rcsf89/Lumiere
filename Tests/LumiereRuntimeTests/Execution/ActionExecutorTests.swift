@@ -365,6 +365,59 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
     }
 }
 
+/// Simulated UIA dispatch only. The replacement is unnamed and occupies the same rectangle.
+private final class BoundDispatchFixture: AccessibilityReader, Sendable {
+    enum Reply: CaseIterable, Sendable {
+        case lockedBefore, notSentBefore, acknowledged, acknowledgedThenLocked, acknowledgedReplacement
+        case unconfirmedReplacement, timeoutReplacement
+    }
+    let base: FakeAccessibilityReader
+    let page: AccessibilitySnapshot
+    let reply: Reply
+
+    init(_ page: AccessibilitySnapshot, _ reply: Reply) {
+        self.page = page
+        self.reply = reply
+        base = FakeAccessibilityReader(snapshots: [page], frontmost: page.app)
+        base.allowSelection(of: [page.elements[0].id])
+    }
+
+    func frontmostApplication() async throws -> AppRef? { try await base.frontmostApplication() }
+    func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot { try await base.snapshot(query) }
+    func element(at point: Point) async throws -> ScreenElement? { try await base.element(at: point) }
+    func pin(_ element: ScreenElement) async throws -> ScreenElement { try await base.pin(element) }
+    func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { base.changes(for: app) }
+    func focus(_ element: ElementID) async throws { try await base.focus(element) }
+    func setValue(_ value: String, on element: ElementID) async throws { try await base.setValue(value, on: element) }
+
+    func perform(_ actionName: String, on element: ElementID) async throws {
+        if reply == .lockedBefore { throw InputDispatchRefusal.hostUnavailable }
+        if reply == .notSentBefore { throw AccessibilityActionError.notSent(element, action: actionName) }
+        try await base.perform(actionName, on: element)
+        try finish(actionName, element)
+    }
+    func select(_ element: ElementID) async throws {
+        if reply == .lockedBefore { throw InputDispatchRefusal.hostUnavailable }
+        if reply == .notSentBefore { throw AccessibilityActionError.notSent(element, action: "AXSelect") }
+        try await base.select(element)
+        try finish("AXSelect", element)
+    }
+    private func finish(_ name: String, _ element: ElementID) throws {
+        switch reply {
+        case .lockedBefore, .notSentBefore, .acknowledged: return
+        case .acknowledgedThenLocked:
+            base.setSnapshots([])
+        case .acknowledgedReplacement, .unconfirmedReplacement, .timeoutReplacement:
+            var changed = page
+            changed.elements[0].id = ElementID(rawValue: "new-runtime-id")
+            changed.elements[0].isSelected = true
+            base.setSnapshots([changed], frontmost: page.app)
+            if reply == .unconfirmedReplacement { throw AccessibilityActionError.unconfirmed(element, action: name) }
+            if reply == .timeoutReplacement { throw LumiereError.timeout }
+        }
+    }
+}
+
 @Suite("ActionExecutor", .timeLimit(.minutes(2)))
 struct ActionExecutorTests {
     @Test func clickElementPrefersAXPressWhenAvailable() async {
@@ -825,6 +878,47 @@ struct ActionExecutorTests {
         let result2 = await step2Task.value
         #expect(result2.outcome == .cancelled)
         #expect(result2.interruptSource == .escapeKey)
+    }
+
+    @Test func boundAccessibilityDispatchCannotUseAnUnnamedReplacementOrReplayAfterLock() async {
+        for route in ["press", "explicit", "select"] {
+            var page = makeSampleSnapshot()
+            page.elements[0].title = nil
+            page.elements[0].label = nil
+            if route == "select" {
+                page.elements[0].role = .row
+                page.elements[0].rawRole = "AXRow"
+                page.elements[0].actions = []
+            }
+            let id = page.elements[0].id
+            let action: Action = route == "explicit" ? .performElementAction(id, name: "AXPress")
+                : .click(target: .element(id), button: .left, count: 1)
+            let scope = ActionWindowEvidence(identity: .init(pid: page.app.pid, token: 7,
+                frame: Rect(x: 0, y: 0, width: 640, height: 480)), rootElement: nil)
+            for reply in BoundDispatchFixture.Reply.allCases {
+                let reader = BoundDispatchFixture(page, reply)
+                let harness = ExecutorHarness(snapshot: page, accessibilityOverride: reader)
+                let result = await ActionWindowContext.$current.withValue(scope) {
+                    await harness.run(makeStep(action))
+                }
+                let refused = reply == .lockedBefore || reply == .notSentBefore
+                let unknown = reply == .unconfirmedReplacement || reply == .timeoutReplacement ||
+                    (route == "select" && (reply == .acknowledgedReplacement || reply == .acknowledgedThenLocked))
+                let confirmed = !refused && !unknown
+                let diagnostic = Comment(rawValue: "\(route), \(reply)")
+                #expect(reader.base.recordedActions().map(\.element) == (refused ? [] : [id]), diagnostic)
+                #expect(harness.input.recordedPrimitives().isEmpty, diagnostic)
+                #expect((result.outcome == .success) == confirmed, diagnostic)
+                #expect(result.interruptSource == (confirmed ? nil : .safety), diagnostic)
+                #expect(result.effectApplied == !refused && !result.targetChanged, diagnostic)
+                #expect(result.journalEffect == (unknown ? nil : confirmed), diagnostic)
+                let journal = ActionJournal()
+                _ = await journal.record(result)
+                let summary = await journal.minimizedSummary()
+                #expect(summary.reportedEffects == (confirmed ? 1 : 0), diagnostic)
+                #expect(summary.unverifiedEffects == (unknown ? 1 : 0), diagnostic)
+            }
+        }
     }
 
     @Test func boundSetValueDistinguishesUnconfirmedFromNotSentWithoutRetryOrUndo() async {

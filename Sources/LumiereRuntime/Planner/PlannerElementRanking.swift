@@ -9,7 +9,11 @@ import LumiereCore
 /// 1. what can be used and is on screen: buttons, links, fields, menus, list items, tabs;
 /// 2. texts that name or give context to the focused element or a field, and controls that cannot be used now;
 /// 3. loose text and containers, and a field that only repeats the name of its row;
-/// 4. lines that only repeat what another line says.
+/// 4. lines that only repeat what another line says;
+/// 5. the inert background behind an open modal dialog or sheet (`ModalTreePruning`): it cannot be used
+///    until the dialog is answered, so the dialog's subtree claims the budget first and background lines
+///    only fill what is left. Repeat lines drop to 6 then, so they never crowd out a real background
+///    control. Without a modal, nothing here changes.
 ///
 /// Inside a tier the elements take turns by series: the first of every series, then the second, and so on. A
 /// series is a run of look-alike elements (the rows of a list, the buttons repeated on each row), so a long list
@@ -326,6 +330,19 @@ struct PlannerElementRanking {
                       unlabeled < Self.maximumCited {
                 unlabeled += 1
                 tiers[index] = 0
+            }
+        }
+
+        // Modal pruning last, over every reason above: a cited or focused background control is still
+        // blocked by the dialog, and the dialog's own lines keep the tier they earned.
+        let modal = ModalTreePruning.classify(elements)
+        if modal.isPruning {
+            for index in elements.indices {
+                switch modal.classifications[index] {
+                case .inertBackground: tiers[index] = max(tiers[index], 5)
+                case .activeModal, .context, .unaffected:
+                    if repeats[index] { tiers[index] = max(tiers[index], 6) }
+                }
             }
         }
 

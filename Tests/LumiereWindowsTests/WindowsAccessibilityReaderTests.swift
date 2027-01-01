@@ -21,6 +21,83 @@ struct WindowsAccessibilityBoundaryTests {
         #expect(calls == 1)
     }
 
+    @Test("only an explicit unsupported selection permits another input route")
+    func selectionRequiresExplicitUnsupportedResult() throws {
+        let id = ElementID(rawValue: "synthetic-selection")
+        try WindowsAccessibilityReader.checkSelectionResult(0, on: id)
+        for status: Int32 in [1, 2] {
+            #expect(throws: AccessibilityActionError.notSent(id, action: "AXSelect")) {
+                try WindowsAccessibilityReader.checkSelectionResult(status, on: id)
+            }
+        }
+        for status: Int32 in [3, -1, 99] {
+            #expect(throws: AccessibilityActionError.unconfirmed(id, action: "AXSelect")) {
+                try WindowsAccessibilityReader.checkSelectionResult(status, on: id)
+            }
+        }
+        #expect(throws: CancellationError.self) { try WindowsAccessibilityReader.checkSelectionResult(4, on: id) }
+        #expect(throws: LumiereError.unsupported("This element cannot be selected")) {
+            try WindowsAccessibilityReader.checkSelectionResult(5, on: id)
+        }
+    }
+
+    @Test("Typed target identity does not accept recycled IDs, roles, labels or geometry")
+    func typedMutationUsesActualDecodedIDAndExistingIdentity() throws {
+        let app = AppRef(bundleID: "test.fixture", name: "Fixture", pid: 7)
+        let id = ElementID(rawValue: "runtime")
+        let approved = ScreenElement(id: id, role: .checkbox, rawRole: "AXCheckBox", title: "Option",
+            value: "0", frame: Rect(x: 10, y: 10, width: 80, height: 25), app: app)
+        var live = approved
+        live.value = "1" // State is checked by the separate native receipt.
+        try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        #expect(throws: InputDispatchRefusal.windowChanged) {
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: "recycled", live: live)
+        }
+        live.title = "Other"
+        #expect(throws: InputDispatchRefusal.windowChanged) {
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        }
+        live = approved; live.role = .radio
+        #expect(throws: InputDispatchRefusal.windowChanged) {
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        }
+        live = approved; live.frame = Rect(x: 200, y: 200, width: 80, height: 25)
+        #expect(throws: InputDispatchRefusal.windowChanged) {
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        }
+        live = approved; live.id = ElementID(rawValue: "replacement")
+        #expect(throws: InputDispatchRefusal.windowChanged) {
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        }
+    }
+
+    @Test("Typed target uses content as identity for unnamed cells, not mutable control state")
+    func typedMutationPreservesUnnamedContentIdentity() throws {
+        let id = ElementID(rawValue: "synthetic-item")
+        let app = AppRef(bundleID: "test.fixture", name: "Fixture", pid: 7)
+        for role in [ElementRole.staticText, .link, .cell, .menuItem] {
+            var approved = ScreenElement(id: id, role: role, rawRole: role.rawValue,
+                value: "A", frame: Rect(x: 10, y: 10, width: 80, height: 25), app: app)
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: approved)
+            var live = approved; live.value = "B"
+            #expect(throws: InputDispatchRefusal.windowChanged) {
+                try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+            }
+            live.value = nil
+            #expect(throws: InputDispatchRefusal.windowChanged) {
+                try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+            }
+            approved.title = "Named item"; live = approved; live.value = "changed"
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        }
+        for role in [ElementRole.checkbox, .radio, .tab, .row, .textField, .textArea, .slider] {
+            let approved = ScreenElement(id: id, role: role, rawRole: role.rawValue, value: "old state",
+                frame: Rect(x: 10, y: 10, width: 80, height: 25), app: app)
+            var live = approved; live.value = "new state"; live.isSelected.toggle()
+            try WindowsAccessibilityReader.verifyTypedMutationIdentity(approved: approved, nativeID: id.rawValue, live: live)
+        }
+    }
+
     @Test("revoked session refuses every mutation before touching the desktop")
     func revokedReader() async {
         let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: false, mutationAllowed: { false })

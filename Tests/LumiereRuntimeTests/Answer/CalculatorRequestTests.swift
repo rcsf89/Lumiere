@@ -53,7 +53,7 @@ struct CalculatorRequestTests {
             capabilities: [.textInput, .textGeneration, .streamingOutput],
             fallbackEvents: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))],
             canTurnThinkingOff: true)
-        let engine = TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false)
+        let engine = TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         let route = try await engine.route(
             transcript: typed("abre a calculadora e calcula 90 vezes 52"),
             context: RoutingContext(snapshot: AccessibilitySnapshot(app: browser, elements: [], capturedAt: Date()),

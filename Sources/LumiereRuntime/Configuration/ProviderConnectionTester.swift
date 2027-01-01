@@ -36,13 +36,16 @@ public struct ProviderConnectionReport: Hashable, Codable, Sendable {
     public var httpStatus: Int?
     /// Ready-to-show message in the person's language, always secret-free.
     public var messagePtBR: String
-    /// Consulted endpoint path (never carries the key), when a request was made.
+    /// Primary connection-check endpoint path (never carries the key), when a request was made.
     public var checkedEndpoint: String?
     /// True when checking this provider costs money (Jev). On the default test
     /// nothing was called; see `performedPaidCall`.
     public var mayCostMoney: Bool
     /// True only when the explicit paid Jev call was actually performed.
     public var performedPaidCall: Bool
+    /// Ephemeral native-model-list evidence, populated only on an explicit local readiness check.
+    /// Never implies inference success or grants another modality.
+    public var localModelResidency: LocalModelResidency?
 
     public init(
         providerID: ProviderID,
@@ -52,7 +55,8 @@ public struct ProviderConnectionReport: Hashable, Codable, Sendable {
         messagePtBR: String,
         checkedEndpoint: String? = nil,
         mayCostMoney: Bool = false,
-        performedPaidCall: Bool = false
+        performedPaidCall: Bool = false,
+        localModelResidency: LocalModelResidency? = nil
     ) {
         self.providerID = providerID
         self.isSuccess = isSuccess
@@ -62,6 +66,7 @@ public struct ProviderConnectionReport: Hashable, Codable, Sendable {
         self.checkedEndpoint = checkedEndpoint
         self.mayCostMoney = mayCostMoney
         self.performedPaidCall = performedPaidCall
+        self.localModelResidency = localModelResidency
     }
 }
 
@@ -154,7 +159,9 @@ public struct ProviderConnectionTester: Sendable {
 
     /// Runs the cheapest network check for `entry` with a short deadline.
     /// Never throws; the secret is only sent as an auth header, never logged.
-    public func test(_ entry: ConfiguredProvider) async -> ProviderConnectionReport {
+    /// `includeLocalResidency` is for the explicit local Settings test only. It adds at most one
+    /// read-only native GET, after the selected model has passed the existing catalogue check.
+    public func test(_ entry: ConfiguredProvider, includeLocalResidency: Bool = false) async -> ProviderConnectionReport {
         if Self.isNamedLocal(entry), !SessionProviderPolicy.acceptsLocalTextModelID(entry.model) {
             return Self.report(providerID: entry.id, failure: .invalidConfiguration,
                 message: interfaceAppText("Escolhe um modelo de conversa local, sem referência a modelos na nuvem nem modelos de embeddings. Não foi enviado nenhum pedido.",
@@ -174,11 +181,21 @@ public struct ProviderConnectionTester: Sendable {
                     message: interfaceAppText("A configuração do modelo local é inválida. Usa um endereço de loopback sem chave.",
                                      "Invalid local model settings. Use a loopback address without a key."))
             }
-            let read = await readModelCatalog(for: local, endpoint: endpoint, secret: nil)
+            guard !Task.isCancelled else { return Self.cancelledLocalTest(local.id) }
+            let read = await readModelCatalog(for: local, endpoint: endpoint, secret: nil,
+                maximumResponseBytes: includeLocalResidency ? LocalModelResidency.maximumResponseBytes : nil)
+            guard !Task.isCancelled else { return Self.cancelledLocalTest(local.id) }
             switch read.result {
             case let .unavailable(report): return report
             case let .loaded(models):
-                return Self.localModelReport(for: local, models: models, endpoint: read.checkedEndpoint, status: read.httpStatus)
+                var report = Self.localModelReport(for: local, models: models, endpoint: read.checkedEndpoint, status: read.httpStatus)
+                guard includeLocalResidency, report.isSuccess,
+                      let selected = Self.selectedLocalCatalogModel(for: local, models: models) else { return report }
+                let residency = await readLocalModelResidency(for: local, selectedID: selected.id)
+                guard !Task.isCancelled else { return Self.cancelledLocalTest(local.id) }
+                report.localModelResidency = residency
+                report.messagePtBR = residency.interfaceMessage()
+                return report
             }
         }
         if entry.openCodePlan == .go {
@@ -558,11 +575,7 @@ public struct ProviderConnectionTester: Sendable {
             return report(providerID: entry.id, failure: .invalidConfiguration,
                           message: localEmptyCatalogMessage, httpStatus: status, checkedEndpoint: endpoint)
         }
-        let requested = entry.model
-        let usesDefaultTag = entry.options["localServer"] == "ollama"
-            && requested.split(separator: "/").last.map { !$0.contains(":") } == true
-        guard let selected = models.first(where: { $0.id == requested
-            || (usesDefaultTag && $0.id == requested + ":latest") }) else {
+        guard let selected = selectedLocalCatalogModel(for: entry, models: models) else {
             return report(providerID: entry.id, failure: .invalidConfiguration, message: interfaceAppText(
                 "O servidor local respondeu, mas não anunciou o modelo escolhido. Confirma o nome, a versão e se está disponível no servidor. Não foi enviado nenhum pedido de geração.",
                 "The local server responded but did not advertise the selected model. Check its name, tag and server availability. No inference request was sent."),
@@ -578,6 +591,39 @@ public struct ProviderConnectionTester: Sendable {
             "O servidor local anunciou o modelo escolhido. Foi consultada apenas a lista: esta verificação não confirma geração de texto, visão ou funcionamento offline.",
             "The local server advertised the selected model. Only the list was checked: this does not verify text generation, vision or offline operation."),
             httpStatus: status, checkedEndpoint: endpoint)
+    }
+
+    private static func selectedLocalCatalogModel(for entry: ConfiguredProvider,
+                                                  models: [ProviderModelInfo]) -> ProviderModelInfo? {
+        let requested = entry.model
+        let usesDefaultTag = entry.options["localServer"] == "ollama"
+            && requested.split(separator: "/").last.map { !$0.contains(":") } == true
+        return models.first(where: { $0.id == requested
+            || (usesDefaultTag && $0.id == requested + ":latest") })
+    }
+
+    private static func cancelledLocalTest(_ id: ProviderID) -> ProviderConnectionReport {
+        report(providerID: id, failure: .cancelled, message: interfaceAppText(
+            "A verificação foi cancelada.", "The check was cancelled."))
+    }
+
+    /// Called only after the configured model passed a real catalogue read. Keep
+    /// the same validated origin and injected transport (Windows provides the
+    /// revocable, no-redirect/credential/cookie/proxy loopback transport).
+    /// An unsupported endpoint, unknown schema or failure is *unknown*, not
+    /// evidence of an unloaded model. This is not a cache or an inference call.
+    private func readLocalModelResidency(for entry: ConfiguredProvider, selectedID: String) async -> LocalModelResidency {
+        guard !Task.isCancelled, ConfigurationValidator.validate(entry) == nil,
+              let local = SessionProviderPolicy.localOnly.select(entry),
+              let base = local.baseURL,
+              let server = local.options["localServer"],
+              let endpoint = LocalModelResidency.nativeEndpoint(at: base, server: server) else { return .unknown }
+        let shortTimeout = min(timeout, .seconds(2))
+        let request = HTTPRequest(url: endpoint, method: "GET", headers: ["Accept": "application/json"],
+            timeout: shortTimeout, maximumResponseBytes: LocalModelResidency.maximumResponseBytes)
+        guard case let .success(response) = await perform(request, providerID: local.id,
+                    localCatalog: true, deadlineOverride: shortTimeout), !Task.isCancelled else { return .unknown }
+        return LocalModelResidency.fromNativeResponse(response.body, server: server, selectedID: selectedID)
     }
 
     /// Everything the provider lists, whatever each model does.
@@ -671,7 +717,7 @@ public struct ProviderConnectionTester: Sendable {
 
     /// Keep the actual catalogue path, including an Ollama /api/tags fallback.
     private func readModelCatalog(
-        for entry: ConfiguredProvider, endpoint: URL, secret: Secret?
+        for entry: ConfiguredProvider, endpoint: URL, secret: Secret?, maximumResponseBytes: Int? = nil
     ) async -> ModelCatalogRead {
         var collected: [ProviderModelInfo] = []
         var cursor: String?
@@ -689,7 +735,8 @@ public struct ProviderConnectionTester: Sendable {
             guard let pageURL = Self.pageURL(for: entry, base: currentEndpoint, cursor: cursor) else {
                 break
             }
-            let request = makeModelsRequest(endpoint: pageURL, entry: entry, secret: secret)
+            var request = makeModelsRequest(endpoint: pageURL, entry: entry, secret: secret)
+            request.maximumResponseBytes = maximumResponseBytes
             switch await perform(request, providerID: entry.id, secret: secret, localCatalog: localCatalog) {
             case let .failure(report):
                 if cursor != nil, !collected.isEmpty {
@@ -732,7 +779,9 @@ public struct ProviderConnectionTester: Sendable {
         _ models: [ProviderModelInfo], entry: ConfiguredProvider, endpoint: URL, status: Int?,
         sawFilteredOutModels: Bool = false
     ) -> ModelListResult {
-        let result = Self.normalized(models, keepingOrder: entry.type == .chatGPTSubscription)
+        let result = Self.isNamedLocal(entry)
+            ? Self.normalizedLocalCatalog(models, for: entry)
+            : Self.normalized(models, keepingOrder: entry.type == .chatGPTSubscription)
         if result.isEmpty {
             // Everything can be turned off in the account, and the person needs to hear that.
             if entry.openCodePlan == .go || Self.isNamedLocal(entry) { return .loaded([]) }
@@ -752,6 +801,41 @@ public struct ProviderConnectionTester: Sendable {
             ))
         }
         return .loaded(result)
+    }
+
+    /// A named local catalogue may repeat an exact model ID with contradictory
+    /// metadata. Keep disqualifying evidence from either row; do not let an
+    /// earlier, less restrictive entry confirm a hosted/embedding model.
+    /// A duplicate may only restrict advertised vision/tool flags, not grant
+    /// new capabilities. Do not mix this policy into hosted-provider dedup.
+    private static func normalizedLocalCatalog(
+        _ models: [ProviderModelInfo], for entry: ConfiguredProvider
+    ) -> [ProviderModelInfo] {
+        var byID: [String: ProviderModelInfo] = [:]
+        for model in models {
+            guard let prior = byID[model.id] else {
+                byID[model.id] = model
+                continue
+            }
+            let priorAdmitted = prior.serves(entry)
+            let modelAdmitted = model.serves(entry)
+            var representative = priorAdmitted && !modelAdmitted ? model : prior
+            // Retain explicit remote evidence even if both rows already rule
+            // the model out for different reasons. The hint is inert; the
+            // server's remote address/model strings are never retained.
+            let remote = SessionProviderPolicy.remoteCatalogHint
+            if (prior.capabilityHints.contains(remote) || model.capabilityHints.contains(remote)),
+               !representative.capabilityHints.contains(remote) {
+                representative.capabilityHints.append(remote)
+                representative.capabilityHints.sort()
+            }
+            representative.supportsImageInput = priorAdmitted && modelAdmitted
+                && prior.supportsImageInput && model.supportsImageInput
+            representative.supportsTools = priorAdmitted && modelAdmitted
+                && prior.supportsTools && model.supportsTools
+            byID[model.id] = representative
+        }
+        return normalized(Array(byID.values))
     }
 
     /// Drops repeated ids, keeping the first, and sorts by id (case-insensitive, then exact).
@@ -1002,13 +1086,14 @@ public struct ProviderConnectionTester: Sendable {
     }
 
     private func perform(_ request: HTTPRequest, providerID: ProviderID, secret: Secret? = nil,
-                         localCatalog: Bool = false) async -> PerformOutcome {
+                         localCatalog: Bool = false, deadlineOverride: Duration? = nil) async -> PerformOutcome {
         let transport = self.transport
-        let deadline = self.timeout
+        let deadline = deadlineOverride ?? self.timeout
         do {
             let response = try await withThrowingTaskGroup(of: HTTPResponse.self) { group in
                 group.addTask {
-                    try await transport.send(request)
+                    try Task.checkCancellation()
+                    return try await transport.send(request)
                 }
                 group.addTask {
                     try await Task.sleep(for: deadline)
@@ -1020,7 +1105,13 @@ public struct ProviderConnectionTester: Sendable {
                 group.cancelAll()
                 return first
             }
-            if let refusal = OpenCodeRefusal(
+            // The production transport admitted every buffered fragment under
+            // this ceiling; also enforce it for injected transports before any
+            // String/JSON conversion. Loopback never needs a cloud error decoder.
+            if let cap = request.maximumResponseBytes, response.body.count > cap {
+                throw HTTPResponseTooLarge()
+            }
+            if !localCatalog, let refusal = OpenCodeRefusal(
                 status: response.statusCode, body: String(decoding: response.body, as: UTF8.self), url: request.url
             ) {
                 return .failure(Self.report(refusal, providerID: providerID, status: response.statusCode, endpoint: request.url.path))
@@ -1124,6 +1215,10 @@ public struct ProviderConnectionTester: Sendable {
 
     private func mapError(_ error: any Error, providerID: ProviderID, checkedEndpoint: String,
                           localCatalog: Bool = false) -> ProviderConnectionReport {
+        if error is HTTPResponseTooLarge, localCatalog {
+            return Self.report(providerID: providerID, failure: .decoding,
+                message: LocalModelResidency.oversizedCatalogMessage(), checkedEndpoint: checkedEndpoint)
+        }
         if LocalModelProxyPolicy.rejected(error) {
             return Self.report(providerID: providerID, failure: .invalidConfiguration,
                 message: interfaceAppText("O pedido local foi bloqueado antes de sair: existe um proxy no ambiente do Lumière.",

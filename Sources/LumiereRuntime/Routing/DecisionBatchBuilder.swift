@@ -272,25 +272,15 @@ public struct DecisionBatchBuilder: Sendable {
     /// (same convention as `ScreenFrame.frameInPoints`).
     ///
     /// Returns nil — the caller must not click — when the box is not a finite,
-    /// non-inverted rect inside [0,1] (RT1b), the frame is missing, or the
+    /// positive-area rect inside [0,1] (RT1b), the frame is invalid or missing, or the
     /// converted center falls outside the frame.
     static func globalPoint(fromNormalizedBox rect: Rect, frameInPoints: Rect?) -> Point? {
-        guard let frameInPoints, isValidNormalizedBox(rect) else { return nil }
-        let center = rect.center
-        let point = Point(
-            x: frameInPoints.minX + center.x * frameInPoints.size.width,
-            y: frameInPoints.minY + center.y * frameInPoints.size.height
-        )
-        guard point.x.isFinite, point.y.isFinite, frameInPoints.contains(point) else { return nil }
-        return point
+        PlannerScreenImage.globalPoint(fromNormalizedBox: rect, frameInPoints: frameInPoints)
     }
 
-    /// Finite, non-inverted, inside [0,1] on every edge (RT1b): a hostile or
-    /// non-conforming provider answer is treated as "no box located".
+    /// Finite, positive-area, non-collapsed, inside [0,1] on every edge (RT1b).
     static func isValidNormalizedBox(_ rect: Rect) -> Bool {
-        let values = [rect.minX, rect.minY, rect.maxX, rect.maxY]
-        guard values.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) else { return false }
-        return rect.size.width >= 0 && rect.size.height >= 0
+        PlannerScreenImage.isValidNormalizedBox(rect)
     }
 
     /// One line per element, preceded by the redacted app-name header;

@@ -12,17 +12,19 @@ enum NamedCloseFinder {
     }
 
     /// Nil when nothing on the screen in hand answers to the name.
-    static func find(_ asked: NamedClose, on screen: AccessibilitySnapshot) -> Found? {
+    static func find(_ asked: NamedClose, on screen: AccessibilitySnapshot, visibleTabsOnly: Bool = false) -> Found? {
         guard let closeTab = try? KeyCombo(key: "w", modifiers: [.command]) else { return nil }
-        if PageName.isInFront(asked.words, site: asked.site, on: screen) { return .actions([.press(closeTab)], confirmsTab: false) }
-        if let app = asked.application, app.isRunning { return quit(app) }
         // A page's own tab is not one Command-W takes, in a browser or out of it.
         let tabs = TabStrip.strips(in: screen).filter { !$0.isInPage }.flatMap(\.tabs).filter { tab in
             [tab.title, tab.label].compactMap { $0 }.contains { PageName.isNamed($0, asked.words, isSite: asked.site != nil) }
         }
+        // A named close does not mean "the current one". Selection, the window title and an
+        // installed app of the same name must not override two matching tab identities.
+        guard tabs.count <= 1 else { return .several }
+        if !visibleTabsOnly, PageName.isInFront(asked.words, site: asked.site, on: screen) { return .actions([.press(closeTab)], confirmsTab: false) }
+        if let app = asked.application, app.isRunning { return quit(app) }
         if tabs.contains(where: TabStrip.isSelected) { return .actions([.press(closeTab)], confirmsTab: false) }
         guard let tab = tabs.first else { return nil }
-        guard tabs.count == 1 else { return .several }
         return .actions([.performElementAction(tab.id, name: "AXPress"), .press(closeTab)], confirmsTab: true)
     }
 
@@ -68,7 +70,7 @@ extension TurnRouterEngine {
             return .unableToDecide(message: message, metrics: metrics)
         }
 
-        let found = snapshot.flatMap { NamedCloseFinder.find(asked, on: $0) }
+        let found = snapshot.flatMap { NamedCloseFinder.find(asked, on: $0, visibleTabsOnly: visibleTabsOnly) }
             ?? asked.application.flatMap { $0.isRunning ? NamedCloseFinder.quit($0) : nil }
         switch found {
         case let .actions(actions, confirmsTab):
@@ -79,6 +81,12 @@ extension TurnRouterEngine {
 
         // A browser that shows no strip still has tabs: its own search tells. It opens in front of the person, so not for a
         // common noun.
+        if visibleTabsOnly, asked.isName, let snapshot, KnownApplications.isBrowser(snapshot.app.bundleID),
+           !TabStrip.read(in: snapshot).contains(where: { !$0.isInPage }) {
+            // A cached title or address is not proof of which tab a close would affect.
+            // No further UI read or shortcut outside the managed executor.
+            return say(SpokenMessages.tabNotConfirmed())
+        }
         if asked.isName, let tabSearch, let snapshot, KnownApplications.isBrowser(snapshot.app.bundleID),
            !TabStrip.read(in: snapshot).contains(where: { !$0.isInPage }) {
             let joined = asked.words.joined()

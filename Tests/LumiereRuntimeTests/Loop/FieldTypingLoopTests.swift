@@ -54,7 +54,7 @@ struct FieldTypingLoopTests {
     ) async -> Run {
         let decider = FakeDecisionProvider(answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])])
         let writer = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
-        let engine = TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false)
+        let engine = TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
         let typed = elements.map { element in
             var element = element
             element.isFocused = element.id.rawValue == "q" || element.isFocused

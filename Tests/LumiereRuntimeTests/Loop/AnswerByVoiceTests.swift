@@ -345,7 +345,12 @@ struct AnswerByVoiceTests {
             await bench.say("confirmar")
             await bench.settle()
             #expect(await bench.runs(count))
-            #expect(await waitUntil { await bench.recognizer.sessions[count - 1].wasCancelled }, "closed with its question")
+            // Guard the index: if the session-count expectation above timed out, indexing
+            // here would crash the whole test process instead of failing this test.
+            #expect(await waitUntil {
+                let sessions = await bench.recognizer.sessions
+                return sessions.indices.contains(count - 1) && sessions[count - 1].wasCancelled
+            }, "closed with its question")
         }
         await turn.value
         #expect(await !bench.listener.isListening)

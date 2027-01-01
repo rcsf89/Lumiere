@@ -107,3 +107,13 @@ function Invoke-PackageProbeProcess([string]$Executable, [int]$TimeoutSeconds) {
         } finally { $p.Dispose() }
     }
 }
+
+# Only wrap a child receipt already checked by Assert-ProbeResult and emit the
+# independent pins already checked by verify-windows-candidate.ps1 in this run.
+function New-ProbeEnvelope([ValidateSet('Staging','Installed')][string]$Phase, [pscustomobject]$Validated,
+        [string]$InstallerPin, [string]$ManifestPin) {
+    $phaseName = if ($Phase -ieq 'Staging') { 'Staging' } else { 'Installed' }
+    [pscustomobject][ordered]@{ schemaVersion=2; phase=$phaseName; version=$Validated.version;
+        revision=$Validated.revision; installerSHA256=$InstallerPin.ToLowerInvariant();
+        manifestSHA256=$ManifestPin.ToLowerInvariant(); exitCode=$Validated.exitCode; checks=$Validated.checks }
+}

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import LumiereCore
+import LumiereRuntime
 @testable import LumiereWindows
 
 @Suite("Explicit classic CLI destinations")
@@ -53,13 +54,37 @@ struct WindowsVisionConnectionTests {
         }
     }
 
-    @Test func hostedModelAliasesAreNotAcceptedByLocalTransport() {
-        for model in ["fixture:cloud", "fixture-CLOUD"] {
-            #expect(throws: LumiereError.self) {
-                _ = try WindowsVisionConnection(endpoint: "http://127.0.0.1:1234/v1", model: model,
-                                                keyVariable: nil, readKey: noKey)
-            }
+    @Test(arguments: ["fixture:cloud", "fixture-CLOUD", "fixture:8b-cloud", "fixture-cloud:latest",
+                      "namespace/fixture-CLOUD:latest", "namespace/fixture:CLouD"])
+    func hostedModelAliasesAreNotAcceptedByLocalTransport(_ model: String) {
+        #expect(SessionProviderPolicy.localOnly.select(.ollama(model: model, enabled: true)) == nil)
+        #expect(throws: LumiereError.self) {
+            _ = try WindowsVisionConnection(endpoint: "http://127.0.0.1:1234/v1", model: model,
+                                            keyVariable: nil, readKey: noKey)
         }
+    }
+
+    @Test(arguments: ["fixture:latest", "namespace/fixture:8b", "cloudberry:latest", "fixture-cloudless:latest"])
+    func unrelatedNamesRemainAdmittedByBothLocalRoutes(_ model: String) throws {
+        #expect(SessionProviderPolicy.localOnly.select(.ollama(model: model, enabled: true)) != nil)
+        let c = try WindowsVisionConnection(endpoint: "http://127.0.0.1:1234/v1", model: model,
+                                            keyVariable: nil, readKey: noKey)
+        #expect(c.isLoopback)
+        #expect(c.model == model)
+        #expect(c.key == nil)
+    }
+
+    @Test func explicitlyRemoteHTTPSModelMayRetainItsSelectedAlias() throws {
+        var keyReads = 0
+        let c = try WindowsVisionConnection(endpoint: "https://example.invalid/v1", model: "fixture-cloud:latest",
+                                            keyVariable: "FIXTURE") { name in
+            keyReads += 1
+            #expect(name == "FIXTURE")
+            return "synthetic-only"
+        }
+        #expect(!c.isLoopback)
+        #expect(c.model == "fixture-cloud:latest")
+        #expect(keyReads == 1)
     }
 
     @Test func remoteRequiresExplicitCredentialAndSecureTransport() {

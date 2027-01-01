@@ -8,6 +8,128 @@ import LumiereTestSupport
 
 @Suite("Answer text")
 struct AnswerTextTests {
+    @Test func compactSpeechAndDisplayBoundAnIndivisibleClusterInBytes() {
+        let cluster = "a" + String(repeating: "\u{0301}", count: 17_000)
+        let input = "Resultado " + cluster + " final"
+        let compact = AnswerText.presentation(input, isComplete: true, expandedReading: false)
+        let expanded = AnswerText.presentation(input, isComplete: true, expandedReading: true, readingLanguage: .japanese)
+        #expect(compact.speech == "Resultado…")
+        #expect(compact.display == compact.speech)
+        #expect(expanded.speech == compact.speech)
+        #expect(compact.speech.utf8.count <= AnswerText.maximumCompactBytes)
+        #expect(!compact.speech.contains("\u{0301}"))
+        #expect(AnswerText.visible(cluster, isComplete: true) == "…")
+    }
+
+    @Test func compactTextPreservesNormalMultilingualAndJoinedCharacters() {
+        for text in ["O relógio está certo.", "この操作は取り消せます。", "📅 🧑🏽‍💻 👨‍👩‍👧‍👦"] {
+            let r = AnswerText.presentation(text, isComplete: true, expandedReading: false)
+            #expect(r.display == text)
+            #expect(r.speech == text)
+        }
+        // A whole joined-emoji cluster remains intact immediately before the cut.
+        let family = "👨‍👩‍👧‍👦"
+        let output = AnswerText.visible(String(repeating: family, count: 590), isComplete: true)
+        #expect(output.hasSuffix("…"))
+        let before = output.dropLast()
+        #expect(!before.isEmpty && before.allSatisfy { String($0) == family })
+        #expect(output.count <= AnswerText.maximumCharacters && output.utf8.count <= AnswerText.maximumCompactBytes)
+    }
+
+    @Test func compactLimitsApplyOnlyAfterTheExistingPrivacyFilters() {
+        let prefix = "A conta está pronta. password: hunter2. "
+        let input = prefix + String(repeating: "日", count: 800)
+        for expanded in [false, true] {
+            let r = AnswerText.presentation(input, isComplete: true, expandedReading: expanded)
+            #expect(!r.display.contains("hunter2") && !r.speech.contains("hunter2"))
+            #expect(r.speech.count <= AnswerText.maximumCharacters && r.speech.utf8.count <= AnswerText.maximumCompactBytes)
+        }
+    }
+
+    @Test func expandedTextReadingHasItsOwnBoundAndKeepsRedaction() {
+        let source=String(repeating: "texto ", count: 160) + "password: hunter2."
+        let ordinary=AnswerText.visible(source, isComplete: true)
+        let expanded=AnswerText.visible(source, isComplete: true, expandedReading: true)
+        #expect(expanded.count > ordinary.count)
+        #expect(!expanded.contains("hunter2"))
+        let cjk=AnswerText.visible("例 " + String(repeating: "日", count: 3000), isComplete: true,
+                                   expandedReading: true, readingLanguage: .japanese)
+        #expect(cjk.count <= AnswerText.maximumReadingCharacters && cjk.count > 2300)
+        #expect(cjk.hasSuffix("[回答を短縮しました：表示上限]"))
+    }
+
+    @Test(arguments: [
+        ("Intro\n\n- Item one.\n- Item two.", "Intro\n\n- Item one.\n- Item two."),
+        ("**Introdução**\r\n\r\n• Um\n• Dois", "Introdução\n\n• Um\n• Dois"),
+        ("説明\u{2028}項目一\u{2029}項目二", "説明\n項目一\n\n項目二"),
+        ("标题\n\n- 第一项\n- 第二项", "标题\n\n- 第一项\n- 第二项"),
+        ("**Sim**\u{202E}\r\n\n\tisto `é`\u{200B} certo.\u{0007}", "Sim\n\nisto é certo.")
+    ])
+    func expandedReadingUsesOnlySettledSanitizedTokens(_ source: String, _ expected: String) {
+        let reply = AnswerText.presentation(source, isComplete: true, expandedReading: true)
+        #expect(reply.display == expected)
+        #expect(reply.speech == whole(source))
+        #expect(reply.display.split(whereSeparator: \.isWhitespace).joined(separator: " ") == reply.speech)
+    }
+
+    @Test(arguments: [
+        "O cartão é 4111\n1111\n1111\n1111, validade 12/30.",
+        "A palavra-passe é\nabacate azul.",
+        "The password is\n\"hunter\" for the router.",
+        "A senha é\nAbacate42!",
+        "O CPF dela é\n529.982.247-25.",
+        "Note\n-----BEGIN PRIVATE KEY-----\nSENSITIVEKEY"
+    ])
+    func redactionNeverRunsOnIndividualLinesOrRestoresHiddenPartial(_ source: String) {
+        #expect(AnswerText.visible(source, isComplete: true, expandedReading: true) == whole(source))
+        for count in 0...source.count {
+            let prefix = String(source.prefix(count))
+            let display = AnswerText.visible(prefix, isComplete: false, expandedReading: true)
+            #expect(display.split(whereSeparator: \.isWhitespace).joined(separator: " ").utf8.elementsEqual(partial(prefix).utf8))
+        }
+    }
+
+    @Test(arguments: [
+        "CPF: 529.\n982.\n247-25", "CPF: 52 998224725", "O CPF dela é 529 982 247 25",
+        "SSN: 123-\n45- 6789", "Social Security Number is 123 45 6789",
+        "NIF: 123 456 789", "Número de identificação fiscal é 123. 456. 789",
+        "Número de identificación fiscal: 12345678Z"
+    ])
+    func explicitDocumentPrefixesCannotReachAnyAnswerPresentation(_ source: String) {
+        for count in 0...source.count {
+            let prefix = String(source.prefix(count))
+            for complete in [false, true] {
+                let display = AnswerText.visible(prefix, isComplete: complete, expandedReading: true)
+                let compact = AnswerText.visible(prefix, isComplete: complete)
+                let displayHasNumber = display.contains { $0.isNumber }
+                let compactHasNumber = compact.contains { $0.isNumber }
+                #expect(!displayHasNumber)
+                #expect(!compactHasNumber)
+            }
+        }
+        let notice=AnswerText.withoutPasswordsOrLabelledIDs(source + "; pedido 42.")
+        #expect(notice.hasSuffix("; pedido 42.") && notice.contains(AnswerText.hidden))
+    }
+
+    @Test func expandedReadingKeepsOnlySettledPrefixAndBoundsFormattingWork() {
+        #expect(AnswerText.visible("First sentence.\n\n- Next, unfin", isComplete: false, expandedReading: true)
+            == "First sentence.\n\n- Next,")
+        #expect(!AnswerText.visible("São\n1.609 ", isComplete: false, expandedReading: true).contains("1.609"))
+        for raw in [String(repeating: "x\n", count: 100), String(repeating: " ", count: 33000) + "Primeiro\nSegundo"] {
+            #expect(AnswerText.visible(raw, isComplete: true, expandedReading: true) == whole(raw))
+        }
+    }
+
+    @Test(arguments: InterfaceLanguage.allCases)
+    func readingTruncationNoticeFitsWithinBudget(_ language: InterfaceLanguage) {
+        let marker = InterfaceText.localized(
+            "[Resposta encurtada: limite de leitura]", language: language)
+        let answer=AnswerText.visible(String(repeating: "日", count: 3000), isComplete: true,
+                                      expandedReading: true, readingLanguage: language)
+        #expect(answer.count <= AnswerText.maximumReadingCharacters && answer.count > 2300)
+        #expect(answer.hasSuffix(marker))
+    }
+
     private func whole(_ text: String) -> String { AnswerText.visible(text, isComplete: true) }
     private func partial(_ text: String) -> String { AnswerText.visible(text, isComplete: false) }
 
@@ -180,6 +302,77 @@ struct AnswerParsingTests {
     }
 }
 
+/// Only the acting frame is delayed. No renderer, keyboard, model, microphone
+/// or speech device is opened: the coordinator and its real reply policy do run.
+private actor DelayedReplyActingOverlay: Overlay {
+    let acting = LoopLatch()
+    private(set) var submissions: [(text: String, complete: Bool)] = []
+    func show(state: AgentState, detail: String?) async {
+        if state == .acting { await acting.enterAndWait() }
+    }
+    func highlight(_ rect: Rect, style: HighlightStyle) async {}
+    func showPointerIntent(at point: Point) async {}
+    func requestConfirmation(_ request: ConfirmationRequest) async -> Bool { false }
+    func showAnswer(_ text: String, isComplete: Bool) async { submissions.append((text, isComplete)) }
+    func hide() async {}
+}
+
+@Suite("R12 current reply output after queued typing feedback")
+struct ReplyLayoutHandoffTests {
+    @Test(arguments: [false, true])
+    func modeAndDisplayLanguageAreResolvedAfterPreviousTypingFrameOrStop(_ stopAtBarrier: Bool) async {
+        let replyMode = ReplySpeechGate(textOnly: false)
+        let overlay = DelayedReplyActingOverlay(), voice = FakeVoiceIO(), executor = FakeStepExecutor()
+        // Use an acknowledged Windows-like host selection that is deliberately
+        // different from process defaults, without creating or changing any defaults.
+        let chosen: InterfaceLanguage = InterfaceLanguage.current() == .japanese ? .chinese : .japanese
+        let oldLanguage = InterfaceLanguage.english
+        let latest = SessionActivityFlag(false)
+        let text = String(repeating: "A resposta tem vários parágrafos e continua numa nova linha para leitura.\n",
+                          count: 40) + "Fim."
+        let truncationMarker = InterfaceText.localized("[Resposta encurtada: limite de leitura]", language: chosen)
+        let write = LoopTestFixtures.step(.typeText(text: "Olá", into: .focused), origin: .fastPath)
+        let answer = PlannerAnswer(text: text, readsScreen: false)
+        let router = FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([.action(write), .answering(answer), .control(.answer(answer))]))
+        }
+        let c = SessionCoordinator(dependencies: .init(router: router, gate: FakeStepGate(), executor: executor,
+            observer: FakeObserver(), voice: voice, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+            replySpeechGate: replyMode, currentDisplayLanguage: { latest.value ? chosen : oldLanguage }))
+        await c.beginLatencyDiagnostics()
+        let request = LoopTestFixtures.transcript("escreve Olá")
+        let turn = Task { await c.runTurn(transcript: request) }
+        let previousFrameIsHeld = await overlay.acting.waitUntilEntered()
+        // The numeric metric is marked synchronously just before calling
+        // showAnswer. This actor snapshot can only run when the coordinator
+        // yields, which is the held drawing task; no sleeps choose the order.
+        let previewReached = await waitUntil { await c.latencyDiagnostics()?.metrics["inputToFirstPlannerPreview"]?.observed == 1 }
+        replyMode.select(textOnly: true)
+        latest.value = true
+        let stop: Task<Void, Never>?
+        if stopAtBarrier {
+            stop = Task { await c.interrupt(source: .escapeKey) }
+            let fenced = await waitUntil { await c.latencyDiagnostics()?.metrics["interruptEntryToGenerationFence"]?.observed == 1 }
+            #expect(fenced)
+        } else { stop = nil }
+        await overlay.acting.open() // even if the assertions will fail
+        await turn.value
+        await stop?.value
+        #expect(previousFrameIsHeld && previewReached)
+        let submissions = await overlay.submissions
+        if stopAtBarrier {
+            #expect(submissions.isEmpty)
+        } else {
+            #expect(submissions.map(\.complete) == [false, true])
+            #expect(submissions.allSatisfy { $0.text.count > AnswerText.maximumCharacters && $0.text.contains("leitura.\nA resposta") })
+            #expect(submissions.allSatisfy { $0.text.hasSuffix(truncationMarker) })
+        }
+        #expect(await executor.executedSteps.map(\.id) == [write.id])
+        #expect(await voice.spokenTexts.isEmpty)
+        await c.stop()
+    }
+}
+
 @Suite("Answer on the pill", .serialized)
 struct AnswerTurnTests {
     private func run(_ steps: [PlannedStep], _ said: String = "qual é a capital da Austrália") async -> LoopTestHarness {
@@ -223,7 +416,7 @@ struct SumRoutingTests {
         let generator = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
         var transcript = RoutingFixtures.transcript(said)
         transcript.origin = .shortcut
-        let decision = try await TurnRouterEngine(fastPath: FastPathEngine(), generator: generator).route(
+        let decision = try await TurnRouterEngine(fastPath: FastPathEngine(), generator: generator).usingImmediateFixtureModelClock().route(
             transcript: transcript, snapshot: snapshot, screenImage: nil,
             context: RouterSessionContext(sessionOpen: true), speculated: nil)
         guard case let .planned(stream, _) = decision else { return ([], generator.recordedRequests().count) }

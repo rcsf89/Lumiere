@@ -13,10 +13,21 @@ import LumiereTestSupport
 ///   steps of the history are done and must not be repeated, so a repeated request looked done already.
 @Suite("Planner done without acting", .serialized)
 struct PlannerDoneWithoutActingTests {
-    @Test("A planner that answers only done, with nothing done in the turn, is told to the person")
-    func doneWithNothingDoneIsNeverSilent() async {
+    @Test("A planner that answers only done, with nothing done in the turn, is told to the person", arguments: [
+        (InterfaceLanguage.portuguese, "en-US", "Não percebi o pedido «Ouais mais c'est bon.». Não fiz nada.", "I didn't understand the request “Ouais mais c'est bon.”. I did nothing."),
+        (.english, "pt-PT", "I did not understand the request “Ouais mais c'est bon.”. I did nothing.", "Não percebi o pedido “Ouais mais c'est bon.”. Não fiz nada."),
+        (.spanish, "pt-BR", "No he entendido la solicitud «Ouais mais c'est bon.». No he hecho nada.", "Não entendi o pedido “Ouais mais c'est bon.”. Não fiz nada."),
+        (.french, "en-US", "Je n’ai pas compris la demande « Ouais mais c'est bon. ». Je n’ai rien fait.", "I didn't understand the request “Ouais mais c'est bon.”. I did nothing."),
+        (.german, "en-US", "Ich habe die Anfrage „Ouais mais c'est bon.“ nicht verstanden. Ich habe nichts ausgeführt.", "I didn't understand the request “Ouais mais c'est bon.”. I did nothing."),
+        (.japanese, "en-US", "リクエスト「Ouais mais c'est bon.」を理解できませんでした。何も実行していません。", "I didn't understand the request “Ouais mais c'est bon.”. I did nothing."),
+        (.chinese, "en-US", "未能理解请求“Ouais mais c'est bon.”。未执行任何操作。", "I didn't understand the request “Ouais mais c'est bon.”. I did nothing.")
+    ])
+    func doneWithNothingDoneIsNeverSilent(language: InterfaceLanguage, speechLocale: String,
+                                          displayMessage: String, speechMessage: String) async {
         let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.control(.done)])) }
-        let harness = LoopTestHarness(router: router)
+        let configuration = SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(120),
+                                                            defaultLocale: speechLocale)
+        let harness = LoopTestHarness(router: router, configuration: configuration, currentDisplayLanguage: { language })
 
         // Heard wrong, in a language nobody spoke.
         let heard = "Ouais mais c'est bon."
@@ -25,8 +36,16 @@ struct PlannerDoneWithoutActingTests {
 
         #expect(await harness.executor.executedSteps.isEmpty)
         let shown = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
-        #expect(shown == [SpokenMessages.requestNotUnderstood(heard: heard)])
-        #expect(await harness.voice.spokenTexts.contains(SpokenMessages.requestNotUnderstood(heard: heard)))
+        #if os(Windows)
+        // The caption is local UI text, not the voice's punctuation or locale.
+        #expect(shown == [displayMessage])
+        #expect(await harness.voice.spokenTexts.contains(speechMessage))
+        #else
+        // Legacy platforms present the spoken message and keep the system-language rule.
+        let legacy = SpokenMessages.requestNotUnderstood(heard: heard, preferredLanguages: Locale.preferredLanguages)
+        #expect(shown == [legacy])
+        #expect(await harness.voice.spokenTexts.contains(legacy))
+        #endif
         await harness.coordinator.stop()
     }
 

@@ -13,64 +13,153 @@ import CWinUIA
 /// are given by the names macOS uses (`AXWebArea`, `AXSecureTextField`...):
 /// the portable code reads tabs, pages, dialogs and secret fields by them.
 /// `changes(for:)` is backed by the CWinUIA WinEvent watcher.
-public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked Sendable {
-    private struct ElementJSON: Decodable {
-        var id: String
-        var name: String
-        var role: String
-        var rect: [Double]?
-        var enabled: Bool
-        var focusable: Bool
-        var focused: Bool
-        var offscreen: Bool
-        var password: Bool
-        var value: String?
-        var depth: Int
-        var parent: Int?
-        var pid: Int
-        var className: String
-        var help: String?
-        var selected: Bool?
-        var actions: [String]?
-        var framework: String
-        var automationID: String
-        /// The root of a web page; `value` is its address.
-        var web: Bool
-        var dialog: Bool
-        var scrolls: Bool
-        var multiline: Bool
-        var toggle: Int?
-        /// Value, minimum and maximum.
-        var range: [Double]?
-
-        enum CodingKeys: String, CodingKey {
-            case id, name, role, rect, enabled, focusable, focused, offscreen, password, value, depth, parent, pid
-            case help, selected, actions, framework, web, dialog, scrolls, multiline, toggle, range
-            case automationID = "automation_id"
-            case className = "class_name"
-        }
-    }
-
-    private struct SnapshotJSON: Decodable {
-        var truncated: Bool
-        var offscreenLeftOut: Bool
-        var focusedId: String?
-        var elements: [ElementJSON]
-
-        enum CodingKeys: String, CodingKey {
-            case truncated, elements
-            case offscreenLeftOut = "offscreen_left_out"
-            case focusedId = "focused_id"
-        }
-    }
+public final class WindowsAccessibilityReader: WindowBoundVisibleMenuInvoking, WindowBoundMenuExpanding, WindowBoundCheckboxReader, WindowBoundSelectionReader, WindowBoundWholeValueReader, WindowBoundMediaSliderReader, WindowBoundTypedActionAdmitting, @unchecked Sendable {
+    private typealias ElementJSON = WindowsSnapshotElementJSON
+    private typealias SnapshotJSON = WindowsSnapshotJSON
 
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     private let includeConsoleHostsAsOwn: Bool
     private let requireWindowScopedSnapshots: Bool
     public let inputHostPolicy: WindowsInputHostPolicy
     private let mutationAllowed: @Sendable () -> Bool
+    /// Same session epoch / availability fence the host supplied for this particular reader.
+    /// A metadata-only read needs this fence, not permission to send pixels to a provider.
+    public var requiresBoundInstructionWindow: Bool { requireWindowScopedSnapshots }
+    var allowsPassiveWindowRead: Bool { requireWindowScopedSnapshots && mutationAllowed() }
     private let pinReadLane: WindowsSnapshotReadLane
     private let lookupPinnedElement: @Sendable (String) -> String?
+    private let typedActionLease: (@Sendable () throws -> WindowsInputActionLease)?
+    private let typedReaderIdentity = Foundation.UUID()
+    /// Snapshot short-ID map (generation-scoped, recorded from every
+    /// decoded node before filtering) plus the pinned-element registry.
+    /// ElementID-only mutations resolve only through a pin or a raw
+    /// runtime ID; a bare short ID refuses, so a snapshot taken
+    /// between pin and perform can never retarget a mutation.
+    private let identityRegistry = WindowsElementIdentityRegistry()
+
+    private struct TypedScope: Sendable {
+        let reader: Foundation.UUID
+        let kind: BoundTypedActionKind
+        let element: ElementID
+        let window: WindowCaptureIdentity
+        let root: ElementID
+        let lifetime: WindowsTypedActionLifetime
+    }
+    @TaskLocal private static var typedScope: TypedScope? = nil
+
+    /// Optional outer lease on an entire menu lookup, including re-opening a
+    /// menu. Nested typed operations must also satisfy the ORIGINAL physical
+    /// revision/deadline. Never acquire fresh authority after user takeover.
+    private struct MenuLookupScope: Sendable {
+        let reader: Foundation.UUID
+        let window: WindowCaptureIdentity
+        let root: ElementID
+        let fence: @Sendable () -> Bool
+        let deadline: ContinuousClock.Instant
+    }
+    @TaskLocal private static var menuLookup: MenuLookupScope? = nil
+
+    func withMenuLookupAdmission<Result: Sendable>(pid: Int32, until deadline: ContinuousClock.Instant,
+        active: @escaping @Sendable () -> Bool,
+        operation: @Sendable (@escaping @Sendable () -> Bool) async -> Result) async throws -> Result {
+        guard requireWindowScopedSnapshots, Self.menuLookup == nil, Self.typedScope == nil,
+              active(), !Task.isCancelled, mutationAllowed(), let typedActionLease,
+              let evidence = ActionWindowContext.current, let root = evidence.rootElement,
+              evidence.identity.pid == pid, !isOwnWindow(pid: pid), evidence.identity.token != 0,
+              ContinuousClock.now < deadline else { throw InputDispatchRefusal.windowChanged }
+        let window = evidence.identity
+        let lifetime = WindowsTypedActionLifetime(lease: try typedActionLease())
+        return try await lifetime.run {
+            let original = lifetime.fence()
+            let fence: @Sendable () -> Bool = {
+                original() && active() && ContinuousClock.now < deadline && WindowsInteractiveDesktop.isCurrent()
+                    && isExactForegroundWindow(window) && original() && active() && ContinuousClock.now < deadline
+            }
+            guard fence() else { throw InputDispatchRefusal.windowChanged }
+            let scope = MenuLookupScope(reader: typedReaderIdentity, window: window, root: root, fence: fence, deadline: deadline)
+            return await Self.$menuLookup.withValue(scope) { await operation(fence) }
+        }
+    }
+
+    /// One exact typed transaction in the original session, beginning before its
+    /// first state read. No typed state receipt or callback can borrow a newer lease.
+    public func withTypedActionAdmission<Result: Sendable>(kind: BoundTypedActionKind, element: ScreenElement,
+        within window: WindowCaptureIdentity, operation: @Sendable () async throws -> Result) async throws -> Result {
+        guard requireWindowScopedSnapshots, Self.typedScope == nil, mutationAllowed(), !Task.isCancelled,
+              let typedActionLease, let evidence = ActionWindowContext.current,
+              evidence.identity == window, let root = evidence.rootElement, element.app?.pid == window.pid,
+              window.token != 0, !isOwnWindow(pid: window.pid) else { throw InputDispatchRefusal.windowChanged }
+        let lifetime = WindowsTypedActionLifetime(lease: try typedActionLease())
+        let scope = TypedScope(reader: typedReaderIdentity, kind: kind, element: element.id, window: window,
+                               root: root, lifetime: lifetime)
+        return try await lifetime.run {
+            // Borrow before any further host/window read, not after it.
+            try inputHostPolicy.validateActionWindow()
+            try lifetime.verify()
+            return try await Self.$typedScope.withValue(scope) { try await operation() }
+        }
+    }
+
+    /// Obtain the original scoped permission before entering any native worker.
+    /// A dispatch-queue worker receives the weak closure, not task-local state.
+    func typedAdmissionFence(kind: BoundTypedActionKind, element: ElementID,
+                             within window: WindowCaptureIdentity) throws -> @Sendable () -> Bool {
+        guard let scope = Self.typedScope, scope.reader == typedReaderIdentity,
+              scope.kind == kind, scope.element == element, scope.window == window,
+              let evidence = ActionWindowContext.current, evidence.identity == scope.window,
+              evidence.rootElement == scope.root else { throw InputDispatchRefusal.windowChanged }
+        try scope.lifetime.verify()
+        let witness = scope.lifetime.fence()
+        let outer = Self.menuLookup
+        if let outer {
+            guard kind == .menuExpansion || kind == .menuInvocation,
+                  outer.reader == typedReaderIdentity, outer.window == scope.window,
+                  outer.root == scope.root, outer.fence() else { throw InputDispatchRefusal.windowChanged }
+        }
+        // Metadata workers do not inherit TaskLocal: check only the captured
+        // window identity, without title/other-window enumeration, then the
+        // original physical revision again before entering COM.
+        return { [witness, window] in
+            guard witness(), outer?.fence() ?? true, WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window),
+                  WindowsInteractiveDesktop.isCurrent() else { return false }
+            return witness() && (outer?.fence() ?? true)
+        }
+    }
+
+    private final class TypedMutationContext {
+        let reader: WindowsAccessibilityReader
+        let fence: @Sendable () -> Bool
+        let window: WindowCaptureIdentity
+        let root: ElementID
+        init(reader: WindowsAccessibilityReader, fence: @escaping @Sendable () -> Bool,
+             window: WindowCaptureIdentity, root: ElementID) {
+            self.reader = reader; self.fence = fence; self.window = window; self.root = root
+        }
+    }
+
+    // Separate checked callback for only the typed receipt ABI. C++ calls it
+    // after its last same-handle/state check, synchronously before mutation.
+    private static let checkTypedMutation: lumiere_uia_mutation_check = { raw in
+        guard let raw else { return 0 }
+        let context = Unmanaged<TypedMutationContext>.fromOpaque(raw).takeUnretainedValue()
+        guard let evidence = ActionWindowContext.current, evidence.identity == context.window,
+              evidence.rootElement == context.root else { return 0 }
+        return finalMutationPermitted(stillAllowed: { context.reader.mutationAllowed() && context.fence() }) {
+            try WindowsInteractiveDesktop.requireCurrent()
+            try context.reader.inputHostPolicy.authorize(pointer: false)
+        } ? 1 : 0
+    }
+
+    private func checkedTypedDispatch(fence: @escaping @Sendable () -> Bool,
+                                      _ body: (UnsafeMutableRawPointer) -> Int32) -> Int32 {
+        guard fence(), let scope = Self.typedScope, scope.reader == typedReaderIdentity else { return 4 }
+        let context = TypedMutationContext(reader: self, fence: fence, window: scope.window, root: scope.root)
+        let result = withExtendedLifetime(context) { body(Unmanaged.passUnretained(context).toOpaque()) }
+        // S_OK is not proof of no side effect if the user took over while the
+        // actual provider was mutating. Do not retry or credit a typed success.
+        if result == 0 && !fence() { return 3 }
+        return result
+    }
 
     // The native bridge borrows this receiver only for a synchronous call;
     // no callback outlives the surrounding withExtendedLifetime.
@@ -120,13 +209,28 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
                   })
     }
 
+    // Only the exact per-session assembly can supply the native watcher lease.
+    convenience init(includeConsoleHostsAsOwn: Bool, requireWindowScopedSnapshots: Bool,
+                     inputHostPolicy: WindowsInputHostPolicy,
+                     mutationAllowed: @escaping @Sendable () -> Bool,
+                     typedActionLease: @escaping @Sendable () throws -> WindowsInputActionLease) {
+        self.init(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn,
+                  requireWindowScopedSnapshots: requireWindowScopedSnapshots,
+                  inputHostPolicy: inputHostPolicy, mutationAllowed: mutationAllowed,
+                  pinReadLane: .shared, lookupPinnedElement: { id in
+                      WindowsAccessibilityReader.string(from: lumiere_uia_element_by_runtime_id(id))
+                  }, typedActionLease: typedActionLease)
+    }
+
     // Internal seam for a synthetic runtime-ID provider; production always
     // uses the same process-wide lane and the native UIA bridge.
     init(includeConsoleHostsAsOwn: Bool, requireWindowScopedSnapshots: Bool = false,
          inputHostPolicy: WindowsInputHostPolicy = .requiresHost,
          mutationAllowed: @escaping @Sendable () -> Bool = { true },
          pinReadLane: WindowsSnapshotReadLane,
-         lookupPinnedElement: @escaping @Sendable (String) -> String?) {
+         lookupPinnedElement: @escaping @Sendable (String) -> String?,
+         typedActionLease: (@Sendable () throws -> WindowsInputActionLease)? = nil) {
+        self.typedActionLease = typedActionLease
         self.pinReadLane = pinReadLane
         self.lookupPinnedElement = lookupPinnedElement
         self.mutationAllowed = mutationAllowed
@@ -199,10 +303,11 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// The local guide pins the foreground window from native admission.
     /// No other windows (including their titles) or screenshots are needed.
     func snapshot(_ query: AccessibilityQuery, selectedWindow: Int?,
-                  readAllowed: (@Sendable () -> Bool)?) async throws -> AccessibilitySnapshot {
+                  readAllowed: (@Sendable () -> Bool)?,
+                  includePrivacyMaskEvidence: Bool = false, until deadline: ContinuousClock.Instant? = nil) async throws -> AccessibilitySnapshot {
         try Task.checkCancellation()
         guard readAllowed?() ?? true else { throw CancellationError() }
-        let windows = readAllowed != nil ? [foregroundWindow()].compactMap { $0 } : collectWindows()
+        let windows = readAllowed != nil ? [foregroundWindow(matching: selectedWindow)].compactMap { $0 } : collectWindows()
         let rootWindow: WindowInfo?
         if let selectedWindow {
             guard let app = query.app else { throw LumiereError.invalidInput("A scoped window requires a process.") }
@@ -239,7 +344,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         // Keep only value-type window/query arguments on the worker. Never
         // fall back to a desktop read on timeout, cancellation or contention.
         let token = windowIdentity?.token
-        let jsonText = try await WindowsSnapshotReadLane.shared.read { () -> String? in
+        // The opportunistic sampler can never occupy the primary read lane. At most one
+        // extra native mask read may remain blocked process-wide; there is no backlog.
+        let lane = WindowsLiveVisionPass.sampling ? WindowsSnapshotReadLane.visualMaskOnly : .shared
+        let readBudget: DispatchTimeInterval
+        if let deadline {
+            guard let remaining = Self.menuBudget(until: deadline) else { throw CancellationError() }
+            readBudget = remaining
+        } else { readBudget = .seconds(2) } // unchanged default for unrelated snapshots
+        let jsonText = try await lane.read(within: readBudget) { () -> String? in
             guard readAllowed?() ?? true else { throw CancellationError() }
             let count = Int32(clamping: max(1, query.maxElements))
             let page = Int32(clamping: max(0, query.maxShownInPage ?? 0))
@@ -262,32 +375,45 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             throw LumiereError.system(operation: "uia.snapshot", code: 0)
         }
 
-        var apps: [Int: AppRef] = [:]
-        func appForPid(_ pid: Int) -> AppRef {
+        var apps: [Int32: AppRef] = [:]
+        func appForPid(_ pid: Int32) -> AppRef {
             if let cached = apps[pid] { return cached }
-            let app = processAppRef(pid: Int32(pid))
+            let app = processAppRef(pid: pid)
             apps[pid] = app
             return app
         }
 
-        var elements = decoded.elements.enumerated().map { index, element in
-            buildElement(element, id: ElementID(rawValue: element.id), parent: nil, appForPid: appForPid)
-        }
-        // Second pass: wire parents now that ids are known.
-        for (index, element) in decoded.elements.enumerated() {
-            if let parent = element.parent, elements.indices.contains(parent) {
-                elements[index].parent = elements[parent].id
+        let elements: [ScreenElement]
+        if includePrivacyMaskEvidence {
+            // Preserve the full coverage path and its existing parent/filter
+            // sequencing independently of the ordinary projection.
+            let coverageNativeIDs = WindowsSnapshotProjection.unambiguousNativeIDs(decoded.elements)
+            var coverageElements = decoded.elements.enumerated().map { index, element in
+                var built = buildElement(element, id: WindowsSnapshotProjection.shortID(at: index),
+                                         parent: nil, appForPid: appForPid)
+                built.nativeID = coverageNativeIDs[index]
+                return built
             }
-            _ = index
-        }
-        if !query.includeOffscreen {
-            elements = zip(elements, decoded.elements).filter { !$1.offscreen }.map(\.0)
-        }
-        if let roles = query.roles {
-            elements = elements.filter { roles.contains($0.role) }
+            for (index, element) in decoded.elements.enumerated() {
+                if let parent = element.parent, coverageElements.indices.contains(parent) {
+                    coverageElements[index].parent = coverageElements[parent].id
+                }
+            }
+            if !query.includeOffscreen {
+                coverageElements = zip(coverageElements, decoded.elements).filter { !$1.offscreen }.map(\.0)
+            }
+            if let roles = query.roles {
+                coverageElements = coverageElements.filter { roles.contains($0.role) }
+            }
+            elements = coverageElements
+        } else {
+            elements = WindowsSnapshotProjection.ordinary(decoded.elements,
+                includeOffscreen: query.includeOffscreen, roles: query.roles) { item, id, parent in
+                buildElement(item, id: id, parent: parent, appForPid: appForPid)
+            }
         }
 
-        let rootPid = decoded.elements.first?.pid ?? Int(rootWindow?.pid ?? 0)
+        let rootPid = decoded.elements.first?.pid ?? rootWindow?.pid ?? 0
         let app = query.app ?? appForPid(rootPid)
         var snapshot = AccessibilitySnapshot(
             app: app,
@@ -295,20 +421,44 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             elements: elements,
             capturedAt: Date(),
             truncated: decoded.truncated,
-            focusedElement: decoded.focusedId.map(ElementID.init(rawValue:))
+            focusedElement: WindowsSnapshotProjection.focusedShortID(decoded.focusedId, in: decoded.elements)
         )
         snapshot.offscreenLeftOut = decoded.offscreenLeftOut
+        if includePrivacyMaskEvidence {
+            // Preserve the independently rounded mask bounds without substituting
+            // them for the more restrictive action geometry on ScreenElement.
+            var maskBounds: [ElementID: Rect] = [:]
+            var seenMaskIDs = Set<ElementID>()
+            for (index, item) in decoded.elements.enumerated() {
+                let id = WindowsSnapshotProjection.shortID(at: index)
+                let runtimeID = ElementID(rawValue: item.id)
+                guard seenMaskIDs.insert(runtimeID).inserted else {
+                    // Duplicate runtime ID: no mask for either node.
+                    if let first = decoded.elements.firstIndex(where: { $0.id == item.id }) {
+                        maskBounds.removeValue(forKey: WindowsSnapshotProjection.shortID(at: first))
+                    }
+                    continue
+                }
+                if let rect = item.privacyRect, rect.count == 4 {
+                    maskBounds[id] = Rect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
+                }
+            }
+            snapshot.nativePrivacyMaskBounds = maskBounds
+        }
         if requireWindowScopedSnapshots, let identity = windowIdentity {
-            let current = query.app == nil || readAllowed != nil ? foregroundWindow() : collectWindows().first {
+            let current = query.app == nil || readAllowed != nil ? foregroundWindow(matching: selectedWindow) : collectWindows().first {
                 handleValue($0.handle) == identity.token
             }
-            guard identity.pid == app.pid, rootPid == Int(identity.pid), let current,
+            guard identity.pid == app.pid, rootPid == identity.pid, let current,
                   current.isVisible, !IsIconic(current.handle),
                   identity == WindowCaptureIdentity(pid: current.pid, token: handleValue(current.handle), frame: current.frame) else {
                 throw WindowsCaptureGate.unavailable
             }
             snapshot.windowCaptureIdentity = identity
         }
+        // Only a snapshot that passed every gate retires the previous
+        // generation; record all decoded nodes, before filtering.
+        identityRegistry.recordSnapshot(decoded.elements)
         return snapshot
     }
 
@@ -337,7 +487,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             return nil
         }
         return buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
-            processAppRef(pid: Int32(pid))
+            processAppRef(pid: pid)
         })
     }
 
@@ -347,7 +497,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
-        let id = approved.id.rawValue, lookup = lookupPinnedElement
+        // Identity travels with the approved element: its nativeID, the
+        // pin registry, or a raw runtime ID. A short ID with no native
+        // identity (empty/duplicate runtime ID) refuses here rather
+        // than resolving through whatever snapshot is latest.
+        let pinnedEntry = identityRegistry.pinnedEntry(for: approved.id)
+        guard let id = pinnedEntry?.runtimeID ?? approved.nativeRawValue else {
+            throw ApprovedElementError.vanished(approved.id)
+        }
+        let lookup = lookupPinnedElement
         // A provider that has not answered is not an absent element. The
         // bounded lane's deadline, occupancy and cancellation propagate, so
         // they cannot be mistaken for a completed negative lookup.
@@ -359,13 +517,180 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
               let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
             throw LumiereError.system(operation: "uia.pin", code: 0)
         }
-        let live = buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
-            processAppRef(pid: Int32(pid))
+        var live = buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
+            processAppRef(pid: pid)
         })
+        live.nativeID = ElementID(rawValue: id)
         if let attribute = ElementIdentity.mismatch(approved: approved, live: live) {
             throw ApprovedElementError.changed(approved.id, attribute: attribute)
         }
+        // The result carries a pinned ID of its own, so perform /
+        // setValue / select / focus on it name this element even if a
+        // later snapshot reuses the approved short ID for another one.
+        if pinnedEntry != nil {
+            identityRegistry.refreshPin(approved.id, live: live)
+        } else {
+            live.id = identityRegistry.registerPin(runtimeID: id, approved: live)
+        }
         return live
+    }
+
+    // MARK: - Scoped typed media slider, independent of generic pin/perform
+
+    private func checkMediaSliderScope(_ slider: ScreenElement, within window: WindowCaptureIdentity) throws {
+        guard mutationAllowed(), !Task.isCancelled else { throw CancellationError() }
+        guard let evidence = ActionWindowContext.current, evidence.identity == window,
+              evidence.rootElement != nil, slider.role == .slider, slider.app?.pid == window.pid,
+              !isOwnWindow(pid: window.pid), slider.frame != nil, window.token != 0 else {
+            throw InputDispatchRefusal.windowChanged
+        }
+        try inputHostPolicy.validateActionWindow()
+    }
+
+    /// Windows projects native Name into title and HelpText into help. Keep
+    /// only those already-approved identity strings, bounded and exact; no
+    /// native string is returned, and an unnamed/unknown slider is not guessed.
+    static func mediaIdentityInputs(_ slider: ScreenElement) -> (name: [UInt16], help: [UInt16], compareHelp: Int32)? {
+        guard slider.role == .slider, slider.rawRole == "AXSlider", slider.subrole == nil,
+              (slider.label ?? "").isEmpty, (slider.placeholder ?? "").isEmpty else { return nil }
+        let name = slider.title ?? ""
+        let help = slider.help ?? ""
+        let named = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let meaningfulHelp = !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard named || meaningfulHelp, name.utf8.count <= 16_384, help.utf8.count <= 16_384,
+              !name.utf16.contains(0), !help.utf16.contains(0) else { return nil }
+        return (Array(name.utf16), Array(help.utf16), help.isEmpty ? 0 : 1)
+    }
+
+    private static func withNativeMediaIdentity<Result>(_ fields: (name: [UInt16], help: [UInt16], compareHelp: Int32),
+        _ body: (UnsafePointer<lumiere_uia_media_slider_identity>) -> Result) -> Result {
+        fields.name.withUnsafeBufferPointer { name in
+            fields.help.withUnsafeBufferPointer { help in
+                var identity = lumiere_uia_media_slider_identity()
+                identity.name = name.baseAddress; identity.name_length = name.count
+                identity.compare_help = fields.compareHelp
+                identity.help = help.baseAddress; identity.help_length = help.count
+                return withUnsafePointer(to: &identity, body)
+            }
+        }
+    }
+
+    private static func mediaSliderIdentity(_ approved: ScreenElement, frame: Rect) -> Bool {
+        // The native read itself proved actual runtime ID, retained Slider
+        // type, PID/root ancestry, exact Name/Help, and the normal subrole on
+        // that same cached handle. Only actual geometry is supplied here; no
+        // generic lookup overwrites a decoded ID or caches a different element.
+        var location = approved
+        location.frame = frame
+        return ElementIdentity.mismatch(approved: approved, live: location) == nil
+    }
+
+    public func readBoundMediaSlider(_ slider: ScreenElement, within window: WindowCaptureIdentity,
+                                     budget: Duration) async throws -> BoundMediaSliderState? {
+        try checkMediaSliderScope(slider, within: window)
+        let fence = try typedAdmissionFence(kind: .mediaSlider, element: slider.id, within: window)
+        guard let fields = Self.mediaIdentityInputs(slider), let sliderRaw = slider.nativeRawValue else { return nil }
+        let limited = min(max(budget, .zero), .seconds(1)).components
+        let milliseconds = Int(limited.seconds) * 1000 + Int(limited.attoseconds / 1_000_000_000_000_000)
+        guard milliseconds > 0 else { return nil }
+        let allowed = mutationAllowed
+        let reading: BoundMediaSliderState? = try await pinReadLane.read(within: .milliseconds(milliseconds)) { [fence] in
+            // A late worker is passive only. No root enumeration, generic
+            // element lookup or private value string is permitted here.
+            guard fence(), allowed(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else {
+                throw InputDispatchRefusal.windowChanged
+            }
+            var raw = lumiere_uia_media_slider_reading()
+            let status = Self.withNativeMediaIdentity(fields) { identity in
+                lumiere_uia_media_slider_read(sliderRaw, UInt(bitPattern: window.token), window.pid, identity, &raw)
+            }
+            guard fence(), status == 0, raw.handle_generation != 0, allowed(), WindowsInteractiveDesktop.isCurrent(),
+                  isExactForegroundWindow(window) else { return nil }
+            let frame = Rect(x: Double(raw.left), y: Double(raw.top),
+                             width: Double(raw.right) - Double(raw.left), height: Double(raw.bottom) - Double(raw.top))
+            guard Self.mediaSliderIdentity(slider, frame: frame) else { return nil }
+            return BoundMediaSliderState(sliderID: slider.id, window: window, frame: frame,
+                value: raw.value, minimum: raw.minimum, maximum: raw.maximum, smallChange: raw.small_change,
+                handleGeneration: raw.handle_generation)
+        }
+        try checkMediaSliderScope(slider, within: window)
+        guard fence() else { throw CancellationError() }
+        return reading
+    }
+
+    private final class MediaMutationDeadline {
+        let reader: WindowsAccessibilityReader
+        let deadline: ContinuousClock.Instant
+        let fence: @Sendable () -> Bool
+        let window: WindowCaptureIdentity
+        let root: ElementID
+        init(reader: WindowsAccessibilityReader, deadline: ContinuousClock.Instant, fence: @escaping @Sendable () -> Bool,
+             window: WindowCaptureIdentity, root: ElementID) {
+            self.reader = reader; self.deadline = deadline; self.fence = fence; self.window = window; self.root = root
+        }
+    }
+
+    private static let checkMediaMutation: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { raw in
+        guard let raw else { return 0 }
+        let context = Unmanaged<MediaMutationDeadline>.fromOpaque(raw).takeUnretainedValue()
+        guard let evidence = ActionWindowContext.current, evidence.identity == context.window,
+              evidence.rootElement == context.root, ContinuousClock.now < context.deadline, context.fence(),
+              WindowsAccessibilityReader.checkMutation(Unmanaged.passUnretained(context.reader).toOpaque()) != 0,
+              context.fence(), ContinuousClock.now < context.deadline else { return 0 }
+        return 1
+    }
+
+    private func checkedMediaDispatch(fence: @escaping @Sendable () -> Bool, deadline: ContinuousClock.Instant,
+                                      _ body: (UnsafeMutableRawPointer) -> Int32) -> Int32 {
+        guard fence(), ContinuousClock.now < deadline, let scope = Self.typedScope,
+              scope.reader == typedReaderIdentity, scope.kind == .mediaSlider else { return 4 }
+        let admission = MediaMutationDeadline(reader: self, deadline: deadline, fence: fence,
+                                              window: scope.window, root: scope.root)
+        let result = withExtendedLifetime(admission) { body(Unmanaged.passUnretained(admission).toOpaque()) }
+        // A provider which returned success after takeover or budget expiry may
+        // already have moved the slider. No next increment or inverse is safe.
+        if result == 0 && (!fence() || ContinuousClock.now >= deadline) { return 3 }
+        return result
+    }
+
+    public func stepBoundMediaSlider(_ slider: ScreenElement, within window: WindowCaptureIdentity,
+                                      expected: BoundMediaSliderState, forward: Bool,
+                                      target: Double, goal: Double, deadline: ContinuousClock.Instant) async throws {
+        try checkMediaSliderScope(slider, within: window)
+        let fence = try typedAdmissionFence(kind: .mediaSlider, element: slider.id, within: window)
+        guard fence(), ContinuousClock.now < deadline else { throw AccessibilityActionError.notSent(slider.id, action: "media seek") }
+        guard expected.sliderID == slider.id, expected.window == window, expected.handleGeneration != 0,
+              let fields = Self.mediaIdentityInputs(slider), Self.mediaSliderIdentity(slider, frame: expected.frame),
+              let left = Int32(exactly: expected.frame.minX), let top = Int32(exactly: expected.frame.minY),
+              let right = Int32(exactly: expected.frame.maxX), let bottom = Int32(exactly: expected.frame.maxY),
+              let sliderRaw = slider.nativeRawValue
+        else { throw InputDispatchRefusal.windowChanged }
+        try inputHostPolicy.authorize(pointer: false)
+        // The native checked step independently revalidates the expected
+        // value, range, step, retained handle and element geometry, then
+        // the original host/session callback before one existing increment.
+        var raw = lumiere_uia_media_slider_reading()
+        raw.value = expected.value
+        raw.minimum = expected.minimum
+        raw.maximum = expected.maximum
+        raw.small_change = expected.smallChange
+        raw.left = left; raw.top = top; raw.right = right; raw.bottom = bottom
+        raw.handle_generation = expected.handleGeneration
+        let operation = forward ? "AXIncrement" : "AXDecrement"
+        let status = checkedMediaDispatch(fence: fence, deadline: deadline) { context in
+            Self.withNativeMediaIdentity(fields) { identity in
+                withUnsafePointer(to: &raw) { before in
+                    lumiere_uia_media_slider_step_checked(sliderRaw, UInt(bitPattern: window.token),
+                        window.pid, identity, before, forward ? 1 : 0, target, goal, Self.checkMediaMutation, context)
+                }
+            }
+        }
+        switch status {
+        case 0: return // complete dispatch only; read the slider independently
+        case 4: throw AccessibilityActionError.notSent(slider.id, action: operation)
+        case 3: throw AccessibilityActionError.unconfirmed(slider.id, action: operation)
+        default: throw AccessibilityActionError.notSent(slider.id, action: operation)
+        }
     }
 
     public func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement {
@@ -376,36 +701,696 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         if ElementIdentity.mismatch(approved: live, live: hit) == nil { return live }
         // A hit on a descendant (a label inside the approved button) still
         // lands inside the approved element.
+        guard let liveRaw = live.nativeRawValue, let hitRaw = hit.nativeRawValue else {
+            throw ApprovedElementError.covered(approved.id)
+        }
         let isDescendant = try await WindowsSnapshotReadLane.shared.read {
-            lumiere_uia_is_descendant_of(live.id.rawValue, hit.id.rawValue) != 0
+            lumiere_uia_is_descendant_of(liveRaw, hitRaw) != 0
         }
         try inputHostPolicy.validateActionWindow(at: point)
         if isDescendant { return live }
         throw ApprovedElementError.covered(approved.id)
     }
 
-    private func authorizeMutation(on element: ElementID) throws {
-        guard mutationAllowed() else { throw CancellationError() }
+    /// Reuse the existing final single-element read for typed mutations.
+    /// ElementIdentity already excludes mutable state values while preserving
+    /// the naming value of an unnamed content role (for example a cell).
+    /// Do not erase such a value or treat a receipt as identity evidence.
+    static func verifyTypedMutationIdentity(approved: ScreenElement, nativeID: String, live: ScreenElement) throws {
+        guard let expected = approved.nativeRawValue, nativeID == expected, live.nativeRawValue == expected else {
+            throw InputDispatchRefusal.windowChanged
+        }
+        guard ElementIdentity.mismatch(approved: approved, live: live) == nil else {
+            throw InputDispatchRefusal.windowChanged
+        }
+    }
+
+    @discardableResult
+    private func authorizeMutation(on element: ElementID, matching approved: ScreenElement? = nil,
+                                   typedFence: (@Sendable () -> Bool)? = nil) throws -> String {
+        // Approved identity travels with the call; a pin resolves to
+        // its own approved element for the trait fence below. A bare
+        // short ID has neither and refuses, never resolving through
+        // the latest snapshot map to a possible new owner.
+        let resolved: (runtimeID: String, pinned: WindowsElementIdentityRegistry.PinnedEntry?)?
+        if let approved {
+            resolved = approved.nativeRawValue.map { ($0, nil) }
+        } else {
+            resolved = identityRegistry.resolveForMutation(element)
+        }
+        guard let resolved else { throw LumiereError.elementNotFound(element) }
+        let nativeRaw = resolved.runtimeID
+        let approved = approved ?? resolved.pinned?.approved
+        guard mutationAllowed(), typedFence?() ?? true else { throw CancellationError() }
         try inputHostPolicy.authorize(pointer: false)
-        guard let decoded = Self.decode(lumiere_uia_element_by_runtime_id(element.rawValue)) else {
+        guard typedFence?() ?? true else { throw CancellationError() }
+        guard let decoded = Self.decode(lumiere_uia_element_by_runtime_id(nativeRaw)) else {
             throw LumiereError.elementNotFound(element)
         }
-        let live = buildElement(decoded, id: element, parent: nil, appForPid: { pid in processAppRef(pid: Int32(pid)) })
+        guard typedFence?() ?? true else { throw CancellationError() }
+        var live = buildElement(decoded, id: element, parent: nil, appForPid: { pid in processAppRef(pid: pid) })
+        live.nativeID = ElementID(rawValue: decoded.id)
+        if let approved {
+            try Self.verifyTypedMutationIdentity(approved: approved, nativeID: decoded.id, live: live)
+        }
+        guard typedFence?() ?? true else { throw CancellationError() }
         guard !UnverifiedUndoPolicy.isHistoryControl(live) else { throw InputDispatchRefusal.unverifiedUndo }
         if let evidence = ActionWindowContext.current {
             guard let root = evidence.rootElement,
-                  lumiere_uia_same_window(root.rawValue, element.rawValue) != 0 else {
+                  lumiere_uia_same_window(root.rawValue, nativeRaw) != 0 else {
                 throw InputDispatchRefusal.windowChanged
             }
         }
         // UIA can stall while resolving runtime IDs. Recheck exact foreground/host immediately before mutation.
+        guard typedFence?() ?? true else { throw CancellationError() }
         try inputHostPolicy.authorize(pointer: false)
+        guard typedFence?() ?? true else { throw CancellationError() }
+        return nativeRaw
+    }
+
+    /// Fixed monotonic total wait. New stages never acquire a fresh budget.
+    fileprivate static func menuBudget(until deadline: ContinuousClock.Instant) -> DispatchTimeInterval? {
+        let duration = min(Duration.seconds(2), ContinuousClock.now.duration(to: deadline))
+        guard duration > .zero else { return nil }
+        let c = duration.components
+        let nanos = c.seconds * 1_000_000_000 + c.attoseconds / 1_000_000_000
+        return nanos > 0 ? .nanoseconds(Int(nanos)) : nil
+    }
+
+    /// The original execution evidence and revocable fence cross the bounded
+    /// queue together; no worker can mint TaskLocal permission or borrow a
+    /// newer physical event revision. The host callback uses this exact copy.
+    private final class MenuDispatchContext: @unchecked Sendable {
+        let host: WindowsInputHostPolicy
+        let evidence: ActionWindowEvidence
+        let fence: @Sendable () -> Bool
+        let ticket = WindowsMenuDispatchTicket()
+        init(host: WindowsInputHostPolicy, evidence: ActionWindowEvidence, fence: @escaping @Sendable () -> Bool) {
+            self.host = host; self.evidence = evidence; self.fence = fence
+        }
+    }
+
+    private static let checkMenuHost: lumiere_uia_mutation_check = { raw in
+        guard let raw else { return 0 }
+        let context = Unmanaged<MenuDispatchContext>.fromOpaque(raw).takeUnretainedValue()
+        return ActionWindowContext.$current.withValue(context.evidence) {
+            finalMutationPermitted(stillAllowed: { context.ticket.pending && context.fence() }) {
+                try WindowsInteractiveDesktop.requireCurrent()
+                try context.host.authorize(pointer: false)
+            } ? 1 : 0
+        }
+    }
+    private static let commitMenuDispatch: lumiere_uia_mutation_check = { raw in
+        guard let raw else { return 0 }
+        let context = Unmanaged<MenuDispatchContext>.fromOpaque(raw).takeUnretainedValue()
+        // Last callback: no host IPC or hierarchy search between this gate
+        // and the sole call into the UIA pattern.
+        return context.fence() && context.ticket.enter() ? 1 : 0
+    }
+
+    private func dispatchMenu(within window: WindowCaptureIdentity, until deadline: ContinuousClock.Instant,
+        fence: @escaping @Sendable () -> Bool,
+        _ body: @escaping @Sendable (UnsafeMutableRawPointer) -> Int32) async -> Int32 {
+        guard let evidence = ActionWindowContext.current, evidence.identity == window, evidence.rootElement != nil,
+              let budget = Self.menuBudget(until: deadline), !Task.isCancelled, fence() else { return 4 }
+        let active = mutationAllowed
+        let context = MenuDispatchContext(host: inputHostPolicy, evidence: evidence,
+            fence: { ContinuousClock.now < deadline && active() && fence() && ContinuousClock.now < deadline })
+        do {
+            let status = try await pinReadLane.read(within: budget) { [context] in
+                guard context.ticket.pending, context.fence() else { return Int32(4) }
+                return withExtendedLifetime(context) { body(Unmanaged.passUnretained(context).toOpaque()) }
+            }
+            let entered = context.ticket.retire()
+            if status == 0 { return entered && !Task.isCancelled && context.fence() ? 0 : 3 }
+            // A possibly entered action outranks a contradictory provider
+            // status. It is not safe to retry even a nominal pre-send refusal.
+            return entered ? 3 : status
+        } catch {
+            // Deadline/Stop wins the claim: any slow provider returning later
+            // cannot send if it had not already entered. If it did, do not replay.
+            return context.ticket.retire() ? 3 : 4
+        }
+    }
+
+    /// Strings are inputs only. An unnamed menu, a title alias, dynamic
+    /// geometry, or a provider unable to attest an exact role refuses.
+    private struct MenuIdentityFields: Sendable {
+        let name, help: [UInt16]
+        let left, top, right, bottom, kind, subrole: Int32
+    }
+    private static func menuIdentity(_ e: ScreenElement) -> MenuIdentityFields? {
+        let kind: Int32
+        switch (e.role, e.rawRole) {
+        case (.menuItem, "AXMenuItem"): kind = 0
+        case (.menu, "AXMenu"): kind = 1
+        default: return nil
+        }
+        let subrole: Int32
+        switch e.subrole {
+        case nil: subrole = 0
+        case "AXApplicationDialog": subrole = 2
+        default: return nil
+        }
+        let help = e.help ?? ""
+        guard e.isEnabled, let app = e.app, !KnownApplications.isPasswordManager(app.bundleID, name: app.name),
+              !UnverifiedUndoPolicy.isHistoryControl(e),
+              !WrittenFieldReading.isSecure(rawRole: e.rawRole, subrole: e.subrole),
+              (e.label ?? "").isEmpty, (e.placeholder ?? "").isEmpty,
+              let title = e.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.utf8.count <= 16_384, help.utf8.count <= 16_384, !title.utf16.contains(0), !help.utf16.contains(0),
+              let f = e.frame, f.size.width > 0, f.size.height > 0,
+              let left = Int32(exactly: f.minX), let top = Int32(exactly: f.minY),
+              let right = Int32(exactly: f.maxX), let bottom = Int32(exactly: f.maxY), right > left, bottom > top else { return nil }
+        return MenuIdentityFields(name: Array(title.utf16), help: Array(help.utf16),
+            left: left, top: top, right: right, bottom: bottom, kind: kind, subrole: subrole)
+    }
+    private static func withMenuIdentity<R>(_ f: MenuIdentityFields, _ body: (UnsafePointer<lumiere_uia_menu_identity>) -> R) -> R {
+        f.name.withUnsafeBufferPointer { n in
+            f.help.withUnsafeBufferPointer { h in
+                var a = lumiere_uia_menu_identity()
+                a.name = n.baseAddress; a.name_length = n.count; a.help = h.baseAddress; a.help_length = h.count
+                a.left = f.left; a.top = f.top; a.right = f.right; a.bottom = f.bottom; a.kind = f.kind; a.subrole = f.subrole
+                return withUnsafePointer(to: &a, body)
+            }
+        }
+    }
+
+    public func setMenuExpansion(_ expanded: Bool, of element: ScreenElement, within window: WindowCaptureIdentity,
+                                 requiring prior: BoundMenuExpansionState?) async -> BoundMenuExpansionOutcome {
+        guard element.role == .menuItem, element.actions.contains(expanded ? "AXExpand" : "AXCollapse"),
+              let fields = Self.menuIdentity(element), let root = ActionWindowContext.current?.rootElement,
+              element.id != root else { return .notSent }
+        guard let id = element.nativeRawValue else { return .notSent }
+        let rootID = root.rawValue, token = UInt(bitPattern: window.token)
+        let deadline = Self.menuLookup?.deadline ?? ContinuousClock.now.advanced(by: .seconds(2))
+        do {
+            return try await withTypedActionAdmission(kind: .menuExpansion, element: element, within: window) {
+                let original = try self.typedAdmissionFence(kind: .menuExpansion, element: element.id, within: window)
+                let fence: @Sendable () -> Bool = { ContinuousClock.now < deadline && original() && ContinuousClock.now < deadline }
+                return await BoundMenuExpansionTransaction.run(expanded: expanded, requiring: prior, allowed: fence, read: {
+                    guard let budget = Self.menuBudget(until: deadline) else { return nil }
+                    return try? await self.pinReadLane.read(within: budget) { () -> BoundMenuExpansionState? in
+                        guard fence() else { return nil }
+                        var raw = lumiere_uia_menu_state()
+                        let status = Self.withMenuIdentity(fields) { lumiere_uia_menu_read(id, rootID, token, window.pid, $0, &raw) }
+                        guard status == 0, raw.generation != 0, raw.root_generation != 0,
+                              raw.expanded == 0 || raw.expanded == 1, fence() else { return nil }
+                        return BoundMenuExpansionState(expanded: raw.expanded == 1, generation: raw.generation,
+                                                       rootGeneration: raw.root_generation)
+                    }
+                }, send: { before, desired in
+                    guard !Task.isCancelled, fence() else { return .notSent }
+                    let status = await self.dispatchMenu(within: window, until: deadline, fence: fence) { context in
+                        var raw = lumiere_uia_menu_state()
+                        raw.expanded = before.expanded ? 1 : 0; raw.generation = before.generation; raw.root_generation = before.rootGeneration
+                        return Self.withMenuIdentity(fields) {
+                            lumiere_uia_menu_set_checked(id, rootID, token, window.pid, $0, &raw, desired ? 1 : 0,
+                                                       Self.checkMenuHost, Self.commitMenuDispatch, context)
+                        }
+                    }
+                    switch status {
+                    case 0: return .accepted
+                    case 2, 4: return .notSent
+                    default: return .uncertain
+                    }
+                })
+            }
+        } catch { return .notSent } // admissions throw only before the transaction begins
+    }
+
+    /// Post-gate adapter for one visible fullscreen command. Unlike the
+    /// routing/hidden search port, neither root nor parent is discovered
+    /// here. Reuse only the approved pair; never open a menu or use keys.
+    package func invokeVisibleFullscreenMenu(_ item: ScreenElement,
+                                purpose: LocalVisibleMenuPurpose) async -> VisibleWindowMenuInvocation {
+        guard !Task.isCancelled, item.actions.contains("AXPress"),
+              LocalVisibleMenuPurpose.Subject(item) == purpose.target,
+              let original = ActionWindowContext.current, original.identity == purpose.window,
+              original.rootElement == purpose.root, original.identity.pid == purpose.target.pid,
+              purpose.enterAdapter() else { return .notSent }
+        let parent = purpose.topMenu.nativeParent()
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(400))
+        do {
+            return try await withMenuLookupAdmission(pid: purpose.target.pid, until: deadline, active: mutationAllowed) { fence in
+                guard fence(), let binding = await self.boundMenuChild(item, of: parent, within: purpose.window),
+                      fence() else { return .notSent }
+                switch await self.pressBoundMenuChild(item, of: parent, within: purpose.window, bound: binding) {
+                case .done: return .invocationAccepted
+                case .refused: return .notSent
+                case .unclear: return .possiblySent
+                }
+            }
+        } catch { return .notSent } // admissions fail before the bound callback
+    }
+
+    /// Read/recheck membership and generations on the original foreground
+    /// menu. No title or replacement lookup. Only callers inside the whole
+    /// command lookup admission may ask for this certificate or use it.
+    func boundMenuChild(_ item: ScreenElement, of parent: ScreenElement,
+                        within window: WindowCaptureIdentity) async -> WindowsMenuChildBinding? {
+        guard let outer = Self.menuLookup, outer.reader == typedReaderIdentity, outer.window == window, outer.fence(),
+              item.role == .menuItem, item.app?.pid == window.pid, parent.app?.pid == window.pid,
+              item.actions.contains("AXPress"), let a = Self.menuIdentity(item), let p = Self.menuIdentity(parent),
+              let itemRaw = item.nativeRawValue, let parentRaw = parent.nativeRawValue else { return nil }
+        let rootID = outer.root.rawValue, token = UInt(bitPattern: window.token)
+        guard let budget = Self.menuBudget(until: outer.deadline) else { return nil }
+        return try? await pinReadLane.read(within: budget) { () -> WindowsMenuChildBinding? in
+            guard outer.fence() else { return nil }
+            var bound = lumiere_uia_menu_child_binding()
+            let status = Self.withMenuIdentity(a) { ia in
+                Self.withMenuIdentity(p) { pa in
+                    lumiere_uia_menu_child_read(itemRaw, ia, parentRaw, pa, rootID, token, window.pid, &bound)
+                }
+            }
+            guard status == 0, outer.fence(), bound.item_generation != 0, bound.parent_generation != 0, bound.root_generation != 0 else { return nil }
+            return WindowsMenuChildBinding(item: bound.item_generation, parent: bound.parent_generation, root: bound.root_generation)
+        }
+    }
+
+    func pressBoundMenuChild(_ item: ScreenElement, of parent: ScreenElement,
+                             within window: WindowCaptureIdentity, bound: WindowsMenuChildBinding) async -> WindowsMenuCommand.PressAnswer {
+        guard let outer = Self.menuLookup, outer.reader == typedReaderIdentity, outer.window == window, outer.fence(),
+              item.role == .menuItem, item.app?.pid == window.pid, parent.app?.pid == window.pid,
+              item.actions.contains("AXPress"), let a = Self.menuIdentity(item), let p = Self.menuIdentity(parent),
+              let itemRaw = item.nativeRawValue, let parentRaw = parent.nativeRawValue else { return .refused }
+        do {
+            return try await withTypedActionAdmission(kind: .menuInvocation, element: item, within: window) {
+                let fence = try self.typedAdmissionFence(kind: .menuInvocation, element: item.id, within: window)
+                let status = await self.dispatchMenu(within: window, until: outer.deadline, fence: fence) { context in
+                    var prior = lumiere_uia_menu_child_binding()
+                    prior.item_generation = bound.item; prior.parent_generation = bound.parent; prior.root_generation = bound.root
+                    return Self.withMenuIdentity(a) { ia in
+                        Self.withMenuIdentity(p) { pa in
+                            lumiere_uia_menu_child_invoke_checked(itemRaw, ia, parentRaw, pa, outer.root.rawValue,
+                                UInt(bitPattern: window.token), window.pid, &prior, Self.checkMenuHost, Self.commitMenuDispatch, context)
+                        }
+                    }
+                }
+                switch status {
+                case 0: return .done // accepted invoke; does not prove the downstream application effect
+                case 2, 4: return .refused
+                default: return .unclear
+                }
+            }
+        } catch { return .refused }
+    }
+
+    private func checkCheckboxScope(_ element: ScreenElement, within window: WindowCaptureIdentity) throws {
+        guard mutationAllowed(), !Task.isCancelled else { throw CancellationError() }
+        guard ActionWindowContext.current?.identity == window, element.role == .checkbox,
+              element.app?.pid == window.pid, !isOwnWindow(pid: window.pid), window.token != 0 else {
+            throw InputDispatchRefusal.windowChanged
+        }
+        try inputHostPolicy.validateActionWindow()
+    }
+
+    public func checkboxState(_ element: ScreenElement, within window: WindowCaptureIdentity) async throws -> BoundCheckboxState? {
+        try checkCheckboxScope(element, within: window)
+        let fence = try typedAdmissionFence(kind: .checkbox, element: element.id, within: window)
+        guard let elementRaw = element.nativeRawValue else { return nil }
+        let reading = try await pinReadLane.read { [fence] () -> BoundCheckboxState? in
+            guard fence() else { throw CancellationError() }
+            var generation: UInt64 = 0
+            let raw = lumiere_uia_checkbox_state(elementRaw, UInt(bitPattern: window.token), window.pid, &generation)
+            guard fence() else { throw CancellationError() }
+            guard generation != 0, raw == 0 || raw == 1 else { return nil }
+            return BoundCheckboxState(isOn: raw == 1, handleGeneration: generation)
+        }
+        try checkCheckboxScope(element, within: window)
+        guard fence() else { throw CancellationError() }
+        return reading
+    }
+
+    public func toggleCheckbox(_ element: ScreenElement, within window: WindowCaptureIdentity,
+                               expected: BoundCheckboxState) async throws {
+        let fence: @Sendable () -> Bool
+        let nativeRaw: String
+        do {
+            try checkCheckboxScope(element, within: window)
+            fence = try typedAdmissionFence(kind: .checkbox, element: element.id, within: window)
+            nativeRaw = try authorizeMutation(on: element.id, matching: element, typedFence: fence)
+        } catch is CancellationError { throw AccessibilityActionError.notSent(element.id, action: "AXToggle") }
+        switch checkedTypedDispatch(fence: fence, { lumiere_uia_checkbox_toggle_checked(nativeRaw, UInt(bitPattern: window.token),
+                                                                          window.pid, expected.isOn ? 1 : 0, expected.handleGeneration,
+                                                                          Self.checkTypedMutation, $0) }) {
+        case 0: return
+        case 3: throw AccessibilityActionError.unconfirmed(element.id, action: "AXToggle")
+        default: throw AccessibilityActionError.notSent(element.id, action: "AXToggle")
+        }
+    }
+
+    static func checkboxIdentityInputs(_ element: ScreenElement) -> (name: [UInt16], help: [UInt16], compareHelp: Int32)? {
+        guard element.role == .checkbox, element.frame != nil,
+              !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole),
+              (element.label ?? "").isEmpty, (element.placeholder ?? "").isEmpty else { return nil }
+        let name = element.title ?? ""
+        let unnamed = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let help = unnamed ? (element.help ?? "") : ""
+        // Binary ToggleState is mutable state, not the name of the control.
+        guard !unnamed || !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.utf8.count <= 16_384, help.utf8.count <= 16_384,
+              !name.utf16.contains(0), !help.utf16.contains(0) else { return nil }
+        return (Array(name.utf16), Array(help.utf16), unnamed ? 1 : 0)
+    }
+
+    static func checkboxIdentityGeometryMatches(_ approved: ScreenElement, left: Int32, top: Int32,
+                                                right: Int32, bottom: Int32, subrole: Int32) -> Bool {
+        let width = Int64(right) - Int64(left), height = Int64(bottom) - Int64(top)
+        guard width > 0, height > 0, width <= Int64(Int32.max), height <= Int64(Int32.max) else { return false }
+        // The native read already proved the exact naming strings, actual ID,
+        // PID/type, root, generation and the opposite binary ToggleState.
+        var live = approved
+        live.role = .checkbox; live.rawRole = "AXCheckBox"
+        switch subrole {
+        case 0: live.subrole = nil
+        case 2: live.subrole = "AXApplicationDialog"
+        default: return false
+        }
+        live.frame = Rect(x: Double(left), y: Double(top), width: Double(width), height: Double(height))
+        guard let approvedRaw = approved.nativeRawValue else { return false }
+        return (try? verifyTypedMutationIdentity(approved: approved, nativeID: approvedRaw, live: live)) != nil
+    }
+
+    public func confirmBoundCheckboxEffect(_ element: ScreenElement, within window: WindowCaptureIdentity,
+                                           before: BoundCheckboxState) async throws -> Bool {
+        try checkCheckboxScope(element, within: window)
+        let fence = try typedAdmissionFence(kind: .checkbox, element: element.id, within: window)
+        guard before.handleGeneration != 0, let fields = Self.checkboxIdentityInputs(element) else { return false }
+        guard let id = element.nativeRawValue else { return false }
+        let reading: (Int32, Int32, Int32, Int32, Int32)? = try await pinReadLane.read { [fence] in
+            guard fence(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else { throw CancellationError() }
+            var out = lumiere_uia_checkbox_identity()
+            let status = fields.name.withUnsafeBufferPointer { name in
+                fields.help.withUnsafeBufferPointer { help in
+                    lumiere_uia_checkbox_confirm_toggled(id, UInt(bitPattern: window.token), window.pid,
+                        before.isOn ? 1 : 0, before.handleGeneration, name.baseAddress, name.count,
+                        fields.compareHelp, help.baseAddress, help.count, &out)
+                }
+            }
+            guard fence(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else { throw CancellationError() }
+            guard status == 0 else { return nil }
+            return (out.left, out.top, out.right, out.bottom, out.subrole)
+        }
+        try checkCheckboxScope(element, within: window)
+        guard fence(), let reading else { return false }
+        return Self.checkboxIdentityGeometryMatches(element, left: reading.0, top: reading.1, right: reading.2,
+                                                    bottom: reading.3, subrole: reading.4)
+    }
+
+    private func selectionKind(_ item: ScreenElement, within window: WindowCaptureIdentity) throws -> Int32 {
+        guard mutationAllowed(), !Task.isCancelled else { throw CancellationError() }
+        guard ActionWindowContext.current?.identity == window, item.app?.pid == window.pid,
+              !isOwnWindow(pid: window.pid), window.token != 0 else { throw InputDispatchRefusal.windowChanged }
+        try inputHostPolicy.validateActionWindow()
+        switch item.role {
+        case .row: return 0
+        case .tab: return 1
+        case .cell: return 2
+        case .radio: return 3
+        default: throw AccessibilityActionError.notSent(item.id, action: "AXSelect")
+        }
+    }
+
+    public func selectionState(_ item: ScreenElement, within window: WindowCaptureIdentity) async throws -> BoundSelectionReading {
+        let kind = try selectionKind(item, within: window)
+        let fence = try typedAdmissionFence(kind: .selection, element: item.id, within: window)
+        guard let itemRaw = item.nativeRawValue else { return .unavailable }
+        let reading = try await pinReadLane.read { [fence] () -> BoundSelectionReading in
+            guard fence() else { throw CancellationError() }
+            var generation: UInt64 = 0, type: Int32 = 0
+            let raw = lumiere_uia_selection_state(itemRaw, UInt(bitPattern: window.token),
+                                                   window.pid, kind, &generation, &type)
+            guard fence() else { throw CancellationError() }
+            if raw == -2 { return .explicitlyUnsupported }
+            guard generation != 0, type > 0, raw == 0 || raw == 1 else { return .unavailable }
+            return .known(BoundSelectionState(selected: raw == 1, handleGeneration: generation, nativeType: type))
+        }
+        _ = try selectionKind(item, within: window)
+        guard fence() else { throw CancellationError() }
+        return reading
+    }
+
+    // Strict counted identity inputs for the selected no-op proof. The normal
+    // snapshot may trim a cell value to 500 UTF-8 bytes (cutting at a scalar
+    // boundary), so a 497–500 byte observed prefix cannot certify identity.
+    static func selectedIdentityInputs(_ item: ScreenElement) -> (name: [UInt16], help: [UInt16], value: [UInt16], compareHelp: Int32, compareValue: Int32)? {
+        guard [.row, .cell, .tab, .radio].contains(item.role), item.frame != nil,
+              !WrittenFieldReading.isSecure(rawRole: item.rawRole, subrole: item.subrole),
+              (item.label ?? "").isEmpty, (item.placeholder ?? "").isEmpty else { return nil }
+        let name = item.title ?? ""
+        let unnamed = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let help = unnamed ? (item.help ?? "") : ""
+        let compareValue = unnamed && item.role == .cell
+        let value = compareValue ? (item.value ?? "") : ""
+        guard name.utf8.count <= 16_384, help.utf8.count <= 16_384,
+              !name.utf16.contains(0), !help.utf16.contains(0), !value.utf16.contains(0) else { return nil }
+        if compareValue {
+            // A native snapshot prioritizes ToggleState over Value. Do not
+            // use that mutable state as an unnamed cell's naming content.
+            guard !item.actions.contains("AXToggle"),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !WrittenFieldReading.isMasked(value), value.utf8.count <= 496 else { return nil }
+        } else if unnamed {
+            guard !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        }
+        return (Array(name.utf16), Array(help.utf16), Array(value.utf16), unnamed ? 1 : 0, compareValue ? 1 : 0)
+    }
+
+    static func selectedIdentityGeometryMatches(_ approved: ScreenElement, left: Int32, top: Int32,
+                                                right: Int32, bottom: Int32, rawRole: Int32, subrole: Int32) -> Bool {
+        let width = Int64(right) - Int64(left), height = Int64(bottom) - Int64(top)
+        guard width > 0, height > 0, width <= Int64(Int32.max), height <= Int64(Int32.max) else { return false }
+        // Native already compared the counted identity strings, actual ID,
+        // PID, selection type, root and retained generation. Only actual
+        // geometry and role metadata travel back; no new content is returned.
+        var live = approved
+        switch rawRole {
+        case 0: live.rawRole = "AXRow"
+        case 1: live.rawRole = "AXCell"
+        case 2: live.rawRole = "AXRadioButton"
+        default: return false
+        }
+        switch subrole {
+        case 0: live.subrole = nil
+        case 1: live.subrole = "AXTabButton"
+        case 2: live.subrole = "AXApplicationDialog"
+        default: return false
+        }
+        live.frame = Rect(x: Double(left), y: Double(top), width: Double(width), height: Double(height))
+        guard let approvedRaw = approved.nativeRawValue else { return false }
+        return (try? verifyTypedMutationIdentity(approved: approved, nativeID: approvedRaw, live: live)) != nil
+    }
+
+    public func confirmBoundSelectedItem(_ item: ScreenElement, within window: WindowCaptureIdentity,
+                                         expected: BoundSelectionState) async throws -> Bool {
+        let kind = try selectionKind(item, within: window)
+        let fence = try typedAdmissionFence(kind: .selection, element: item.id, within: window)
+        guard expected.selected, expected.handleGeneration != 0, expected.nativeType > 0,
+              let fields = Self.selectedIdentityInputs(item) else { return false }
+        guard let id = item.nativeRawValue else { return false }
+        // The worker borrows only the immutable request and weak lease fence.
+        // No TaskLocal admission or strong reader/lease survives a blocked COM read.
+        let reading: (Int32, Int32, Int32, Int32, Int32, Int32)? = try await pinReadLane.read { [fence] in
+            guard fence(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else { throw CancellationError() }
+            var out = lumiere_uia_selected_identity()
+            let status = fields.name.withUnsafeBufferPointer { name in
+                fields.help.withUnsafeBufferPointer { help in
+                    fields.value.withUnsafeBufferPointer { value in
+                        lumiere_uia_selection_confirm_selected(id, UInt(bitPattern: window.token), window.pid, kind,
+                            expected.handleGeneration, expected.nativeType, name.baseAddress, name.count,
+                            fields.compareHelp, help.baseAddress, help.count, fields.compareValue, value.baseAddress, value.count, &out)
+                    }
+                }
+            }
+            guard fence(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else { throw CancellationError() }
+            guard status == 0 else { return nil }
+            return (out.left, out.top, out.right, out.bottom, out.raw_role, out.subrole)
+        }
+        _ = try selectionKind(item, within: window)
+        guard fence(), let reading else { return false }
+        return Self.selectedIdentityGeometryMatches(item, left: reading.0, top: reading.1, right: reading.2,
+                                                    bottom: reading.3, rawRole: reading.4, subrole: reading.5)
+    }
+
+    public func selectBoundItem(_ item: ScreenElement, within window: WindowCaptureIdentity, expected: BoundSelectionState) async throws {
+        let kind: Int32, fence: @Sendable () -> Bool
+        let nativeRaw: String
+        do {
+            kind = try selectionKind(item, within: window)
+            guard !expected.selected, expected.handleGeneration != 0, expected.nativeType > 0 else {
+                throw AccessibilityActionError.notSent(item.id, action: "AXSelect")
+            }
+            fence = try typedAdmissionFence(kind: .selection, element: item.id, within: window)
+            nativeRaw = try authorizeMutation(on: item.id, matching: item, typedFence: fence)
+        } catch is CancellationError { throw AccessibilityActionError.notSent(item.id, action: "AXSelect") }
+        switch checkedTypedDispatch(fence: fence, { lumiere_uia_selection_select_checked(nativeRaw, UInt(bitPattern: window.token), window.pid,
+                kind, expected.handleGeneration, expected.nativeType, Self.checkTypedMutation, $0) }) {
+        case 0: return
+        case 3: throw AccessibilityActionError.unconfirmed(item.id, action: "AXSelect")
+        default: throw AccessibilityActionError.notSent(item.id, action: "AXSelect")
+        }
+    }
+
+    private func wholeValueKind(_ field: ScreenElement, within window: WindowCaptureIdentity) throws -> Int32 {
+        guard mutationAllowed(), !Task.isCancelled else { throw CancellationError() }
+        guard ActionWindowContext.current?.identity == window, field.app?.pid == window.pid,
+              !isOwnWindow(pid: window.pid), window.token != 0 else { throw InputDispatchRefusal.windowChanged }
+        guard !WrittenFieldReading.isSecure(rawRole: field.rawRole, subrole: field.subrole),
+              !WrittenFieldReading.isMasked(field.value) else { throw TextInsertionError.inputRefused }
+        try inputHostPolicy.validateActionWindow()
+        switch field.role {
+        case .textField: return 0
+        case .textArea: return 1
+        default: throw TextInsertionError.inputRefused
+        }
+    }
+
+    public func compareWholeValue(_ expected: String, of field: ScreenElement,
+                                  within window: WindowCaptureIdentity) async throws -> BoundWholeValueComparison? {
+        let kind = try wholeValueKind(field, within: window)
+        guard expected.utf16.count <= 65_536 else { return nil }
+        let units = Array(expected.utf16)
+        let fence = try typedAdmissionFence(kind: .wholeValue, element: field.id, within: window)
+        guard let fieldRaw = field.nativeRawValue else { return nil }
+        let comparison = try await pinReadLane.read { [fence] () -> BoundWholeValueComparison? in
+            guard fence() else { throw CancellationError() }
+            var generation: UInt64 = 0, type: Int32 = 0
+            let raw = units.withUnsafeBufferPointer {
+                lumiere_uia_whole_value_compare(fieldRaw, UInt(bitPattern: window.token),
+                                                 window.pid, kind, $0.baseAddress, $0.count, &generation, &type)
+            }
+            guard fence() else { throw CancellationError() }
+            guard generation != 0, type > 0, raw == 0 || raw == 1 else { return nil }
+            return BoundWholeValueComparison(matchesExpected: raw == 1, handleGeneration: generation, nativeType: type)
+        }
+        _ = try wholeValueKind(field, within: window)
+        guard fence() else { throw CancellationError() }
+        return comparison
+    }
+
+    static func wholeValueIdentityInputs(_ field: ScreenElement) -> (name: [UInt16], help: [UInt16], compareHelp: Int32)? {
+        guard [.textField, .textArea].contains(field.role), field.frame != nil,
+              !WrittenFieldReading.isSecure(rawRole: field.rawRole, subrole: field.subrole),
+              (field.label ?? "").isEmpty, (field.placeholder ?? "").isEmpty else { return nil }
+        let name = field.title ?? ""
+        let unnamed = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let help = unnamed ? (field.help ?? "") : ""
+        // A whole-field value is mutable state, not the name of the field.
+        guard !unnamed || !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name.utf8.count <= 16_384, help.utf8.count <= 16_384,
+              !name.utf16.contains(0), !help.utf16.contains(0) else { return nil }
+        return (Array(name.utf16), Array(help.utf16), unnamed ? 1 : 0)
+    }
+
+    static func wholeValueIdentityGeometryMatches(_ approved: ScreenElement, left: Int32, top: Int32,
+                                                  right: Int32, bottom: Int32, rawRole: Int32, subrole: Int32) -> Bool {
+        let width = Int64(right) - Int64(left), height = Int64(bottom) - Int64(top)
+        guard width > 0, height > 0, width <= Int64(Int32.max), height <= Int64(Int32.max) else { return false }
+        var live = approved
+        // The native read already proved exact identity strings, actual ID,
+        // PID/type, root, retained generation and the complete current value.
+        switch rawRole {
+        case 0: live.rawRole = "AXTextField"; live.role = .textField
+        case 1: live.rawRole = "AXTextArea"; live.role = .textArea
+        default: return false
+        }
+        switch subrole {
+        case 0: live.subrole = nil
+        case 2: live.subrole = "AXApplicationDialog"
+        default: return false
+        }
+        live.frame = Rect(x: Double(left), y: Double(top), width: Double(width), height: Double(height))
+        guard let approvedRaw = approved.nativeRawValue else { return false }
+        return (try? verifyTypedMutationIdentity(approved: approved, nativeID: approvedRaw, live: live)) != nil
+    }
+
+    public func confirmBoundWholeValueAlreadySatisfied(_ value: String, of field: ScreenElement,
+            within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool {
+        guard let baseline = field.value, baseline.utf16.count <= 65_536, value.utf16.count <= 65_536,
+              baseline.utf16.elementsEqual(value.utf16) else { return false }
+        return try await confirmBoundWholeValueIdentity(value, of: field, within: window, expected: expected)
+    }
+
+    public func confirmBoundWholeValueEffect(_ value: String, of field: ScreenElement,
+            within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool {
+        // A post-dispatch receipt is separate from the already-satisfied
+        // branch. Never let an unchanged baseline stand for a new effect.
+        guard let baseline = field.value, baseline.utf16.count <= 65_536, value.utf16.count <= 65_536,
+              !baseline.utf16.elementsEqual(value.utf16) else { return false }
+        return try await confirmBoundWholeValueIdentity(value, of: field, within: window, expected: expected)
+    }
+
+    private func confirmBoundWholeValueIdentity(_ value: String, of field: ScreenElement,
+            within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool {
+        let kind = try wholeValueKind(field, within: window)
+        let fence = try typedAdmissionFence(kind: .wholeValue, element: field.id, within: window)
+        guard expected.matchesExpected, expected.handleGeneration != 0, expected.nativeType > 0,
+              value.utf16.count <= 65_536, !ControlCharacterPolicy.containsForbidden(value),
+              !WrittenFieldReading.isMasked(value), let fields = Self.wholeValueIdentityInputs(field) else { return false }
+        guard let id = field.nativeRawValue else { return false }
+        let units = Array(value.utf16)
+        let reading: (Int32, Int32, Int32, Int32, Int32, Int32)? = try await pinReadLane.read { [fence] in
+            guard fence(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else { throw CancellationError() }
+            var out = lumiere_uia_whole_identity()
+            let status = fields.name.withUnsafeBufferPointer { name in
+                fields.help.withUnsafeBufferPointer { help in
+                    units.withUnsafeBufferPointer { text in
+                        lumiere_uia_whole_value_confirm_equal(id, UInt(bitPattern: window.token), window.pid, kind,
+                            expected.handleGeneration, expected.nativeType, name.baseAddress, name.count,
+                            fields.compareHelp, help.baseAddress, help.count, text.baseAddress, text.count, &out)
+                    }
+                }
+            }
+            guard fence(), WindowsInteractiveDesktop.isCurrent(), isExactForegroundWindow(window) else { throw CancellationError() }
+            guard status == 0 else { return nil }
+            return (out.left, out.top, out.right, out.bottom, out.raw_role, out.subrole)
+        }
+        _ = try wholeValueKind(field, within: window)
+        guard fence(), let reading else { return false }
+        return Self.wholeValueIdentityGeometryMatches(field, left: reading.0, top: reading.1, right: reading.2,
+                                                      bottom: reading.3, rawRole: reading.4, subrole: reading.5)
+    }
+
+    public func replaceBoundWholeValue(_ value: String, before: String, of field: ScreenElement,
+                                       within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws {
+        let kind: Int32, fence: @Sendable () -> Bool
+        do {
+            kind = try wholeValueKind(field, within: window)
+            fence = try typedAdmissionFence(kind: .wholeValue, element: field.id, within: window)
+        } catch is CancellationError { throw TextInsertionError.inputRefused }
+        guard expected.matchesExpected, expected.handleGeneration != 0, expected.nativeType > 0,
+              value.utf16.count <= 65_536, before.utf16.count <= 65_536,
+              !ControlCharacterPolicy.containsForbidden(value) else { throw TextInsertionError.inputRefused }
+        let oldUnits = Array(before.utf16), newUnits = Array(value.utf16)
+        let nativeRaw: String
+        do { nativeRaw = try authorizeMutation(on: field.id, matching: field, typedFence: fence) }
+        catch let refusal as InputDispatchRefusal { throw refusal }
+        catch { throw TextInsertionError.inputRefused }
+        let result = checkedTypedDispatch(fence: fence) { context in
+            oldUnits.withUnsafeBufferPointer { old in
+                newUnits.withUnsafeBufferPointer { new in
+                    lumiere_uia_whole_value_set_checked(nativeRaw, UInt(bitPattern: window.token), window.pid, kind,
+                        old.baseAddress, old.count, new.baseAddress, new.count, expected.handleGeneration,
+                        expected.nativeType, Self.checkTypedMutation, context)
+                }
+            }
+        }
+        switch result {
+        case 0: return
+        case 3: throw TextInsertionError.effectUnconfirmed
+        default: throw TextInsertionError.inputRefused
+        }
     }
 
     public func perform(_ actionName: String, on element: ElementID) async throws {
+        // An ID and action name alone cannot bind an expansion receipt.
+        if ["expand", "collapse", "axexpand", "axcollapse", "expandcollapse"].contains(actionName.lowercased()) {
+            throw AccessibilityActionError.notSent(element, action: actionName)
+        }
         guard !UnverifiedUndoPolicy.isHistoryCommandName(actionName) else { throw InputDispatchRefusal.unverifiedUndo }
-        try authorizeMutation(on: element)
-        switch try checkedDispatch({ lumiere_uia_perform_checked(element.rawValue, actionName, Self.checkMutation, $0) }) {
+        let nativeRaw = try authorizeMutation(on: element)
+        switch try checkedDispatch({ lumiere_uia_perform_checked(nativeRaw, actionName, Self.checkMutation, $0) }) {
         case 0:
             return
         case 3:
@@ -416,8 +1401,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
-        try authorizeMutation(on: element)
-        switch try checkedDispatch({ lumiere_uia_set_value_checked(element.rawValue, value, Self.checkMutation, $0) }) {
+        let nativeRaw = try authorizeMutation(on: element)
+        switch try checkedDispatch({ lumiere_uia_set_value_checked(nativeRaw, value, Self.checkMutation, $0) }) {
         case 0:
             return
         case 3:
@@ -428,18 +1413,27 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func select(_ element: ElementID) async throws {
-        try authorizeMutation(on: element)
-        switch try checkedDispatch({ lumiere_uia_perform_checked(element.rawValue, "AXSelect", Self.checkMutation, $0) }) {
+        let nativeRaw = try authorizeMutation(on: element)
+        let status = try checkedDispatch { lumiere_uia_perform_checked(nativeRaw, "AXSelect", Self.checkMutation, $0) }
+        try Self.checkSelectionResult(status, on: element)
+    }
+
+    /// The native probe could not find this ID (1), or could not establish the pattern (2).
+    /// Neither is evidence that a different input route should be attempted.
+    static func checkSelectionResult(_ status: Int32, on element: ElementID) throws {
+        switch status {
         case 0: return
-        case 3: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
-        default: throw LumiereError.unsupported("This element cannot be selected")
+        case 1, 2: throw AccessibilityActionError.notSent(element, action: "AXSelect")
+        case 4: throw CancellationError()
+        case LUMIERE_UIA_SELECTION_PATTERN_ABSENT: throw LumiereError.unsupported("This element cannot be selected")
+        default: throw AccessibilityActionError.unconfirmed(element, action: "AXSelect")
         }
     }
 
     public var readsWrittenFields: Bool { true }
 
     public func readWrittenField(_ element: ScreenElement) async throws -> WrittenFieldReading {
-        let id = element.id.rawValue
+        guard let id = element.nativeRawValue else { throw ApprovedElementError.vanished(element.id) }
         let reading: WrittenFieldReading? = try await WindowsSnapshotReadLane.shared.read {
             guard let live = Self.decode(lumiere_uia_element_by_runtime_id(id)) else { return nil }
             return .reading(rawRole: Self.rawRole(of: live), subrole: Self.subrole(of: live), value: live.value,
@@ -465,7 +1459,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         // operation. A second queued hop could turn old focus into a new answer.
         try await WindowsSnapshotReadLane.shared.read { [self] in
             guard let focused = focusedElementAtDispatch(), focused.app?.pid == approved.app?.pid,
-                  lumiere_uia_same_window(approved.id.rawValue, focused.id.rawValue) != 0 else { return nil }
+                  let approvedRaw = approved.nativeRawValue, let focusedRaw = focused.nativeRawValue,
+                  lumiere_uia_same_window(approvedRaw, focusedRaw) != 0 else { return nil }
             return focused
         }
     }
@@ -498,8 +1493,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func focus(_ element: ElementID) async throws {
-        try authorizeMutation(on: element)
-        switch try checkedDispatch({ lumiere_uia_set_focus_checked(element.rawValue, Self.checkMutation, $0) }) {
+        let nativeRaw = try authorizeMutation(on: element)
+        switch try checkedDispatch({ lumiere_uia_set_focus_checked(nativeRaw, Self.checkMutation, $0) }) {
         case 0:
             return
         case 1:
@@ -538,7 +1533,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     public func focusedElementAtDispatch() -> ScreenElement? {
         guard let decoded = Self.decode(lumiere_uia_focused_element()) else { return nil }
         return buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
-            processAppRef(pid: Int32(pid))
+            processAppRef(pid: pid)
         })
     }
 
@@ -557,7 +1552,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         processAppRef(pid: pid, fallbackName: fallbackName)
     }
 
-    private func buildElement(_ element: ElementJSON, id: ElementID, parent: ElementID?, appForPid: (Int) -> AppRef) -> ScreenElement {
+    private func buildElement(_ element: ElementJSON, id: ElementID, parent: ElementID?, appForPid: (Int32) -> AppRef) -> ScreenElement {
         let frame = element.rect.flatMap { rect -> Rect? in
             guard rect.count == 4 else { return nil }
             return Rect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])

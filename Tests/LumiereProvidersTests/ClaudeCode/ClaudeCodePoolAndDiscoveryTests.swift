@@ -190,14 +190,14 @@ struct ClaudeCodeDiscoveryTests {
         #expect(runner.calls.all.first?.arguments == ["-l", "-c", "command -v claude"])
     }
 
-    @Test("an unreadable or missing status means not signed in")
+    @Test("an unreadable or missing status remains unconfirmed")
     func unreadableStatus() async {
         let path = "/usr/local/bin/claude"
         let garbage = ClaudeCodeDiscovery(
             environment: Self.environment, runner: FakeCommandRunner(results: [path: (0, "Logged in")]),
             isExecutable: { $0 == path }
         )
-        #expect(await garbage.state() == .notSignedIn(executable: URL(fileURLWithPath: path)))
+        #expect(await garbage.state() == .unconfirmed(executable: URL(fileURLWithPath: path)))
         #expect(ClaudeCodeDiscovery.parseLoggedIn(Data(#"{"loggedIn":true}"#.utf8)) == true)
         #expect(ClaudeCodeDiscovery.parseLoggedIn(Data("[]".utf8)) == nil)
     }

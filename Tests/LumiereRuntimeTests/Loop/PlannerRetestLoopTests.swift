@@ -104,19 +104,36 @@ struct PlannerRetestLoopTests {
         trace(model, run)
     }
 
-    @Test("M8: when the new round has an unreadable step too, the turn stops and says so")
-    func unreadableAgainStopsTheTurn() async {
+    @Test("M8: when the new round has an unreadable step too, the turn stops and says so", arguments: [
+        (InterfaceLanguage.portuguese, "en-US", "O modelo de texto voltou a enviar uma etapa que não consegui interpretar. Parei sem executar o resto do pedido.", "The text model sent a step I could not read again. I stopped without doing the rest of the request."),
+        (.english, "pt-PT", "The text model sent another step I could not read. I stopped without carrying out the rest of the request.", "O modelo de texto voltou a enviar um passo que não consegui interpretar. Parei sem executar o resto do pedido."),
+        (.spanish, "pt-BR", "El modelo de texto ha vuelto a enviar un paso que no he podido interpretar. Me he detenido sin ejecutar el resto de la solicitud.", "O modelo de texto mandou de novo um passo que não consegui ler. Parei sem fazer o resto do pedido."),
+        (.french, "en-US", "Le modèle de texte a de nouveau envoyé une étape que je n’ai pas pu interpréter. Je me suis arrêté sans effectuer le reste de la demande.", "The text model sent a step I could not read again. I stopped without doing the rest of the request."),
+        (.german, "en-US", "Das Textmodell hat erneut einen Schritt gesendet, den ich nicht lesen konnte. Ich habe angehalten, ohne den Rest der Anfrage auszuführen.", "The text model sent a step I could not read again. I stopped without doing the rest of the request."),
+        (.japanese, "en-US", "テキストモデルから再び解釈できない手順が送られたため、残りの手順を実行せずに停止しました。", "The text model sent a step I could not read again. I stopped without doing the rest of the request."),
+        (.chinese, "en-US", "文本模型再次发来了无法解析的步骤。我已停止，未执行请求的剩余部分。", "The text model sent a step I could not read again. I stopped without doing the rest of the request.")
+    ])
+    func unreadableAgainStopsTheTurn(language: InterfaceLanguage, speechLocale: String,
+                                    displayMessage: String, speechMessage: String) async {
         let text = TimedPlannerModel.text(600, seed: "Os jardins de Versalhes. ")
         let model = TimedPlannerModel(rounds: [
             ["element-action @e9 \"AXPress\"", "type \(Action.quotedForTest(text))", "done"],
             ["element-action @e9 \"AXPress\"", "done"],
             ["press cmd+n", "done"],
         ])
-        let run = await model.run("no TextEdit, cria um documento novo e escreve um texto")
+        let run = await model.run("no TextEdit, cria um documento novo e escreve um texto",
+                                  speechLocale: speechLocale, currentDisplayLanguage: { language })
 
         #expect(run.executedVerbs.isEmpty)
         #expect(model.account.calls == 2)
-        #expect(run.shownErrors == [PlannerRoundPolicy.unreadableAgainMessage()])
+        #if os(Windows)
+        #expect(run.shownErrors == [displayMessage])
+        #expect(run.spokenTexts.filter { $0 == speechMessage }.count == 1)
+        #else
+        let legacy = PlannerRoundPolicy.unreadableAgainMessage(preferredLanguages: Locale.preferredLanguages)
+        #expect(run.shownErrors == [legacy])
+        #expect(run.spokenTexts.filter { $0 == legacy }.count == 1)
+        #endif
         trace(model, run)
     }
 

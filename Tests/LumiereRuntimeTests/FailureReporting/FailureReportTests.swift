@@ -6,6 +6,17 @@ import LumierePlatform
 
 @Suite("FailureReport")
 struct FailureReportTests {
+    @Test func webDestinationsNeverAppearInDiagnosticMessagesOrComments() throws {
+        let raw = "https://fixture-account:fixture-password@example.invalid/notes?q=fixture-search#fixture-fragment"
+        let encoded = try #require(raw.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let twice = try #require(encoded.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        for value in [raw, encoded, twice, "%GG " + encoded, "HTTPS://example.invalid/?p=fixture"] {
+            #expect(FailureReportRedaction.message("Navigation failed: " + value) == "<redacted-content>")
+            #expect(FailureReportRedaction.comment(value) == "<redacted-content>")
+        }
+        #expect(FailureReportRedaction.message("Cache warmed: 95%") == "Cache warmed: 95%")
+    }
+
     private func temporaryDirectory() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("lumiere-failure-report-tests-\(UUID().uuidString)", isDirectory: true)

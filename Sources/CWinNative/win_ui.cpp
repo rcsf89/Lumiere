@@ -15,9 +15,22 @@
 #include "lumiere_provider_selection.h"
 #include "lumiere_pointer_layout.h"
 #include "lumiere_settings_presentation.h"
+#include "lumiere_settings_caption.h"
 #include "lumiere_interface_catalog.h"
 #include "lumiere_interface_language_state.h"
+static_assert(LumiereSettingsCaption::languageCount == lumiere_interface::kLanguageCount);
 #include "objective_progress.hpp"
+#include "lumiere_capsule_gesture.hpp"
+#include "lumiere_reply_reading.hpp"
+#include "lumiere_reply_contrast.hpp"
+#include "lumiere_visual_mark_fence.hpp"
+#include "lumiere_reply_latency.hpp"
+#include "lumiere_motion.hpp"
+#include "lumiere_themes.hpp"
+#include "lumiere_permission_badges.hpp"
+#include <algorithm>
+#include "lumiere_invocation_hotkey_policy.h"
+#include "lumiere_invocation_hint.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -175,10 +188,13 @@ const Gdiplus::Color kInfoBadgeBorder = Gdiplus::Color(72, 59, 130, 246);
 // ---------------------------------------------------------------------------
 
 enum class GlassDensity : DWORD { original = 0, dense = 1, opaque = 2 };
-enum class BarTheme : DWORD { dark = 0, system = 1, light = 2 };
+enum class BarTheme : DWORD { dark = 0, system = 1, light = 2, interfaceTheme = 3 };
 constexpr wchar_t kAppearanceKey[] = L"Software\\Lumiere\\Appearance";
 constexpr wchar_t kGlassDensityValue[] = L"GlassDensity";
 constexpr wchar_t kBarThemeValue[] = L"BarTheme";
+constexpr wchar_t kReplyPresentationValue[] = L"ReplyPresentation";
+constexpr wchar_t kReplyFontSizeValue[] = L"ReplyFontSize";
+constexpr wchar_t kUiThemeValue[] = L"UiTheme"; // nine themes C-K, index 0-8
 
 struct UiEngine {
     // Threading
@@ -235,12 +251,16 @@ struct UiEngine {
     RECT pillApproveRectLocal{};
     RECT pillDenyRectLocal{};
     RECT pillStopRectLocal{};
+    lumiere_capsule::Gesture pillGesture; // UI-thread only; never shared with the input driver
     int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
     std::atomic<bool> pillVisible{false};
     unsigned int pillAnimPhase = 0;
     bool animatePill = false, contrastPill = false, allowGlass = false, systemAllowsGlass = false;
     GlassDensity glassDensity = GlassDensity::original;
-    BarTheme barTheme = BarTheme::dark; // preserves the approved original appearance
+    BarTheme barTheme = BarTheme::dark; // legacy pill light/dark, kept
+    lumiere_themes::ThemeId uiTheme = lumiere_themes::kDefaultTheme;
+    HWND settingsThemeLabel = nullptr, settingsTheme = nullptr;
+    HWND settingsReplySizeLabel = nullptr, settingsReplySize = nullptr;
     bool windowsLightTheme = false;
     ULONGLONG readUntil = 0; // Protect a new card from stale WM_TIMER messages.
     bool pillHolding = false; // a failure or a notice still being read
@@ -264,19 +284,47 @@ struct UiEngine {
 
     // Streaming answer panel (same layered surface and placement as the pill).
     HWND answerHwnd = nullptr;
+    lumiere_reply_latency::Probe replyLatency; // numeric, off by default
+    // A user/availability boundary invalidates already queued paint commands.
+    std::atomic<std::uint64_t> answerEpoch{1};
+    std::uint64_t suppressedAnswerEpoch = 0, answerTurnGeneration=0;
+    // Audio may query only the immutable current native gesture, from another thread.
+    std::atomic<std::uint64_t> answerAdmission{0};
+    std::uint64_t pillReplyAdmission=0; // text provenance only; never action authority
+    int answerPolicy = 0; // 0=unknown/not applicable; 1=local-only; 2=configured providers
+    bool answerOpen = false;
+    ULONGLONG answerHardUntil = 0;
+    bool replyTextOnly = false;
+    lumiere_reply_contrast::Presentation replyPresentation = lumiere_reply_contrast::Presentation::panel;
+    lumiere_reply_contrast::Samples replyBackdropSamples{};
+    RECT replyBackdropArea{};
+    bool replyBackdropAttempted = false;
+    std::uint64_t replyModeRevision = 0;
     std::string answerText;
     std::uint64_t answerViewVersion = 0;
+    // UI thread only: a fresh accessibility query may inspect only the exact
+    // complete view whose native presentation actually succeeded.
+    std::uint64_t answerExposedViewVersion = 0;
     bool answerComplete = false;
+    bool answerHeld = false; // explicit local reading gesture, never extends the original hard lease
+    int answerTextSize = 0; // current visible reply
+    int preferredAnswerTextSize = 0;
     ULONGLONG answerReadUntil = 0;
     bool answerVisible = false;
     bool answerAutoScroll = true;
     int answerScroll = 0;
+    HMONITOR readingMonitor = nullptr;
+    RECT readingOccupied{};
+    POINT readingFocus{};
     int answerContentHeight = 0;
     int answerViewportHeight = 0;
     std::atomic<bool> answerShown{false};
     std::mutex answerRectMutex;
     RECT answerScreenRect{};
 
+    // Managed visual-only lease; UI-thread ownership, atomic boundary epoch.
+    lumiere_visual_mark::Fence visualMarks;
+    std::atomic<uint64_t> visualEpoch{1};
     // Highlight + pointer state
     HWND highlightHwnd = nullptr;
     double hlX = 0, hlY = 0, hlW = 0, hlH = 0;
@@ -302,11 +350,12 @@ struct UiEngine {
     UINT registeredHotkeyVk = 0;
     UINT registeredHotkeyMods = 0;
     bool hotkeyDisabled = false;
-    bool hotkeyChangeFailed = false;
+    bool hotkeyChangeFailed = false, hotkeyRetired = false;
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
     HWND invocationLabel = nullptr, invocationEdit = nullptr;
+    HWND invocationCommands = nullptr; // passive, never a draft-bearing or focusable control
     bool invocationComposing = false;
     int invocationRows = 1;
     bool pasteRefused = false;
@@ -351,6 +400,8 @@ struct UiEngine {
     // Confirmed/pending/counter live for the host lifetime, not the window.
     lumiere_interface_language::State interfaceState;
     unsigned long long settingsGeneration = 0;
+    SettingsConnectionReceipt connectionReceipt;
+    SettingsSaveReceipt saveReceipt;
     bool settingsOpenForLanguage = false;
     HWND pendingSettingsHwnd = nullptr, pendingInterfaceCombo = nullptr;
     // ACK mailbox: latest (highest-ID) undelivered confirmation only.
@@ -360,7 +411,8 @@ struct UiEngine {
     unsigned long long interfaceAckId = 0;
     bool comboRelabelDeferred = false;
     int settingsScrollY = 0, settingsViewportH = 0;
-    bool settingsUpdateStatusIsDefault = true;
+    // Null means supplied, unrecognised display text. Relabel known states only.
+    const char* settingsUpdateStatusTextID = "cb373ec2d16012c4";
     int trayTipKind = 0; // 0 brand, 1 disabled, 2 unavailable, 3 change failed
     HFONT micFont = nullptr, pttFont = nullptr;
     int confirmLanguage = 0; // frozen wording/geometry for a live decision
@@ -373,7 +425,7 @@ struct UiEngine {
     std::string goModelsPending, goModelsLoadedID;
     std::vector<std::string> goModels;
     HWND settingsPolicyLabel = nullptr, settingsPolicyCombo = nullptr;
-    bool localEngineAvailable[3] = {false,false,false}; // Per-engine eligible, not yet prepared.
+    bool localEngineAvailable[4] = {false,false,false,false}; // Per-engine eligible, not yet prepared.
     bool localOnly = true; // No remote option until explicitly selected.
     HWND settingsProvider = nullptr;   // coss::Select trigger (owner-drawn)
     HWND settingsBaseURL = nullptr;    // EDIT child
@@ -384,6 +436,8 @@ struct UiEngine {
     HWND settingsSttEnabled = nullptr;// coss::Switch
     HWND settingsLocalEngineLabel = nullptr, settingsLocalEngine = nullptr;
     bool localEngineEdited = false, localTransducerRuntime = false;
+    int unavailableEngineRow = -1; // identity from this exact successful population, never a saved engine code
+    LRESULT localEngineAcceptedRow = CB_ERR; // last accepted row of this exact population
     HWND settingsSttModel = nullptr;   // EDIT child
     HWND settingsPersonalWords = nullptr; // EDIT child (comma-separated)
     HWND settingsAzureEnabled = nullptr;  // coss::Switch
@@ -397,6 +451,7 @@ struct UiEngine {
     HWND settingsBrowserHistory = nullptr; // coss::Switch
     HWND settingsLowersSound = nullptr;    // coss::Switch
     std::string settingsStatusText;
+    LumiereSettingsCaption settingsStatusCaption; // never derived from opaque text
     int settingsStatusOk = -1;
     HWND settingsUpdateStatus = nullptr; // Read-only native text; no check or installation action.
     std::string settingsHardwareText;
@@ -439,6 +494,12 @@ struct UiEngine {
         RECT frame1{}, panel1{};
         RECT frame2{}, panel2{};
         RECT frame3{}, panel3{};
+        struct PermissionBadgeVisual {
+            std::wstring label;
+            lumiere_permissions_ui::Status status;
+            RECT frame{};
+        };
+        std::vector<PermissionBadgeVisual> permissionBadges;
         RECT lblProvider{}, selProvider{};
         RECT lblBaseURL{}, boxBaseURL{};
         RECT lblModel{}, boxModel{}, lblApiKey{}, boxApiKey{};
@@ -450,10 +511,11 @@ struct UiEngine {
         RECT rowAzure{}, boxAzureRegion{}, boxAzureKey{}, listAzureVoice{}, swAzure{};
         RECT rowAzureStt{}, swAzureStt{};
         RECT rowWhisperLocal{}, listWhisperModel{}, boxWhisperDir{};
-        RECT rowSilent{}, swSilent{};
+        RECT rowSilent{}, swSilent{}, replySizeLabel{}, replySizeList{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
         RECT speechLanguageLabel{}, speechLanguageList{}, sapiVoiceLabel{}, sapiVoiceList{};
         RECT interfaceLanguageLabel{}, interfaceLanguageList{}, interfaceLanguagePending{};
+        RECT themeLabel{}, themeList{};
         RECT rowLowersSound{}, swLowersSound{};
         RECT btnTest{}, btnGo{}, btnClose{}, btnSave{};
     };
@@ -529,8 +591,8 @@ bool writeGlassDensity(GlassDensity density) {
 BarTheme readBarTheme() {
     DWORD value=0,bytes=sizeof(value);
     if (RegGetValueW(HKEY_CURRENT_USER,kAppearanceKey,kBarThemeValue,RRF_RT_REG_DWORD,
-        nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value) || value>static_cast<DWORD>(BarTheme::light))
-        return BarTheme::dark;
+        nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value) || value>static_cast<DWORD>(BarTheme::interfaceTheme))
+        return BarTheme::interfaceTheme;
     return static_cast<BarTheme>(value);
 }
 
@@ -538,7 +600,7 @@ bool writeBarTheme(BarTheme theme) {
     // Change only our own HKCU appearance value, only on the explicit theme command.
     HKEY key=nullptr;
     const DWORD value=static_cast<DWORD>(theme);
-    if (value>static_cast<DWORD>(BarTheme::light)) return false;
+    if (value>static_cast<DWORD>(BarTheme::interfaceTheme)) return false;
     if (RegCreateKeyExW(HKEY_CURRENT_USER,kAppearanceKey,0,nullptr,REG_OPTION_NON_VOLATILE,
         KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
     const LONG result=RegSetValueExW(key,kBarThemeValue,0,REG_DWORD,
@@ -547,8 +609,65 @@ bool writeBarTheme(BarTheme theme) {
     return result==ERROR_SUCCESS;
 }
 
+lumiere_reply_contrast::Presentation readReplyPresentation() {
+    DWORD value=0,bytes=sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER,kAppearanceKey,kReplyPresentationValue,RRF_RT_REG_DWORD,
+        nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value) || value>1)
+        return lumiere_reply_contrast::Presentation::panel;
+    return static_cast<lumiere_reply_contrast::Presentation>(value);
+}
+bool writeReplyPresentation(lumiere_reply_contrast::Presentation mode) {
+    HKEY key=nullptr; const DWORD value=static_cast<DWORD>(mode);
+    if (value>1 || RegCreateKeyExW(HKEY_CURRENT_USER,kAppearanceKey,0,nullptr,REG_OPTION_NON_VOLATILE,
+        KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
+    const LONG result=RegSetValueExW(key,kReplyPresentationValue,0,REG_DWORD,
+        reinterpret_cast<const BYTE*>(&value),sizeof(value));
+    RegCloseKey(key); return result==ERROR_SUCCESS;
+}
+
+int readReplyFontSize() {
+    DWORD value=0,bytes=sizeof(value);
+    if(RegGetValueW(HKEY_CURRENT_USER,kAppearanceKey,kReplyFontSizeValue,RRF_RT_REG_DWORD,
+      nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value)||value>4) return 0;
+    return static_cast<int>(value);
+}
+bool writeReplyFontSize(int choice) {
+    if(!lumiere_reply_reading::validTextSize(choice)) return false;
+    HKEY key=nullptr; DWORD value=static_cast<DWORD>(choice);
+    if(RegCreateKeyExW(HKEY_CURRENT_USER,kAppearanceKey,0,nullptr,REG_OPTION_NON_VOLATILE,KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
+    LONG result=RegSetValueExW(key,kReplyFontSizeValue,0,REG_DWORD,reinterpret_cast<const BYTE*>(&value),sizeof(value));
+    RegCloseKey(key);return result==ERROR_SUCCESS;
+}
+const wchar_t* replyFontChoiceLabel(int choice) {
+    static const wchar_t* smaller[7][2]={
+      {L"Muito pequeno",L"Pequeno"},{L"Very small",L"Small"},{L"Muy pequeño",L"Pequeño"},
+      {L"Très petit",L"Petit"},{L"Sehr klein",L"Klein"},{L"極小",L"小"},{L"超小",L"小"}};
+    const int lang=lumiere_interface::languageIndex();
+    if(choice==3||choice==4)return smaller[lang>=0&&lang<7?lang:0][choice==3?1:0];
+    return lumiere_interface::text(choice==1?"r11.reply.size-large":choice==2?"r11.reply.size-very-large":"r11.reply.size-normal");
+}
+lumiere_themes::ThemeId readUiTheme() {
+    DWORD value=0,bytes=sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER,kAppearanceKey,kUiThemeValue,RRF_RT_REG_DWORD,
+        nullptr,&value,&bytes)!=ERROR_SUCCESS || bytes!=sizeof(value))
+        return lumiere_themes::kDefaultTheme;
+    return lumiere_themes::themeFromIndex(static_cast<long long>(value));
+}
+bool writeUiTheme(lumiere_themes::ThemeId theme) {
+    HKEY key=nullptr; const DWORD value=static_cast<DWORD>(theme);
+    if (value>=static_cast<DWORD>(lumiere_themes::kThemeCount)) return false;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER,kAppearanceKey,0,nullptr,REG_OPTION_NON_VOLATILE,
+        KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS) return false;
+    const LONG result=RegSetValueExW(key,kUiThemeValue,0,REG_DWORD,
+        reinterpret_cast<const BYTE*>(&value),sizeof(value));
+    RegCloseKey(key); return result==ERROR_SUCCESS;
+}
+const lumiere_themes::Theme& activeTheme(const UiEngine* e) {
+    return lumiere_themes::themeById(e ? e->uiTheme : lumiere_themes::kDefaultTheme);
+}
 bool lightBarTheme(const UiEngine* e) {
-    return e && !e->contrastPill && (e->barTheme==BarTheme::light ||
+    return e && !e->contrastPill && ((e->barTheme==BarTheme::interfaceTheme &&
+        lumiere_themes::luminance(activeTheme(e).background)>0.45) || e->barTheme==BarTheme::light ||
         (e->barTheme==BarTheme::system && e->windowsLightTheme));
 }
 
@@ -562,14 +681,25 @@ constexpr COLORREF kLightBarBorder = RGB(105,111,125);
 constexpr COLORREF kLightBarMotion = RGB(22,70,102);
 
 COLORREF barSurface(const UiEngine* e) {
-    return e && e->contrastPill ? GetSysColor(COLOR_WINDOW) :
-        lightBarTheme(e) ? kLightBarBg : coss::kPillBg;
+    if (e && e->contrastPill) return GetSysColor(COLOR_WINDOW);
+    if (e && e->barTheme!=BarTheme::interfaceTheme) return lightBarTheme(e) ? kLightBarBg : coss::kPillBg;
+    return static_cast<COLORREF>(activeTheme(e).background.colorRef());
 }
 
 COLORREF barText(const UiEngine* e, bool secondary=false) {
     if (e && e->contrastPill) return GetSysColor(COLOR_WINDOWTEXT);
-    if (lightBarTheme(e)) return secondary ? kLightBarSecondary : kLightBarFg;
-    return secondary ? coss::kFgSecondary : coss::kFg;
+    if (e && e->barTheme!=BarTheme::interfaceTheme) {
+        if (lightBarTheme(e)) return secondary ? kLightBarSecondary : kLightBarFg;
+        return secondary ? coss::kFgSecondary : coss::kFg;
+    }
+    const auto& t = activeTheme(e);
+    return static_cast<COLORREF>((secondary ? t.secondary : t.foreground).colorRef());
+}
+
+BYTE barAlpha(const UiEngine* e, int legacy) {
+    if (!e || e->barTheme!=BarTheme::interfaceTheme) return static_cast<BYTE>(legacy);
+    const int floorAlpha=(activeTheme(e).minOpacityPercent*255+99)/100;
+    return static_cast<BYTE>((std::max)(legacy,floorAlpha));
 }
 
 void refreshEffectiveGlass(UiEngine* e) {
@@ -589,6 +719,10 @@ void readVisualPreferences(UiEngine* e) {
                  && ((read == ERROR_FILE_NOT_FOUND) || (read == ERROR_SUCCESS && setting != 0));
     e->glassDensity=readGlassDensity();
     e->barTheme=readBarTheme();
+    e->uiTheme=readUiTheme();
+    e->replyPresentation=readReplyPresentation();
+    e->preferredAnswerTextSize=readReplyFontSize();
+    if (!e->answerVisible) e->answerTextSize=e->preferredAnswerTextSize;
     DWORD useLight=0,lightBytes=sizeof(useLight);
     // Do not change the Windows theme. An unavailable or malformed value is dark.
     e->windowsLightTheme=RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -604,7 +738,8 @@ void applySettingsOpacity(UiEngine* e) {
     LONG_PTR style = GetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE);
     if (e->allowGlass) {
         if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-        const BYTE alpha=e->glassDensity==GlassDensity::dense ? 240 : 222;
+        const int floorPct=lumiere_themes::clampOpacityPercent(activeTheme(e),0);
+        const BYTE alpha=static_cast<BYTE>(max(e->glassDensity==GlassDensity::dense ? 240 : 222, (floorPct*255+99)/100));
         if (SetLayeredWindowAttributes(e->settingsHwnd, 0, alpha, LWA_ALPHA)) return;
     }
     SetWindowLongPtrW(e->settingsHwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
@@ -664,6 +799,15 @@ const wchar_t* uiTextFor(const char* id, int index) {
     return lumiere_interface::textFor(id, index);
 }
 std::string uiTextUtf8(const char* id) { return utf8FromWide(uiText(id)); }
+
+void relabelSettingsStatus(UiEngine* e) {
+    if (e->settingsStatusCaption.nativeID) {
+        e->settingsStatusText=uiTextUtf8(e->settingsStatusCaption.nativeID);
+    } else if (const auto* label=e->settingsStatusCaption.variant(lumiere_interface::languageIndex())) {
+        e->settingsStatusText=*label;
+    }
+    // No descriptor: an opaque message stays exactly as provided.
+}
 // Decimal separator for native numeric presentation (microphone level).
 const wchar_t* uiDecimalSeparator() {
     const int index = lumiere_interface::languageIndex();
@@ -719,10 +863,39 @@ static void retireLocalGuide(UiEngine* e) {
 }
 void fenceObjective(UiEngine* e);
 void hideAnswer(UiEngine* e);
+void retireManagedVisual(UiEngine* e);
+void revokeVisualMarkEpoch(UiEngine* e);
+void refreshObjective(UiEngine* e);
 // The microphone dialog is defined below the native controls' helpers.
 void endMicrophoneCheck(UiEngine* e,const wchar_t* text);
 void cancelPtt(UiEngine* e,bool erase);
-bool approvalMessageSourceAllowed(bool pointer);
+bool approvalMessageSourceAllowed(bool pointer, int* physicalDevice=nullptr);
+
+// Do not remove the pill or its physical Stop/decision controls when old
+// words become obsolete. Retire only the content owned by the earlier reply.
+void clearScopedPillText(UiEngine* e) {
+    if (!e->pillReplyAdmission) return;
+    e->pillReplyAdmission=0;
+    if (e->pillState==4) return; // the physical confirmation owns its own content
+    e->pillTitle.clear(); e->pillDetail.clear();
+    if (e->pillState==6 || e->pillState==7) e->pillHolding=false;
+    if (e->sessionAvailable && e->pillVisible.load()) refreshObjective(e);
+}
+
+void retireReplyPresentation(UiEngine* engine) {
+    if (!engine) return;
+    engine->answerAdmission.store(0); // revoke queued/device speech before the Swift callback
+    engine->replyLatency.closeControl(); // new gesture/Stop cannot borrow old diagnostic permission
+    const auto epoch=engine->answerEpoch.load();
+    if (epoch!=UINT64_MAX) engine->answerEpoch.store(epoch+1);
+    engine->answerTurnGeneration=0;
+    engine->answerPolicy=0;
+    engine->answerOpen=false;
+    revokeVisualMarkEpoch(engine);
+    retireManagedVisual(engine); // native user boundary, before the Swift callback
+    hideAnswer(engine); // no old reply through Stop/new request/configuration/session boundaries
+    clearScopedPillText(engine);
+}
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
     const bool fences=engine && microphoneActionInvalidates(actionId,actionId==16 && payload && std::strcmp(payload,"0")==0);
@@ -739,13 +912,18 @@ void fireAction(UiEngine* engine, int actionId, const char* payload) {
         engine->guideOrigin = {};
     }
     if (actionId == 1 || actionId == 5 || actionId == 6 || actionId == 7 || actionId == 8 ||
-        actionId == 9 || actionId == 10 || (actionId == 16 && payload && std::strcmp(payload,"0")==0))
-        hideAnswer(engine); // no old reply through Stop/new request/configuration/session boundaries
+        actionId == 9 || actionId == 10 || actionId == 12 || (actionId == 16 && payload && std::strcmp(payload,"0")==0)) {
+        retireReplyPresentation(engine);
+    }
     if (actionId == 1 || actionId == 5 || actionId == 6) fenceObjective(engine);
     if (actionId == 6) {
         const auto ticket = engine->sessionAvailable && payload && std::strcmp(payload,"direct-gesture")==0
             ? engine->objective.admitText() : 0;
-        const auto value=std::to_string(ticket);
+        const bool replyOnly=engine->sessionAvailable && !ticket;
+        const auto replyTicket=replyOnly ? engine->objective.reserveReplyOnly() : ticket;
+        engine->answerOpen=engine->sessionAvailable && replyTicket; engine->answerAdmission=replyTicket;
+        if (!replyTicket) return; // unavailable/exhausted: never fall back to an unscoped result
+        const auto value=replyOnly ? "read:"+std::to_string(replyTicket) : std::to_string(ticket);
         engine->callback(actionId,value.c_str(),engine->callbackContext);
         return;
     }
@@ -753,6 +931,9 @@ void fireAction(UiEngine* engine, int actionId, const char* payload) {
         // Mint the one-shot ticket here on the UI thread, before the async
         // Swift admission. A callback arriving after Stop must carry its old ticket.
         const auto ticket = engine->sessionAvailable ? engine->objective.admitText() : 0;
+        if (!ticket) return;
+        engine->answerOpen=engine->sessionAvailable; engine->answerAdmission=ticket;
+        engine->replyLatency.issueControl(ticket); // explicit typed local generation zero only
         {
             std::lock_guard<std::mutex> lock(engine->guideLock);
             engine->admittedGuide = engine->guideOrigin; engine->guideOrigin = {};
@@ -1310,7 +1491,7 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
     auto it = e->controls.find(hwnd);
     bool known = it != e->controls.end();
-    const bool consent = hwnd==e->settingsVision;
+    const bool consent = hwnd==e->settingsVision || hwnd==e->settingsSilent;
     switch (msg) {
     case WM_MOUSEMOVE:
         if (known && !it->second.hovered) {
@@ -1825,12 +2006,18 @@ int visibleProviderCount(const UiEngine* e) {
     return (!e || e->localOnly) ? kLocalProviderCount : kProviderCount;
 }
 
-struct SpeechChoice { const char* wire; const wchar_t* label; };
+struct SpeechChoice { const char* wire; const char* displayID; int nativeIndex = -1; };
 constexpr SpeechChoice kSpeechChoices[] = {
-    {"portuguesePortugal", L"Portugu\u00eas (Portugal)"},
-    {"english", L"Ingl\u00eas"},
-    {"portuguese", L"Portugu\u00eas (Brasil)"},
-    {"automatic", L"Autom\u00e1tico (sistema)"},
+    {"portuguesePortugal", "r12.voice-language.pt-pt"},
+    {"english", "r12.voice-language.en"},
+    {"portuguese", "r12.voice-language.pt-br"},
+    {"automatic", "r12.voice-language.automatic"},
+    {"spanish", nullptr, 2},
+    {"french", nullptr, 3},
+    {"german", nullptr, 4},
+    {"japanese", nullptr, 5},
+    {"chinese", nullptr, 6},
+
 };
 constexpr int kSpeechChoiceCount = static_cast<int>(sizeof(kSpeechChoices) / sizeof(kSpeechChoices[0]));
 int speechChoiceIndex(const std::string& value) {
@@ -1859,6 +2046,7 @@ const wchar_t* providerDisplayText(int index) {
     // Display only: kProviderItems remains the stable wire/lookup table.
     if (index == 0) return uiText("d25a4a74dacc8d0f");
     if (index == 6) return uiText("0742eed1e07d50f8");
+    if (index == 7) return uiText("r12.provider.openai-compatible");
     if (index == 12) return uiText("11b3206333eadb5a");
     return index >= 0 && index < kProviderCount ? kProviderItems[index] : L"";
 }
@@ -2111,6 +2299,7 @@ void invalidateGoModels(UiEngine* e) {
         EnableWindow(e->settingsGoModelsButton,TRUE);
     }
     if (hadCatalogue) {
+        e->settingsStatusCaption={};
         e->settingsStatusText.clear();
         e->settingsStatusOk=-1;
         if (e->settingsHwnd) InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
@@ -2131,6 +2320,8 @@ void applyProviderSelection(UiEngine* e, int index) {
     // Only keep custom values within the same selection. Do not silently pair a
     // newly typed provider key with another provider's previously edited URL.
     if (index != e->selectedProvider) {
+        e->saveReceipt.cancel();
+        e->connectionReceipt.cancel();
         e->openCodeDrafts.remember(providerLabelUtf8(e->selectedProvider),
             editTextUtf8(e->settingsBaseURL), editTextUtf8(e->settingsModel));
         invalidateGoModels(e);
@@ -2139,6 +2330,7 @@ void applyProviderSelection(UiEngine* e, int index) {
         setEditTextUtf8(e->settingsBaseURL, "");
         setEditTextUtf8(e->settingsModel, "");
         if (e->settingsShareDecision) e->controls[e->settingsShareDecision].on = false;
+        e->settingsStatusCaption={};
         e->settingsStatusText.clear();
         e->settingsStatusOk = -1;
         applyProviderPreset(e, providerLabelUtf8(index));
@@ -2530,16 +2722,18 @@ PillLayout computePillLayout(UiEngine* e, HWND dpiHwnd, Graphics& measureG) {
 
 // Draws a coss Badge pill (tinted fill + border + dot + text).
 void drawBadge(Graphics& g, const RectF& rc, const std::wstring& text, Font& font,
-               COLORREF dotColor, const Color& fill, const Color& border, const Color& textColor) {
+               COLORREF dotColor, const Color& fill, const Color& border, const Color& textColor,
+               REAL lineHeight=0.0f) {
+    const REAL metric=lineHeight>0 ? lineHeight : rc.Height;
     GraphicsPath path;
-    roundRectPath(path, rc, rc.Height / 2);
+    roundRectPath(path, rc, metric / 2);
     SolidBrush fb(fill);
     g.FillPath(&fb, &path);
     Pen bp(border, 1.0f);
     g.DrawPath(&bp, &path);
     // Dot.
-    REAL dot = rc.Height * 0.32f;
-    REAL dx = rc.X + rc.Height * 0.32f;
+    REAL dot = metric * 0.32f;
+    REAL dx = rc.X + metric * 0.32f;
     REAL dy = rc.Y + (rc.Height - dot) / 2;
     SolidBrush db(Color(255, GetRValue(dotColor), GetGValue(dotColor), GetBValue(dotColor)));
     g.FillEllipse(&db, dx, dy, dot, dot);
@@ -2548,7 +2742,7 @@ void drawBadge(Graphics& g, const RectF& rc, const std::wstring& text, Font& fon
     StringFormat sf;
     sf.SetLineAlignment(StringAlignmentCenter);
     sf.SetTrimming(StringTrimmingEllipsisCharacter);
-    RectF tr(rc.X + rc.Height * 0.75f, rc.Y, rc.Width - rc.Height * 0.85f, rc.Height);
+    RectF tr(rc.X + metric * 0.75f, rc.Y, rc.Width - metric * 0.85f, rc.Height);
     g.DrawString(text.c_str(), -1, &font, tr, &sf, &tb);
 }
 
@@ -2592,6 +2786,12 @@ void finishPillDecision(UiEngine* e, int action) {
     if (!id.empty()) fireAction(e, action, id.c_str());
 }
 
+lumiere_capsule::Box pillBox(const RECT& r) { return {r.left,r.top,r.right,r.bottom}; }
+void invalidatePillPresentation(UiEngine* e) {
+    e->pillGesture.invalidate(GetTickCount());
+    // ReleaseCapture can synchronously re-enter the window procedure. Never hold a rect lock.
+    if (e->pillHwnd && GetCapture()==e->pillHwnd) ReleaseCapture();
+}
 bool renderPill(UiEngine* e) {
     auto failed = [&]() { finishPillDecision(e, 3); return false; };
     if (!e->pillHwnd) return failed();
@@ -2666,13 +2866,20 @@ bool renderPill(UiEngine* e) {
     const bool highContrast = e->contrastPill;
     // Never change a pending confirmation or error's approved dark/opaque treatment.
     const bool lightTheme=lightBarTheme(e) && e->pillState!=4 && e->pillState!=7;
+    const bool decision=e->pillState==4, protectedSurface=decision || e->pillState==7;
     const COLORREF background=highContrast ? GetSysColor(COLOR_WINDOW) :
-        lightTheme ? kLightBarBg : coss::kPillBg;
+        decision ? static_cast<COLORREF>(lumiere_themes::kRiskBackground.colorRef()) :
+        protectedSurface ? coss::kPillBg : barSurface(e);
+    const COLORREF mainInk=highContrast ? GetSysColor(COLOR_WINDOWTEXT) :
+        decision ? static_cast<COLORREF>(lumiere_themes::kRiskForeground.colorRef()) :
+        protectedSurface ? coss::kFg : barText(e);
+    const COLORREF secondaryInk=highContrast || decision ? mainInk :
+        protectedSurface ? coss::kFgSecondary : barText(e,true);
     // Maintain contrast for decisions and errors. The neutral veil of normal states
     // lets the actual wallpaper through; white rim/reflection do not tint it gold.
     // Confirmation/error stay opaque under every appearance preference.
     const BYTE alpha = e->allowGlass && e->pillState != 4 && e->pillState != 7
-        ? (e->glassDensity==GlassDensity::dense ? 218 : 177) : 255;
+        ? barAlpha(e,e->glassDensity==GlassDensity::dense ? 218 : 177) : 255;
     SolidBrush veil(colorFromRgb(background, alpha)); g.FillPath(&veil,&cardPath);
     Pen rim(highContrast ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) :
         lightTheme ? colorFromRgb(kLightBarBorder,150) : Color(110,215,221,231),px(1));
@@ -2696,9 +2903,9 @@ bool renderPill(UiEngine* e) {
     Font monoFont(&monoFam, px(11), FontStyleRegular, UnitPixel);
 
     const COLORREF hcText = GetSysColor(COLOR_WINDOWTEXT);
-    SolidBrush fgBrush(colorFromRgb(highContrast ? hcText : lightTheme ? kLightBarFg : coss::kFg));
-    SolidBrush mutedBrush(colorFromRgb(highContrast ? hcText : lightTheme ? kLightBarMuted : coss::kMutedFg));
-    SolidBrush secondaryBrush(colorFromRgb(highContrast ? hcText : lightTheme ? kLightBarSecondary : coss::kFgSecondary));
+    SolidBrush fgBrush(colorFromRgb(mainInk));
+    SolidBrush mutedBrush(colorFromRgb(secondaryInk));
+    SolidBrush secondaryBrush(colorFromRgb(secondaryInk));
 
     // Convert card-local rects to surface coords for button hit storage.
     auto toSurface = [&](const RECT& rc) {
@@ -2785,14 +2992,12 @@ bool renderPill(UiEngine* e) {
 
         // The native tray/hotkey can open the same question as real Windows controls.
         if (e->enableShell && !layout.confirmStacked) {
-            const bool standardShortcut = e->registeredHotkeyVk == VK_SPACE &&
-                e->registeredHotkeyMods == (MOD_CONTROL | MOD_ALT);
             StringFormat cue; cue.SetLineAlignment(StringAlignmentCenter);
             cue.SetTrimming(StringTrimmingEllipsisCharacter);
             const REAL cueX = card.X + px(18);
             const RectF cueRect(cueX, card.Y+layout.denyButton.top,
                 max(px(12),card.X+layout.denyButton.left-cueX-px(12)),px(32));
-            g.DrawString(standardShortcut ? uiTextFor("4b9c0aff70910572", e->confirmLanguage) : uiTextFor("87ea15217d18218f", e->confirmLanguage),
+            g.DrawString(uiTextFor("87ea15217d18218f", e->confirmLanguage),
                          -1,&smallFont,cueRect,&cue,&mutedBrush);
         }
         // Buttons: Recusar (destructive outline), Aprovar (primary).
@@ -2838,10 +3043,10 @@ bool renderPill(UiEngine* e) {
         drawActionButton(layout.denyButton, uiTextFor("ce432849d60ed1ca", e->confirmLanguage), false, 3);
         drawActionButton(layout.approveButton, uiTextFor("c764f8c3621fb0ab", e->confirmLanguage), true, 2);
     } else {
-        const COLORREF text=highContrast ? GetSysColor(COLOR_WINDOWTEXT) : lightTheme ? kLightBarFg : coss::kFg;
+        const COLORREF text=mainInk;
         const COLORREF light=highContrast ? text : lightTheme ? kLightBarMotion : RGB(182,224,246);
         SolidBrush waves(colorFromRgb(light)), titleBrush(colorFromRgb(text));
-        SolidBrush detailBrush(colorFromRgb(highContrast ? text : lightTheme ? kLightBarSecondary : coss::kFgSecondary));
+        SolidBrush detailBrush(colorFromRgb(secondaryInk));
         const REAL mid = card.Y+card.Height/2, starX = card.X+px(27);
         const float phase = e->animatePill ? static_cast<float>(e->pillAnimPhase % 44)/44.0f : 0.0f;
         drawLumiereStar(g,starX,mid,px(14),highContrast,lightTheme);
@@ -2874,7 +3079,7 @@ bool renderPill(UiEngine* e) {
         }
         if (e->pillState == 8) {
             right-=px(26);
-            const REAL pulse=e->animatePill && e->pillAnimPhase<8 ? std::sin(e->pillAnimPhase*3.14159265f/8) : 0.0f;
+            const REAL pulse=e->animatePill ? static_cast<REAL>(lumiere_motion::pulseEnvelope(e->pillAnimPhase,8)) : 0.0f;
             const REAL inset=px(3)+pulse*px(1.5f);
             RectF inner(card.X+inset,card.Y+inset,card.Width-2*inset,card.Height-2*inset);
             GraphicsPath path; roundRectPath(path,inner,inner.Height/2);
@@ -2894,7 +3099,7 @@ bool renderPill(UiEngine* e) {
                 lightTheme ? (e->pillHoverButton==1 ? RGB(195,202,214) : RGB(220,225,233)) :
                 (e->pillHoverButton==1 ? RGB(74,76,83) : RGB(51,53,60))));
             g.FillEllipse(&back,x,y,d,d);
-            SolidBrush ink(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNTEXT) : lightTheme ? kLightBarFg : coss::kFg));
+            SolidBrush ink(colorFromRgb(highContrast ? GetSysColor(COLOR_BTNTEXT) : mainInk));
             RectF sq(x+d/2-px(4),y+d/2-px(4),px(8),px(8)); GraphicsPath sp;
             roundRectPath(sp,sq,px(1.6f)); g.FillPath(&ink,&sp);
         }
@@ -2917,6 +3122,8 @@ bool renderPill(UiEngine* e) {
         e->pillApproveRectLocal = toSurface(layout.approveButton);
         e->pillDenyRectLocal = toSurface(layout.denyButton);
         e->pillStopRectLocal = toSurface(layout.stopButton);
+        e->pillGesture.publish({{x,y,x+surfW,y+surfH},pillBox(e->pillApproveRectLocal),
+            pillBox(e->pillDenyRectLocal)},GetTickCount());
     }
     e->pillVisible.store(true);
     return true;
@@ -2938,19 +3145,52 @@ void fenceObjective(UiEngine* e) {
     else if (e->sessionAvailable) refreshObjective(e);
 }
 
-// The marks of an action leave with it: the highlight and where the pointer was going.
+// Exact native visual scope, separate from all permission/effect gates.
+// This atomic epoch can be invalidated before a queued confirmation reaches
+// the UI thread, so a pre-confirmation queued bind cannot revive afterwards.
+void revokeVisualMarkEpoch(UiEngine* e) {
+    auto old=e->visualEpoch.load();
+    while (old!=UINT64_MAX && !e->visualEpoch.compare_exchange_weak(old,old+1)) {}
+}
+bool visualMarkAvailable(UiEngine* e) {
+    return e->sessionAvailable && !e->stopRequested.load() &&
+        !e->queuedConfirmations.load() && e->pillState!=4;
+}
+bool visualMarkAllowed(UiEngine* e,lumiere_visual_mark::Scope scope) {
+    if (!visualMarkAvailable(e)) return false;
+    if (!e->enableShell) return scope.unbound(); // classic non-shell preview only
+    return e->answerOpen && e->visualMarks.allows(scope,e->answerAdmission.load(),
+        e->answerTurnGeneration,e->visualEpoch.load(),true);
+}
+bool visualMarkVisible(UiEngine* e) {
+    return visualMarkAllowed(e,e->enableShell?e->visualMarks.active:lumiere_visual_mark::Scope{});
+}
+void eraseManagedVisual(UiEngine* e) {
+    // The local read-only guide owns its separate six-second admission and
+    // timer. Do not disturb it merely because a managed lease retired.
+    if (!e->shownGuide) {
+        e->hlVisible=false;
+        if (e->highlightHwnd) {ShowWindow(e->highlightHwnd,SW_HIDE);KillTimer(e->highlightHwnd,IDT_HIGHLIGHT_PULSE);}
+    }
+    e->ptrMode=0;
+    if (e->pointerHwnd) {ShowWindow(e->pointerHwnd,SW_HIDE);KillTimer(e->pointerHwnd,IDT_POINTER_PULSE);}
+}
+void retireManagedVisual(UiEngine* e) {
+    e->visualMarks.retire();
+    eraseManagedVisual(e);
+}
+// Pill status/hide/read timers do not own a step. Even a turn-scoped
+// status is not a step-scoped end receipt, and an old generic idle may
+// arm a later WM_TIMER. Preserve exactly the still-current managed mark.
+// Real native boundaries and explicit matching step/turn endings retire it.
+// The independent local guide retains its original dismissal behavior.
 void clearMarks(UiEngine* e) {
     hideLocalGuide(e);
-    e->hlVisible = false;
-    e->ptrMode = 0; // A queued pointer tick must not revive the dismissed mark.
-    for (HWND hwnd : {e->highlightHwnd, e->pointerHwnd}) {
-        if (hwnd) ShowWindow(hwnd, SW_HIDE);
-    }
-    if (e->highlightHwnd) KillTimer(e->highlightHwnd, IDT_HIGHLIGHT_PULSE);
-    if (e->pointerHwnd) KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
+    if (!e->enableShell || !visualMarkVisible(e)) retireManagedVisual(e);
 }
 
 void hidePill(UiEngine* e) {
+    invalidatePillPresentation(e);
     closeConfirmationReview(e);
     clearMarks(e);
     if (e->pillHwnd) {
@@ -2960,6 +3200,7 @@ void hidePill(UiEngine* e) {
         SetWindowTextW(e->pillHwnd,stateLabel(0));
     }
     e->pillVisible.store(false);
+    e->pillReplyAdmission=0;
     e->pillHolding = false;
     e->readUntil = 0;
     e->pillState = 0;
@@ -2991,6 +3232,7 @@ void setInputThrough(UiEngine* e, bool through) {
 
 void hideAnswer(UiEngine* e) {
     if (!e) return;
+    e->answerExposedViewVersion=0; // before native hide can reenter a client query
     if (e->answerHwnd) {
         KillTimer(e->answerHwnd, IDT_ANSWER_READ);
         ShowWindow(e->answerHwnd, SW_HIDE);
@@ -2998,8 +3240,15 @@ void hideAnswer(UiEngine* e) {
     e->answerVisible = false;
     e->answerShown.store(false);
     e->answerText.clear();
+    e->replyBackdropSamples={};
+    e->replyBackdropArea={};
+    e->replyBackdropAttempted=false;
     e->answerComplete = false;
+    e->answerHeld = false;
+    e->answerTextSize = e->preferredAnswerTextSize;
     e->answerReadUntil = 0;
+    e->answerHardUntil = 0;
+    e->answerAutoScroll = true;
     e->answerScroll = 0;
     {
         std::lock_guard<std::mutex> lock(e->answerRectMutex);
@@ -3011,32 +3260,210 @@ void hideAnswer(UiEngine* e) {
 // Streaming answer panel
 // ---------------------------------------------------------------------------
 
-void renderAnswer(UiEngine* e) {
-    if (!e || !e->answerHwnd || !e->answerVisible) return;
+// Arm an absolute deadline; a timer creation failure must not retain an answer.
+bool armReplyTimer(UiEngine* e, ULONGLONG deadline) {
+    const auto ms=lumiere_reply_reading::remaining(GetTickCount64(),deadline);
+    if (!ms || !SetTimer(e->answerHwnd,IDT_ANSWER_READ,ms,nullptr)) {
+        e->suppressedAnswerEpoch=e->answerEpoch.load(); hideAnswer(e); return false;
+    }
+    e->answerReadUntil=deadline;
+    return true;
+}
+
+// Same monotonic counter at export submission and successful compositor handoff.
+static lumiere_reply_latency::Tick replyLatencyCounter() noexcept {
+    LARGE_INTEGER tick{};
+    return QueryPerformanceCounter(&tick) && tick.QuadPart>0 ?
+        static_cast<lumiere_reply_latency::Tick>(tick.QuadPart) : 0;
+}
+
+lumiere_reply_reading::Lease replyPresentationLease(UiEngine* e, ULONGLONG now) {
+    const bool allowed=e->sessionAvailable && !e->stopRequested.load() &&
+        !e->queuedConfirmations.load() && e->pillState!=4 &&
+        (!e->enableShell || e->answerOpen) && e->suppressedAnswerEpoch!=e->answerEpoch.load();
+    return lumiere_reply_reading::presentationLease(now,e->answerReadUntil,e->answerHardUntil,allowed);
+}
+bool replyCanRender(UiEngine* e) {
+    if (!e || !e->answerHwnd || !e->answerVisible) return false;
+    const auto lease=replyPresentationLease(e,GetTickCount64());
+    if (lease==lumiere_reply_reading::Lease::current) return true;
+    if (lease==lumiere_reply_reading::Lease::expired) e->suppressedAnswerEpoch=e->answerEpoch.load();
+    // Expiry is terminal for this answer epoch. An outstanding confirmation
+    // only clears the old view; its later authorized reply may still appear.
+    hideAnswer(e); return false;
+}
+
+// A tray menu pumps messages and can temporarily put its hidden owner in
+// the foreground. Preserve the exact old card and its physical monitor,
+// never borrow the successor's scope or fall back to the tray's monitor.
+struct ReplyMenuSelection {
+    HWND window{};
+    std::uint64_t epoch=0,admission=0,generation=0,view=0,readUntil=0,hardUntil=0;
+};
+ReplyMenuSelection currentReplyMenuSelection(UiEngine* e) {
+    return {e->answerHwnd,e->answerEpoch.load(),e->answerAdmission.load(),
+        e->answerTurnGeneration,e->answerViewVersion,e->answerReadUntil,e->answerHardUntil};
+}
+bool replyPresentationIdentityMatches(UiEngine* e,const ReplyMenuSelection& selected) {
+    return e && selected.window && e->answerHwnd==selected.window && e->answerEpoch.load()==selected.epoch &&
+        e->answerAdmission.load()==selected.admission && e->answerTurnGeneration==selected.generation &&
+        e->answerViewVersion==selected.view && e->answerReadUntil==selected.readUntil &&
+        e->answerHardUntil==selected.hardUntil;
+}
+bool replyMenuSelectionMatches(UiEngine* e,const ReplyMenuSelection& selected) {
+    return selected.epoch!=UINT64_MAX && selected.view && selected.view!=UINT64_MAX &&
+        replyPresentationIdentityMatches(e,selected);
+}
+bool replyInspectionIsCurrent(UiEngine* e,HWND window) {
+    if (!e || !window || window!=e->answerHwnd) return false;
+    const auto selected=currentReplyMenuSelection(e);
+    return replyMenuSelectionMatches(e,selected) && e->answerExposedViewVersion==selected.view &&
+        e->answerComplete && e->answerVisible && e->answerShown.load() &&
+        IsWindowVisible(window) && replyPresentationLease(e,GetTickCount64())==lumiere_reply_reading::Lease::current &&
+        replyMenuSelectionMatches(e,selected) && e->answerExposedViewVersion==selected.view;
+}
+void commitReplyInspection(UiEngine* e,const ReplyMenuSelection& rendered) {
+    if (replyMenuSelectionMatches(e,rendered) && e->answerComplete && e->answerVisible &&
+        e->answerShown.load() && IsWindowVisible(rendered.window) &&
+        replyPresentationLease(e,GetTickCount64())==lumiere_reply_reading::Lease::current &&
+        replyMenuSelectionMatches(e,rendered))
+        e->answerExposedViewVersion=rendered.view;
+}
+bool replyMenuSelectionIsCurrent(UiEngine* e,const ReplyMenuSelection& selected) {
+    return replyMenuSelectionMatches(e,selected) && e->answerVisible && e->answerComplete &&
+        !e->answerText.empty() && !e->reviewHwnd && (!e->enableShell || selected.admission) &&
+        IsWindow(selected.window) && IsWindowVisible(selected.window) &&
+        replyPresentationLease(e,GetTickCount64())==lumiere_reply_reading::Lease::current;
+}
+struct ReplyMenuAnchor {
+    ReplyMenuSelection selection{};
+    HMONITOR monitor{};
+    RECT work{};
+};
+bool captureReplyMenuAnchor(UiEngine* e,const ReplyMenuSelection& selected,ReplyMenuAnchor& anchor) {
+    if (!replyMenuSelectionIsCurrent(e,selected)) return false;
+    const auto monitor=MonitorFromWindow(selected.window,MONITOR_DEFAULTTONULL);
+    MONITORINFO info{}; info.cbSize=sizeof(info);
+    if (!monitor || !GetMonitorInfoW(monitor,&info) || info.rcWork.right<=info.rcWork.left ||
+        info.rcWork.bottom<=info.rcWork.top || MonitorFromWindow(selected.window,MONITOR_DEFAULTTONULL)!=monitor ||
+        !replyMenuSelectionIsCurrent(e,selected)) return false;
+    anchor={selected,monitor,info.rcWork}; return true;
+}
+bool replyMenuAnchorIsCurrent(UiEngine* e,const ReplyMenuAnchor& anchor) {
+    if (!anchor.monitor || !replyMenuSelectionIsCurrent(e,anchor.selection) ||
+        MonitorFromWindow(anchor.selection.window,MONITOR_DEFAULTTONULL)!=anchor.monitor) return false;
+    MONITORINFO info{}; info.cbSize=sizeof(info);
+    return GetMonitorInfoW(anchor.monitor,&info) && info.rcWork.left==anchor.work.left &&
+        info.rcWork.top==anchor.work.top && info.rcWork.right==anchor.work.right &&
+        info.rcWork.bottom==anchor.work.bottom &&
+        MonitorFromWindow(anchor.selection.window,MONITOR_DEFAULTTONULL)==anchor.monitor &&
+        replyMenuSelectionIsCurrent(e,anchor.selection);
+}
+
+void refreshReplyBackdrop(UiEngine* e,HWND hwnd,RECT area,const RECT& workArea) {
+    if (!e || e->contrastPill || !e->sessionAvailable || e->stopRequested.load()) return;
+    if (e->replyBackdropAttempted && EqualRect(&e->replyBackdropArea,&area)) return;
+    e->replyBackdropAttempted=true;
+    e->replyBackdropArea=area;
+    if (area.right<=area.left || area.bottom<=area.top) return;
+    RECT old{};
+    const bool ownVisible=IsWindowVisible(hwnd) && GetWindowRect(hwnd,&old);
+    auto dc=GetDC(nullptr);
+    if (!dc) return;
+    lumiere_reply_contrast::Samples samples;
+    // 25 colour-only points, bounded to the proposed reply region; do not
+    // sample our own already-presented pixels on streaming redraws. Nothing
+    // is copied as an image, stored to disk, attributed to text, or exported.
+    for (int row=0; row<5; ++row) for (int col=0; col<5; ++col) {
+        POINT p{area.left+static_cast<LONG>((static_cast<long long>(area.right-area.left)*(2*col+1))/10),
+                area.top+static_cast<LONG>((static_cast<long long>(area.bottom-area.top)*(2*row+1))/10)};
+        if (!PtInRect(&workArea,p) || (ownVisible && PtInRect(&old,p))) continue;
+        const auto colour=GetPixel(dc,p.x,p.y);
+        if (colour!=CLR_INVALID) samples.add({GetRValue(colour),GetGValue(colour),GetBValue(colour)});
+    }
+    ReleaseDC(nullptr,dc);
+    // Keep an earlier valid aggregate when an overlapping streaming resize
+    // leaves too few new points. A new response always resets this state.
+    if (samples.usable()) e->replyBackdropSamples=samples;
+}
+
+void renderAnswer(UiEngine* e, lumiere_reply_latency::Probe::Attempt measured={},const ReplyMenuAnchor* anchor=nullptr) {
+    // Native presentation can reenter a window procedure. When explicitly
+    // reading, fail closed on the original scope/monitor before every paint
+    // boundary; never hide a newer card because an old repaint failed.
+    if (!e) return;
+    const auto rendered=currentReplyMenuSelection(e);
+    const auto canRender=[&] {
+        if (!replyPresentationIdentityMatches(e,rendered) ||
+            (anchor && !replyMenuSelectionMatches(e,anchor->selection))) return false;
+        if (!replyCanRender(e)) return false;
+        return !anchor || replyMenuAnchorIsCurrent(e,*anchor);
+    };
+    const auto discardFailedView=[&] {
+        if (replyPresentationIdentityMatches(e,rendered) &&
+            (!anchor || replyMenuSelectionMatches(e,anchor->selection))) hideAnswer(e);
+    };
+    if (!canRender()) return;
     HWND hwnd = e->answerHwnd;
+    const auto monitor=anchor ? anchor->monitor : activeMonitor();
+    const auto workArea=anchor ? anchor->work : monitorWorkArea(monitor);
     UINT dpi = dpiForWindow(hwnd);
+    // As with the pointer guide, use the display's scale instead of the
+    // previous window DPI when moving across monitors. Pixel bounds are still
+    // clamped to the selected monitor's physical work area.
+    DEVICE_SCALE_FACTOR factor = SCALE_100_PERCENT;
+    if (monitor && SUCCEEDED(GetScaleFactorForMonitor(monitor,&factor))) {
+        const auto percent=static_cast<int>(factor);
+        if (percent>=100 && percent<=500) dpi=static_cast<UINT>((percent*96+50)/100);
+    }
+    lumiere_reply_reading::Rect pill{};
+    if (e->pillVisible.load()) {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        pill={static_cast<int>(e->pillScreenRect.left),static_cast<int>(e->pillScreenRect.top),
+              static_cast<int>(e->pillScreenRect.right),static_cast<int>(e->pillScreenRect.bottom)};
+    }
+    const auto limits=lumiere_reply_reading::bounds(
+        {static_cast<int>(workArea.left),static_cast<int>(workArea.top),
+         static_cast<int>(workArea.right),static_cast<int>(workArea.bottom)},dpi,pill);
+    if (!limits.visible()) { discardFailedView(); return; }
     auto px = [&](float v) { return v * static_cast<float>(dpi) / 96.0f; };
 
     LayeredSurface scratch;
-    if (!scratch.create(8, 8)) { hideAnswer(e); return; }
+    if (!scratch.create(8, 8)) { discardFailedView(); return; }
     Graphics measureG(scratch.memDC);
     measureG.SetSmoothingMode(SmoothingModeAntiAlias);
+    measureG.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     FontFamily family(uiGdiPlusFamily());
-    Font answerFont(&family, px(13), FontStyleRegular, UnitPixel);
+    Font answerFont(&family, px(static_cast<float>(lumiere_reply_reading::textSizeDIP(e->answerTextSize))), FontStyleRegular, UnitPixel);
     std::wstring text = wideFromUtf8(e->answerText);
     REAL padX = px(18), padY = px(14);
-    int maxCardW = static_cast<int>(px(480));
-    SizeF singleSize = measureText(measureG, text, answerFont, 10000);
+    const int maxCardW=limits.maxCardWidth;
+    StringFormat format;
+    format.SetTrimming(StringTrimmingNone);
+    bool measurementsOK=true;
+    auto measureReply = [&](REAL width) {
+        RectF bounds;
+        // The text is bounded upstream. At small widths/high DPI it can exceed
+        // the generic label helper's 10000-pixel measuring box. Only the
+        // bounded viewport gets a surface, not this full scroll extent.
+        if (measureG.MeasureString(text.c_str(),-1,&answerFont,RectF(0,0,width,1000000),&format,&bounds)!=Ok ||
+            !std::isfinite(bounds.Width) || !std::isfinite(bounds.Height) ||
+            bounds.Width<0 || bounds.Width>1000000 || bounds.Height<=0 || bounds.Height>1000000) {
+            measurementsOK=false; return SizeF(0,0);
+        }
+        return SizeF(bounds.Width,bounds.Height);
+    };
+    SizeF singleSize = measureReply(10000);
+    if (!measurementsOK) { discardFailedView(); return; }
     int cardW = static_cast<int>(ceil(singleSize.Width + padX * 2));
     cardW = max(cardW, static_cast<int>(px(220)));
     cardW = min(cardW, maxCardW);
     REAL textW = cardW - padX * 2;
-    SizeF wrappedSize = measureText(measureG, text, answerFont, textW);
+    SizeF wrappedSize = measureReply(textW);
+    if (!measurementsOK) { discardFailedView(); return; }
     int contentH = max(static_cast<int>(ceil(wrappedSize.Height)), static_cast<int>(px(20)));
 
-    RECT workArea = monitorWorkArea(activeMonitor());
-    int maxCardH = (workArea.bottom - workArea.top) * 3 / 5;
-    maxCardH = max(maxCardH, static_cast<int>(px(44)));
+    const int maxCardH=limits.maxCardHeight;
     int cardH = min(contentH + static_cast<int>(padY * 2), maxCardH);
     int viewportH = max(1, cardH - static_cast<int>(padY * 2));
     int maxScroll = max(0, contentH - viewportH);
@@ -3045,15 +3472,49 @@ void renderAnswer(UiEngine* e) {
     e->answerContentHeight = contentH;
     e->answerViewportHeight = viewportH;
 
-    int shadowPad = static_cast<int>(px(12));
-    int surfW = cardW + shadowPad * 2;
-    int surfH = cardH + shadowPad * 2 + static_cast<int>(px(8));
+    const int shadowPad=limits.shadow;
+    const int surfW=cardW+2*shadowPad;
+    const int surfH=cardH+2*shadowPad+limits.tail;
+    // Already bounded in physical coordinates, including shadow and the
+    // visible pill below which the card opens. No focus or monitor change.
+    int x=limits.centerLeft(cardW), y=limits.top;
+    if (e->replyTextOnly) {
+        // Freeze the exclusions for this answer. Scrolling over the panel
+        // must never move it to the other side of the pointer.
+        if (monitor!=e->readingMonitor) {
+            e->readingMonitor=monitor;
+            e->readingOccupied={};
+            GetCursorPos(&e->readingFocus);
+            if (HWND front=GetForegroundWindow(); front && front!=hwnd && !IsIconic(front)) {
+                GetWindowRect(front,&e->readingOccupied);
+                GUITHREADINFO info{sizeof(GUITHREADINFO)};
+                if (GetGUIThreadInfo(GetWindowThreadProcessId(front,nullptr),&info) && info.hwndCaret) {
+                    POINT caret{info.rcCaret.left,info.rcCaret.top};
+                    if (ClientToScreen(info.hwndCaret,&caret)) e->readingFocus=caret;
+                }
+            }
+        }
+        const auto& r=e->readingOccupied;
+        const auto area=lumiere_reply_reading::readingCorner(
+            {int(workArea.left),int(workArea.top),int(workArea.right),int(workArea.bottom)},
+            limits.top,surfW,surfH,{int(r.left),int(r.top),int(r.right),int(r.bottom)},
+            e->readingFocus.x,e->readingFocus.y,int(px(4)));
+        if (area.right>area.left) { x=area.left; y=area.top; }
+    }
+    if (!canRender()) return;
+    const bool bare=!e->contrastPill && e->replyPresentation==lumiere_reply_contrast::Presentation::bare;
+    if (!e->contrastPill)
+        refreshReplyBackdrop(e,hwnd,{x+shadowPad,y+shadowPad,x+shadowPad+cardW,y+shadowPad+cardH},workArea);
+    if (!canRender()) return;
+    const auto adaptive=lumiere_reply_contrast::choose(e->replyBackdropSamples,
+        bare ? lumiere_reply_contrast::Presentation::bare : lumiere_reply_contrast::Presentation::panel,
+        e->allowGlass,e->glassDensity==GlassDensity::dense,lightBarTheme(e));
     LayeredSurface surface;
-    if (!surface.create(surfW, surfH)) { hideAnswer(e); return; }
+    if (!surface.create(surfW, surfH)) { discardFailedView(); return; }
     Bitmap pixels(surfW, surfH, surfW * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(surface.bits));
-    if (pixels.GetLastStatus() != Ok) { hideAnswer(e); return; }
+    if (pixels.GetLastStatus() != Ok) { discardFailedView(); return; }
     Graphics g(&pixels);
-    if (g.GetLastStatus() != Ok) { hideAnswer(e); return; }
+    if (g.GetLastStatus() != Ok) { discardFailedView(); return; }
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     g.SetCompositingQuality(CompositingQualityHighQuality);
@@ -3063,64 +3524,109 @@ void renderAnswer(UiEngine* e) {
     REAL radius = min(px(16), card.Height / 2);
     GraphicsPath cardPath;
     roundRectPath(cardPath, card, radius);
-    for (int i = 0; i < 3; ++i) {
-        REAL off = px(3 + i * 3);
-        REAL grow = px(i * 1.5f);
-        GraphicsPath shadowPath;
-        roundRectPath(shadowPath, RectF(card.X - grow, card.Y - grow + off,
-                                       card.Width + grow * 2, card.Height + grow * 2), radius + grow);
-        SolidBrush shadow(Color(16 - i * 5, 0, 0, 0));
-        g.FillPath(&shadow, &shadowPath);
-    }
-    const COLORREF background=barSurface(e);
-    const COLORREF foreground=barText(e,true);
-    // Fade only the background, never the text. Opaque/accessibility mode
-    // remains solid. A longer answer uses slightly denser glass than the pill.
-    const BYTE answerAlpha=e->allowGlass ? (e->glassDensity==GlassDensity::dense ? 228 : 198) : 255;
-    SolidBrush cardBrush(colorFromRgb(background, answerAlpha));
-    g.FillPath(&cardBrush, &cardPath);
-    Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : lightBarTheme(e) ? kLightBarBorder : coss::kPillBorder), 1.0f);
-    g.DrawPath(&cardBorder, &cardPath);
-    if (e->allowGlass) {
-        Pen sheenPen(coss::kSheen, 1.0f);
-        g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
+    const COLORREF background=e->contrastPill ? barSurface(e) : static_cast<COLORREF>(adaptive.surface.colorRef());
+    const COLORREF foreground=e->contrastPill ? barText(e,true) : static_cast<COLORREF>(adaptive.text.colorRef());
+    // Bare mode has no panel, translucent rectangle, border, or panel shadow.
+    // High-contrast Windows mode remains an opaque system-colour card.
+    if (!bare) {
+        for (int i = 0; i < 3; ++i) {
+            REAL off = px(3 + i * 3);
+            REAL grow = px(i * 1.5f);
+            GraphicsPath shadowPath;
+            roundRectPath(shadowPath, RectF(card.X - grow, card.Y - grow + off,
+                                           card.Width + grow * 2, card.Height + grow * 2), radius + grow);
+            SolidBrush shadow(Color(16 - i * 5, 0, 0, 0));
+            g.FillPath(&shadow, &shadowPath);
+        }
+        const BYTE answerAlpha=e->contrastPill ? 255 : adaptive.alpha;
+        SolidBrush cardBrush(colorFromRgb(background, answerAlpha));
+        g.FillPath(&cardBrush, &cardPath);
+        Pen cardBorder(colorFromRgb(e->contrastPill ? foreground : static_cast<COLORREF>(adaptive.border.colorRef())), 1.0f);
+        g.DrawPath(&cardBorder, &cardPath);
+        if (e->allowGlass) {
+            Pen sheenPen(coss::kSheen, 1.0f);
+            g.DrawLine(&sheenPen, card.X + radius, card.Y + 0.5f, card.X + card.Width - radius, card.Y + 0.5f);
+        }
     }
 
-    Font drawFont(&family, px(13), FontStyleRegular, UnitPixel);
     SolidBrush textBrush(colorFromRgb(foreground));
-    StringFormat format;
-    format.SetTrimming(StringTrimmingNone);
     RectF textBox(card.X + padX, card.Y + padY - e->answerScroll,
                   card.Width - padX * 2, static_cast<REAL>(contentH));
-    g.SetClip(RectF(card.X + padX, card.Y + padY,
-                    card.Width - padX * 2, static_cast<REAL>(viewportH)), CombineModeIntersect);
-    g.DrawString(text.c_str(), -1, &drawFont, textBox, &format, &textBrush);
-    g.ResetClip();
-
-    int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
-    // Under the pill, which keeps showing the state and its stop button.
-    int y = workArea.top + static_cast<int>(px(18));
-    if (e->pillVisible.load()) {
-        std::lock_guard<std::mutex> lock(e->pillRectMutex);
-        y = max(y, static_cast<int>(e->pillScreenRect.bottom));
+    const REAL haloWidth=bare ? px(1.6f) : 0.0f;
+    g.SetClip(RectF(card.X + padX - haloWidth, card.Y + padY - haloWidth,
+                    card.Width - padX * 2 + 2*haloWidth, static_cast<REAL>(viewportH)+2*haloWidth), CombineModeIntersect);
+    if (bare) {
+        // Preserve DrawString's multilingual font fallback and shaping; an
+        // eight-direction glyph halo gives the same contrast on busy pixels
+        // without drawing any rectangular backing surface.
+        SolidBrush haloBrush(colorFromRgb(static_cast<COLORREF>(adaptive.halo.colorRef())));
+        for (int dy=-1; dy<=1; ++dy) for (int dx=-1; dx<=1; ++dx) {
+            if (!dx && !dy) continue;
+            const REAL scale=dx && dy ? haloWidth*0.707107f : haloWidth;
+            RectF haloBox=textBox;
+            haloBox.X+=dx*scale; haloBox.Y+=dy*scale;
+            g.DrawString(text.c_str(), -1, &answerFont, haloBox, &format, &haloBrush);
+        }
     }
+    g.DrawString(text.c_str(), -1, &answerFont, textBox, &format, &textBrush);
+    g.ResetClip();
+    if (e->replyTextOnly && maxScroll>0) {
+        const REAL thumb=max(REAL(px(14)),REAL(viewportH)*viewportH/contentH);
+        const REAL offset=(viewportH-thumb)*e->answerScroll/maxScroll;
+        g.FillRectangle(&textBrush,card.GetRight()-REAL(px(9)),card.Y+padY+offset,REAL(px(3)),thumb);
+    }
+
     g.Flush(FlushIntentionSync);
-    if (g.GetLastStatus() != Ok || !presentLayered(hwnd, surface, x, y)) { hideAnswer(e); return; }
+    if (g.GetLastStatus() != Ok) { discardFailedView(); return; }
+    // A render can span a deadline or the arrival of a queued confirmation.
+    if (!canRender()) return;
+    if (!presentLayered(hwnd, surface, x, y)) { discardFailedView(); return; }
+    if (!canRender()) return;
+    // UpdateLayeredWindow returned success. No claim that a monitor has painted it.
+    if (measured.revision && e->answerOpen && e->sessionAvailable && !e->stopRequested.load() &&
+        !e->queuedConfirmations.load() && e->pillState!=4 && measured.admission==e->answerAdmission.load() &&
+        measured.generation==e->answerTurnGeneration)
+        e->replyLatency.complete(measured,replyLatencyCounter);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (!canRender()) return;
+    if (!IsWindowVisible(hwnd)) { discardFailedView(); return; }
     {
         std::lock_guard<std::mutex> lock(e->answerRectMutex);
         e->answerScreenRect = {x + shadowPad, y + shadowPad,
                                x + shadowPad + cardW, y + shadowPad + cardH};
     }
     e->answerShown.store(true);
+    commitReplyInspection(e,rendered); // exact completed current view only
 }
 
+void changeReplyTextSize(UiEngine* e,const ReplyMenuAnchor& anchor,int choice) {
+    if (!lumiere_reply_reading::validTextSize(choice) || !replyMenuAnchorIsCurrent(e,anchor) ||
+        e->answerTextSize==choice) return;
+    // Reflow changes pixel offsets. Begin at the top, rather than pretending
+    // the old offset points to the same words. No timer renewal or new reply.
+    e->answerTextSize=choice;
+    e->answerAutoScroll=false;
+    e->answerScroll=0;
+    renderAnswer(e,{},&anchor);
+}
+
+bool setPreferredReplySize(UiEngine* e,int choice) {
+    if(!e||!lumiere_reply_reading::validTextSize(choice)||!writeReplyFontSize(choice)) return false;
+    e->preferredAnswerTextSize=choice;
+    if(e->settingsReplySize&&IsWindow(e->settingsReplySize))
+        SendMessageW(e->settingsReplySize,CB_SETCURSEL,lumiere_reply_reading::rowFromSize(choice),0);
+    if(e->answerVisible&&replyCanRender(e)) {
+        e->answerTextSize=choice;e->answerScroll=0;e->answerAutoScroll=false;renderAnswer(e);
+    } else e->answerTextSize=choice;
+    return true;
+}
 // ---------------------------------------------------------------------------
 // Highlight window (unchanged visuals)
 // ---------------------------------------------------------------------------
 
 void renderHighlight(UiEngine* e) {
     if (!e->highlightHwnd || !e->hlVisible) return;
+    if (!e->shownGuide && !visualMarkVisible(e)) {ShowWindow(e->highlightHwnd,SW_HIDE);return;}
     const int pad = 8;
     int w = static_cast<int>(e->hlW) + pad * 2;
     int h = static_cast<int>(e->hlH) + pad * 2;
@@ -3146,7 +3652,7 @@ void renderHighlight(UiEngine* e) {
     } else {
         int alpha = 200;
         if (e->hlStyle == 2 && e->animatePill) {
-            alpha = 120 + static_cast<int>(80 * (0.5f + 0.5f * std::sin(e->hlPhase * 0.4f)));
+            alpha = 120 + static_cast<int>(80 * lumiere_motion::kEaseInOut(0.5 + 0.5 * std::sin(e->hlPhase * 0.4f)));
         }
         Pen pen(Color(alpha, 255, 214, 10), e->hlStyle == 2 ? 3.0f : 2.0f);
         g.DrawPath(&pen, &path);
@@ -3156,10 +3662,12 @@ void renderHighlight(UiEngine* e) {
         }
     }
     g.Flush(FlushIntentionSync);
-    if (g.GetLastStatus() != Ok || !presentLayered(e->highlightHwnd, surface, x, y)) {
+    if ((!e->shownGuide && !visualMarkVisible(e)) || g.GetLastStatus() != Ok ||
+        !presentLayered(e->highlightHwnd, surface, x, y) || (!e->shownGuide && !visualMarkVisible(e))) {
         ShowWindow(e->highlightHwnd, SW_HIDE); return;
     }
     ShowWindow(e->highlightHwnd, SW_SHOWNOACTIVATE);
+    if (!e->shownGuide && !visualMarkVisible(e)) ShowWindow(e->highlightHwnd,SW_HIDE);
 }
 
 // ---------------------------------------------------------------------------
@@ -3168,6 +3676,7 @@ void renderHighlight(UiEngine* e) {
 
 void renderPointer(UiEngine* e) {
     if (!e->pointerHwnd) return;
+    if (!visualMarkVisible(e)) {ShowWindow(e->pointerHwnd,SW_HIDE);return;}
     const auto layout = lumiere_pointer::forTarget(e->ptrX, e->ptrY, e->ptrMode,
         e->stopRequested.load(), [](int x, int y) -> int {
             // Foreground, cursor and last guide HWND can all be on a different monitor.
@@ -3191,9 +3700,19 @@ void renderPointer(UiEngine* e) {
         ShowWindow(e->pointerHwnd, SW_HIDE); return;
     }
     const float cx = size / (2.0f * layout.scale), cy = cx;
+    using namespace lumiere_pointer::artwork;
     if (e->ptrMode == 1) {
-        Pen ring(Color(220, 255, 255, 255), 2.0f);
-        g.DrawEllipse(&ring, cx - 14.0f, cy - 14.0f, 28.0f, 28.0f);
+        // A fixed two-tone ring stays visible on light and dark surfaces
+        // without inspecting any desktop pixels. The original centre/extent
+        // and blue point remain unchanged; contrast mode uses system colours.
+        const Color casing=e->contrastPill ? colorFromRgb(GetSysColor(COLOR_WINDOW)) :
+            Color(255,casingRed,casingGreen,casingBlue);
+        const Color foreground=e->contrastPill ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) :
+            Color(guideAlpha,255,255,255);
+        Pen edge(casing,guideCasingStroke);
+        Pen ring(foreground,guideStroke);
+        g.DrawEllipse(&edge,cx-guideRadius,cy-guideRadius,2.0f*guideRadius,2.0f*guideRadius);
+        g.DrawEllipse(&ring,cx-guideRadius,cy-guideRadius,2.0f*guideRadius,2.0f*guideRadius);
         SolidBrush dot(Color(255, 10, 132, 255));
         g.FillEllipse(&dot, cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
     } else if (e->ptrMode == 2) {
@@ -3205,18 +3724,25 @@ void renderPointer(UiEngine* e) {
         SolidBrush dot(Color(255, 255, 255, 255));
         g.FillEllipse(&dot, cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
     } else {
-        SolidBrush dot(Color(255, 255, 255, 255));
+        const Color casing=e->contrastPill ? colorFromRgb(GetSysColor(COLOR_WINDOW)) :
+            Color(255,casingRed,casingGreen,casingBlue);
+        const Color foreground=e->contrastPill ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT)) :
+            Color(255,255,255,255);
+        SolidBrush underDot(casing),dot(foreground);
         for (int i = 0; i < 3; ++i) {
-            float off = e->animatePill ? std::sin(e->ptrPhase * 0.4f - i * 0.8f) * 4.0f : 0.0f;
-            g.FillEllipse(&dot, cx - 14.0f + i * 12.0f, cy - 3.0f + off, 6.0f, 6.0f);
+            float off = e->animatePill ? std::sin(e->ptrPhase * 0.4f - i * 0.8f) * waitWave : 0.0f;
+            const float left=cx+waitDotLeft+i*waitDotSpacing,top=cy-waitDotRadius+off;
+            g.FillEllipse(&underDot,left-waitCasingBorder,top-waitCasingBorder,waitCasingDiameter,waitCasingDiameter);
+            g.FillEllipse(&dot,left,top,waitDotDiameter,waitDotDiameter);
         }
     }
     g.Flush(FlushIntentionSync);
-    if (e->stopRequested.load() || g.GetLastStatus() != Ok ||
+    if (!visualMarkVisible(e) || g.GetLastStatus() != Ok ||
         !presentLayered(e->pointerHwnd, surface, layout.left, layout.top)) {
         ShowWindow(e->pointerHwnd, SW_HIDE); return;
     }
-    ShowWindow(e->pointerHwnd, e->stopRequested.load() ? SW_HIDE : SW_SHOWNOACTIVATE);
+    ShowWindow(e->pointerHwnd, visualMarkVisible(e) ? SW_SHOWNOACTIVATE : SW_HIDE);
+    if (!visualMarkVisible(e)) ShowWindow(e->pointerHwnd,SW_HIDE);
 }
 
 // ---------------------------------------------------------------------------
@@ -3228,17 +3754,27 @@ constexpr int ID_INV_SEND = 2003;
 constexpr int ID_INV_VOICE = 2004;
 
 struct InvocationLayout {
-    int w = 0, h = 0;
-    RECT label{}, edit{};
+    int w = 0, h = 0, bodyH = 0;
+    RECT label{}, edit{}, commands{};
     RECT btnVoice{}, btnSend{};
+    const wchar_t* commandsText=L"";
 };
 
-InvocationLayout computeInvocationLayout(HWND hwnd,int widthLimit=0,int rows=1) {
+InvocationLayout computeInvocationLayout(HWND hwnd,int widthLimit=0,int rows=1,int heightLimit=INT_MAX) {
     InvocationLayout L;
     L.w = widthLimit>0 ? min(S(hwnd,446),max(S(hwnd,230),widthLimit)) : S(hwnd,446);
-    L.h = S(hwnd, 64 + 20 * (rows - 1));
+    L.bodyH = S(hwnd, 64 + 20 * (rows - 1));
+    // Keep the original text editor and buttons at their original dimensions.
+    // The passive footer is optional and never makes a previously fitting
+    // composer exceed the monitor's available height.
     const int glyph = S(hwnd, 36), edge = S(hwnd, 15), gap = S(hwnd, 4);
-    const int y = (L.h - glyph) / 2;
+    const int available = L.w - S(hwnd,28) - S(hwnd,55) - S(hwnd,4);
+    const int footer = lumiere_invocation_hint::extraHeight(L.bodyH, S(hwnd, 16), heightLimit);
+    if (footer) L.commandsText=lumiere_invocation_hint::fittingText(available,
+        {uiText("r11.commands.all"),uiText("r11.commands.pair"),uiText("r11.commands.single")},
+        [&](const wchar_t* candidate) { return measureUiTextWidth(hwnd,candidate,11,FW_SEMIBOLD); });
+    L.h = L.bodyH + (*L.commandsText ? footer : 0);
+    const int y = (L.bodyH - glyph) / 2;
     L.btnSend = { L.w - edge - glyph, y, L.w - edge, y + glyph };
     L.btnVoice = { L.btnSend.left - gap - glyph, y, L.btnSend.left - gap, y + glyph };
     const int x = S(hwnd, 55), end = L.btnVoice.left - S(hwnd, 8);
@@ -3247,7 +3783,8 @@ InvocationLayout computeInvocationLayout(HWND hwnd,int widthLimit=0,int rows=1) 
     const int labelW = max(S(hwnd, 68),
         measureUiTextWidth(hwnd, uiText("12775c8ae87abadc"), 11, FW_SEMIBOLD) + S(hwnd, 8));
     L.label = { x, S(hwnd, 10), min(end - S(hwnd, 40), x + labelW), S(hwnd, 25) };
-    L.edit = { x, S(hwnd, 29), end, L.h - S(hwnd, 11) };
+    L.edit = { x, S(hwnd, 29), end, L.bodyH - S(hwnd, 11) };
+    if (*L.commandsText) L.commands = { x, L.bodyH - S(hwnd, 4), L.w - S(hwnd,28), L.h - S(hwnd, 3) };
     return L;
 }
 
@@ -3449,8 +3986,8 @@ void applyInvocationAppearance(UiEngine* e) {
         if (!(style & WS_EX_LAYERED)) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
         // The entire EDIT HWND is blended rather than just its background. Light-theme
         // controls need a stronger minimum opacity over arbitrary wallpapers.
-        const BYTE alpha = lightBarTheme(e) ? (e->glassDensity==GlassDensity::dense ? 241 : 224)
-            : (e->glassDensity==GlassDensity::dense ? 233 : 192);
+        const BYTE alpha = barAlpha(e, lightBarTheme(e) ? (e->glassDensity==GlassDensity::dense ? 241 : 224)
+            : (e->glassDensity==GlassDensity::dense ? 233 : 192));
         if (!SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA))
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
     } else if (style & WS_EX_LAYERED) {
@@ -3465,6 +4002,31 @@ void applyInvocationAppearance(UiEngine* e) {
         SetWindowRgn(hwnd, nullptr, TRUE);
     }
     RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// Only static, catalogue-owned command descriptions are measured and written.
+// This helper cannot touch the EDIT, send a command, or change keyboard focus.
+void placeInvocationCommands(UiEngine* e, const InvocationLayout& L) {
+    if (!e || !e->invocationCommands) return;
+    HWND hint=e->invocationCommands;
+    const int w=L.commands.right-L.commands.left, h=L.commands.bottom-L.commands.top;
+    if (w<=0 || h<=0 || !*L.commandsText || !e->invocationLabelFont ||
+        e->invocationFontDpi!=dpiForWindow(e->invocationHwnd)) { ShowWindow(hint,SW_HIDE); return; }
+    // If the actual label uses an older/fallback font, do not draw a clipped
+    // token. Recheck with the very HFONT installed in this child.
+    HDC dc=GetDC(hint); SIZE measured{};
+    if (!dc) { ShowWindow(hint,SW_HIDE); return; }
+    HGDIOBJ old=SelectObject(dc,e->invocationLabelFont);
+    const bool ok=old && old!=HGDI_ERROR && GetTextExtentPoint32W(dc,L.commandsText,
+        static_cast<int>(wcslen(L.commandsText)),&measured);
+    if (old && old!=HGDI_ERROR) SelectObject(dc,old);
+    ReleaseDC(hint,dc);
+    if (!ok || measured.cx<=0 || measured.cx>w || measured.cy<=0 || measured.cy>h) {
+        ShowWindow(hint,SW_HIDE); return;
+    }
+    SetWindowTextW(hint,L.commandsText);
+    SetWindowPos(hint,nullptr,L.commands.left,L.commands.top,w,h,
+        SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
 }
 
 void refreshInvocationFonts(UiEngine* e) {
@@ -3484,8 +4046,8 @@ void refreshInvocationFonts(UiEngine* e) {
                       GetDlgItem(e->invocationHwnd,ID_INV_SEND)}) {
         if (child) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(editFont),TRUE);
     }
-    if (e->invocationLabel)
-        SendMessageW(e->invocationLabel,WM_SETFONT,reinterpret_cast<WPARAM>(labelFont),TRUE);
+    for (HWND child : {e->invocationLabel,e->invocationCommands})
+        if (child) SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(labelFont),TRUE);
     if (e->invocationFont) DeleteObject(e->invocationFont);
     if (e->invocationLabelFont) DeleteObject(e->invocationLabelFont);
     e->invocationFont = editFont;
@@ -3505,11 +4067,12 @@ void positionInvocationBar(HWND hwnd, HMONITOR display = nullptr) {
     e->invocationRelayout = true;
     const RECT workArea = monitorWorkArea(display ? display : activeMonitor());
     auto layout = [&] {
-        return computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16),e ? e->invocationRows : 1);
+        return computeInvocationLayout(hwnd,workArea.right-workArea.left-S(hwnd,16),e ? e->invocationRows : 1,
+            max(0,workArea.bottom-workArea.top-S(hwnd,32)));
     };
     auto place = [&](const InvocationLayout& L) {
         const int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
-        const int y = workArea.bottom - L.h - S(hwnd,32);
+        const int y = max(workArea.top,workArea.bottom - L.h - S(hwnd,32));
         SetWindowPos(hwnd,HWND_TOPMOST,x,y,L.w,L.h,SWP_NOACTIVATE | SWP_SHOWWINDOW);
     };
     const UINT originalDpi = dpiForWindow(hwnd);
@@ -3539,6 +4102,9 @@ void positionInvocationBar(HWND hwnd, HMONITOR display = nullptr) {
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
         refreshInvocationFonts(e);
+        placeInvocationCommands(e,L);
+        if (e->invocationTips) SendMessageW(e->invocationTips,TTM_SETMAXTIPWIDTH,0,
+            max(1,min(S(hwnd,320),workArea.right-workArea.left-S(hwnd,16))));
     }
 }
 
@@ -3568,6 +4134,7 @@ void hideInvocationBar(UiEngine* e) {
     e->invocationRows = 1;
     e->pasteRefused = false;
     if (e->invocationHwnd) {
+        if (e->invocationTips) SendMessageW(e->invocationTips,TTM_POP,0,0);
         ShowWindow(e->invocationHwnd, SW_HIDE);
         if (e->invocationEdit) SetWindowTextW(e->invocationEdit,L"");
     }
@@ -3722,10 +4289,8 @@ void createInvocationBar(UiEngine* e) {
                                         e->invocationHwnd, reinterpret_cast<HMENU>(ID_INV_EDIT), wc.hInstance, nullptr);
     SendMessageW(e->invocationEdit, EM_SETLIMITTEXT, kInvocationLimit, 0);
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
-#ifdef EM_SETCUEBANNER
-    SendMessageW(e->invocationEdit, EM_SETCUEBANNER, TRUE,
-                 reinterpret_cast<LPARAM>(uiText("ce7431e7a94a3de9")));
-#endif
+    // EM_SETCUEBANNER cannot be used with ES_MULTILINE (Microsoft Learn).
+    // The actual edit stays empty/inert until the user supplies a draft.
     SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
     // Native button accessibility names remain available when only their icons are visible.
@@ -3752,12 +4317,36 @@ void createInvocationBar(UiEngine* e) {
     };
     e->invocationSendBtn = sendButton;
     e->invocationTips = tips;
+    // Created after the input and action buttons: the original edit label,
+    // tab order and UI Automation relationship are unchanged. No TABSTOP.
+    e->invocationCommands = CreateWindowExW(0,L"STATIC",L"",
+        WS_CHILD | SS_LEFTNOWORDWRAP | SS_NOPREFIX | SS_CENTERIMAGE,0,0,0,0,
+        e->invocationHwnd,nullptr,wc.hInstance,nullptr);
+    if (e->invocationCommands) SendMessageW(e->invocationCommands,WM_SETFONT,
+        reinterpret_cast<WPARAM>(e->invocationLabelFont),TRUE);
+    // Long descriptions use TTN_GETDISPINFO (catalogue lifetime), not the
+    // 80-character standard tooltip buffer. They are never draft content.
+    describe(e->invocationEdit,LPSTR_TEXTCALLBACKW);
+    describe(e->invocationCommands,LPSTR_TEXTCALLBACKW);
+    if (tips) SendMessageW(tips,TTM_SETMAXTIPWIDTH,0,S(e->invocationHwnd,320));
     describe(e->invocationVoiceBtn,uiText("eb8fac38907c99ec"));
     describe(sendButton,uiText("e79e2c6ff8a14b91"));
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if (msg==WM_NOTIFY && eng && lParam) {
+        auto* info=reinterpret_cast<NMTTDISPINFOW*>(lParam);
+        if (eng->invocationTips && info->hdr.hwndFrom==eng->invocationTips && info->hdr.code==TTN_GETDISPINFOW &&
+            (info->uFlags&TTF_IDISHWND) && info->hdr.idFrom &&
+            (info->hdr.idFrom==reinterpret_cast<UINT_PTR>(eng->invocationEdit) ||
+             info->hdr.idFrom==reinterpret_cast<UINT_PTR>(eng->invocationCommands))) {
+            // Fixed static catalogue memory; no callback to the model or input.
+            info->lpszText=const_cast<wchar_t*>(uiText("r11.commands.help"));
+            info->hinst=nullptr;
+            return 0;
+        }
+    }
     if (msg==WM_DPICHANGED && eng) {
         // This is a docked bar, not a freely dragged window. Recompute its
         // bottom-centred position from its own monitor after the DPI/move
@@ -3774,8 +4363,9 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg==WM_LBUTTONDOWN && eng && eng->invocationEdit && GetForegroundWindow()==hwnd) {
         // Clicking the glass padding beside the input also focuses the native field.
         RECT client{}; GetClientRect(hwnd,&client);
-        const auto layout=computeInvocationLayout(hwnd,client.right,eng->invocationRows);
-        if (GET_X_LPARAM(lParam)<layout.btnVoice.left) SetFocus(eng->invocationEdit);
+        const auto layout=computeInvocationLayout(hwnd,client.right,eng->invocationRows,client.bottom);
+        const int focusBottom=*layout.commandsText ? layout.commands.top : layout.bodyH;
+        if (GET_Y_LPARAM(lParam)<focusBottom && GET_X_LPARAM(lParam)<layout.btnVoice.left) SetFocus(eng->invocationEdit);
         return 0;
     }
     if (msg == WM_COMMAND && eng) {
@@ -3832,7 +4422,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             Graphics g(buffer.dc());
             g.SetSmoothingMode(SmoothingModeAntiAlias);
             g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-            InvocationLayout L = computeInvocationLayout(hwnd,w,eng ? eng->invocationRows : 1);
+            InvocationLayout L = computeInvocationLayout(hwnd,w,eng ? eng->invocationRows : 1,h);
             // One neutral smoked-glass capsule, not a separate rectangular command palette.
             const bool contrast = eng && eng->contrastPill;
             const bool lightTheme=lightBarTheme(eng);
@@ -3850,7 +4440,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             if (!contrast) roundRectPath(frame, outline, outline.Height/2.0f); else frame.AddRectangle(outline);
             Pen outer(contrast ? Color(255, GetRValue(GetSysColor(COLOR_WINDOWTEXT)), GetGValue(GetSysColor(COLOR_WINDOWTEXT)), GetBValue(GetSysColor(COLOR_WINDOWTEXT))) : lightTheme ? colorFromRgb(kLightBarBorder,150) : Color(105,225,230,235), 1.0f);
             g.DrawPath(&outer,&frame);
-            drawLumiereStar(g, S(hwnd, 29.0f), h/2.0f, S(hwnd, 12.0f), contrast,lightTheme);
+            drawLumiereStar(g, S(hwnd, 29.0f), L.bodyH/2.0f, S(hwnd, 12.0f), contrast,lightTheme);
             // Keyboard hints share the message header.
             if (eng) drawInvocationChrome(eng, hwnd, g, L);
             // Visible focus outline for the borderless EDIT, painted just
@@ -3877,13 +4467,12 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
         const bool contrast = eng && eng->contrastPill;
-        const bool label=eng && reinterpret_cast<HWND>(lParam)==eng->invocationLabel;
+        const bool label=eng && (reinterpret_cast<HWND>(lParam)==eng->invocationLabel ||
+                                  reinterpret_cast<HWND>(lParam)==eng->invocationCommands);
         SetTextColor(hdc,barText(eng,label));
         SetBkColor(hdc,barSurface(eng));
-        static HBRUSH inputBrush=CreateSolidBrush(coss::kInvocationInput);
-        static HBRUSH lightBrush=CreateSolidBrush(kLightBarBg);
-        return reinterpret_cast<LRESULT>(contrast ? GetSysColorBrush(COLOR_WINDOW) :
-            lightBarTheme(eng) ? lightBrush : inputBrush);
+        SetDCBrushColor(hdc,barSurface(eng));
+        return reinterpret_cast<LRESULT>(contrast ? GetSysColorBrush(COLOR_WINDOW) : GetStockObject(DC_BRUSH));
     }
     if (msg == WM_ERASEBKGND) {
         return 1;
@@ -3893,6 +4482,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             ++eng->invocationGeneration;
             eng->invocationHwnd = nullptr;
             eng->invocationLabel = nullptr;
+            eng->invocationCommands = nullptr;
             eng->invocationEdit = nullptr;
             eng->invocationVoiceBtn = nullptr;
             eng->invocationSendBtn = nullptr;
@@ -3917,6 +4507,7 @@ constexpr int ID_SET_STT_ENABLED = 3005;
 constexpr int ID_SET_STT_MODEL = 3006;
 constexpr int ID_SET_SILENT = 3007;
 constexpr int ID_SET_STATUS = 3008;
+constexpr int ID_SET_SPEECH_LANGUAGE = 3016;
 constexpr int ID_SET_POLICY = 3017;
 constexpr int ID_SET_SAPI_VOICE = 3018;
 constexpr int ID_SET_TEST = 3009;
@@ -3938,6 +4529,8 @@ constexpr int ID_SET_WHISPER_DIR = 3028;
 constexpr int ID_SET_LOCAL_ENGINE = 3029;
 constexpr int ID_SET_MIC_OPEN = 3042;
 constexpr int ID_SET_INTERFACE_LANGUAGE = 3043;
+constexpr int ID_SET_UI_THEME = 3044;
+constexpr int ID_SET_REPLY_SIZE = 3045;
 #include "lumiere_microphone_dialog.h"
 #include "lumiere_ptt_dialog.h"
 
@@ -3994,7 +4587,7 @@ void relayoutSettings(UiEngine* e);
 void ensureSettingsFocusVisible(UiEngine* e);
 void refreshTrayTip(UiEngine* e);
 bool renderPill(UiEngine* e);
-void renderAnswer(UiEngine* e);
+void renderAnswer(UiEngine* e, lumiere_reply_latency::Probe::Attempt measured,const ReplyMenuAnchor* anchor);
 const wchar_t* stateLabel(int state);
 const wchar_t* objectiveCaption(UiEngine* e);
 void relayoutTrainingPreview(UiEngine* e, bool fontChanged);
@@ -4007,12 +4600,15 @@ bool comboDropped(HWND combo) {
 // new label BEFORE deleting the old entry so a failed insertion can never
 // remove an item or shift downstream voice/device indices out of alignment.
 // Selection, item data, focus and enabled state are preserved.
-bool replaceComboItemText(HWND combo, LRESULT index, const wchar_t* text) {
+bool replaceComboItemText(HWND combo, LRESULT index, const wchar_t* text, bool knownUnavailableRow = false) {
     if (!combo || index < 0 || !text) return false;
     const LRESULT count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
     if (count == CB_ERR || index >= count) return false;
     const LRESULT selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
     const LRESULT data = SendMessageW(combo, CB_GETITEMDATA, index, 0);
+    // -1 is both CB_ERR and the intentionally unavailable engine sentinel.
+    // Only its independently recorded row is allowed to carry that value.
+    if ((data == CB_ERR) != knownUnavailableRow) return false;
     const LRESULT inserted = SendMessageW(combo, CB_INSERTSTRING, index,
                                           reinterpret_cast<LPARAM>(text));
     if (inserted != index) {
@@ -4020,7 +4616,13 @@ bool replaceComboItemText(HWND combo, LRESULT index, const wchar_t* text) {
         if (selected != CB_ERR) SendMessageW(combo, CB_SETCURSEL, selected, 0);
         return false;
     }
-    if (data != CB_ERR) SendMessageW(combo, CB_SETITEMDATA, index, data);
+    if (SendMessageW(combo, CB_SETITEMDATA, index, data) == CB_ERR) {
+        // The newly inserted row has no trusted metadata. Never substitute
+        // its default zero for a saved unavailable engine or another device.
+        SendMessageW(combo, CB_DELETESTRING, index, 0);
+        if (selected != CB_ERR) SendMessageW(combo, CB_SETCURSEL, selected, 0);
+        return false;
+    }
     if (SendMessageW(combo, CB_DELETESTRING, index + 1, 0) == CB_ERR) {
         SendMessageW(combo, CB_DELETESTRING, index, 0);
         if (selected != CB_ERR) SendMessageW(combo, CB_SETCURSEL, selected, 0);
@@ -4086,19 +4688,67 @@ void invalidateInterfacePending(UiEngine* e) {
     syncInterfacePendingLabel(e);
 }
 
+// The owner-drawn switch's visible row is painted separately. Its HWND
+// caption is the standard native button's accessible name: only the
+// acknowledged output mode is described as current (not a TTS receipt).
+const wchar_t* replyModeControlName(const UiEngine* e) {
+    if (!e->replyModeRevision) return uiText("r11.reply.mode-unconfirmed");
+    return e->replyTextOnly ? uiText("r11.reply.mode-text-current") : uiText("r11.reply.mode-voice-current");
+}
+
+void refreshReplyModeControl(UiEngine* e) {
+    if (!e) return;
+    const HWND parent=e->settingsHwnd, control=e->settingsSilent;
+    const auto generation=e->settingsGeneration;
+    const auto presentation=e->settingsPresentation.generation();
+    const auto revision=e->replyModeRevision;
+    const bool textOnly=e->replyTextOnly;
+    const int language=lumiere_interface::languageIndex();
+    const auto current=[&] {
+        if (!parent || !control || e->settingsHwnd!=parent || e->settingsSilent!=control ||
+            e->settingsGeneration!=generation || e->settingsPresentation.generation()!=presentation ||
+            e->replyModeRevision!=revision || e->replyTextOnly!=textOnly ||
+            lumiere_interface::languageIndex()!=language || e->stopRequested.load() ||
+            !IsWindow(parent) || !IsWindow(control) || GetParent(control)!=parent ||
+            GetDlgItem(parent,ID_SET_SILENT)!=control) return false;
+        const auto it=e->controls.find(control);
+        return it!=e->controls.end() && it->second.variant==kBtnSwitch;
+    };
+    if (!current()) return;
+    // Preserve the existing unconfirmed visual snapshot until the first
+    // real ACK, and leave the physical-click gate and enablement unchanged.
+    if (revision) {
+        e->controls.find(control)->second.on=textOnly;
+        invalidateControl(e,control);
+    }
+    const std::wstring name=replyModeControlName(e);
+    wchar_t buffer[256]{};
+    const auto matches=[&] {
+        const int count=GetWindowTextW(control,buffer,256);
+        return count>0 && std::wstring_view(buffer,static_cast<size_t>(count))==name;
+    };
+    if (matches() || !current()) return;
+    if (!SetWindowTextW(control,name.c_str()) || !current()) return;
+    // Native caption writes/queries can reenter a window procedure. Never
+    // announce a stale/replaced/hidden control or an unverified write.
+    if (!matches() || !current() || !e->sessionAvailable ||
+        !IsWindowVisible(parent) || !IsWindowVisible(control)) return;
+    NotifyWinEvent(EVENT_OBJECT_NAMECHANGE,control,OBJID_CLIENT,CHILDID_SELF);
+}
+
 // Relabel-only refresh of every native surface. Drafts, focus, consent
 // state, selections and edited fields are preserved: no populate, no
 // provider/vision reset, no model invalidation, no forced SetFocus.
 // Dynamic Swift-supplied text (status/hardware/permissions/update detail,
 // answer, confirmation summary/hint, training content) is not retranslated.
-void refreshInterfaceLanguageControls(UiEngine* e) {
+void refreshInterfaceLanguageControls(UiEngine* e, bool settingsOnly=false) {
     if (!e) return;
     auto setText = [](HWND hwnd, const wchar_t* text) {
         if (hwnd) SetWindowTextW(hwnd, text);
     };
     const bool settingsDeferred = comboDropped(e->settingsPolicyCombo) ||
         comboDropped(e->settingsSapiVoice) || comboDropped(e->settingsLocalEngine) ||
-        comboDropped(e->settingsInterfaceLanguage);
+        comboDropped(e->settingsSpeechLanguage) || comboDropped(e->settingsInterfaceLanguage);
     if (settingsDeferred) e->comboRelabelDeferred = true;
     if (!settingsDeferred) {
         if (e->settingsHwnd) setText(e->settingsHwnd, uiText("6729b9d0fa76cc22"));
@@ -4121,13 +4771,35 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
         setText(e->settingsSttEnabled, uiText("b193f943d4243eff"));
         setText(e->settingsAzureEnabled, uiText("f0ee50c5b2c7d70c"));
         setText(e->settingsAzureSttEnabled, uiText("9ae9f702e21ba55a"));
-        setText(e->settingsSilent, uiText("da4f0f5ad5c7c2bf"));
+        refreshReplyModeControl(e);
         setText(e->settingsBrowserHistory, uiText("61337d31f02e25bd"));
         setText(e->settingsLowersSound, uiText("68e10ebfe296695a"));
         setText(e->settingsSpeechLabel, uiText("d6b277540813915f"));
+        if (e->settingsSpeechLanguage &&
+            SendMessageW(e->settingsSpeechLanguage, CB_GETCOUNT, 0, 0) == kSpeechChoiceCount) {
+            for (int i = 0; i < kSpeechChoiceCount; ++i) {
+                const wchar_t* label = kSpeechChoices[i].nativeIndex >= 0 ? lumiere_interface::kLanguageNames[kSpeechChoices[i].nativeIndex] : uiText(kSpeechChoices[i].displayID);
+                if (comboItemText(e->settingsSpeechLanguage, i) != label)
+                    replaceComboItemText(e->settingsSpeechLanguage, i, label);
+            }
+        }
         setText(e->settingsSapiVoiceLabel, uiText("c3121a466523852f"));
         setText(e->settingsLocalEngineLabel, uiText("bc89c5bb76ba0ce0"));
         setText(e->settingsInterfaceLabel, uiText("interface-language-label"));
+        // Theme names follow the active interface language.
+        setText(e->settingsThemeLabel,
+                lumiere_themes::themeSelectorLabel(lumiere_interface::languageIndex()));
+        if (e->settingsTheme &&
+            SendMessageW(e->settingsTheme, CB_GETCOUNT, 0, 0) == lumiere_themes::kThemeCount) {
+            for (const auto& t : lumiere_themes::kThemes)
+                replaceComboItemText(e->settingsTheme, static_cast<int>(t.id),
+                    lumiere_themes::themeName(t.id, lumiere_interface::languageIndex()));
+        }
+        setText(e->settingsReplySizeLabel,uiText("r11.reply.size"));
+        if(e->settingsReplySize&&SendMessageW(e->settingsReplySize,CB_GETCOUNT,0,0)==5){
+            for(int i=0;i<5;i++)replaceComboItemText(e->settingsReplySize,i,replyFontChoiceLabel(lumiere_reply_reading::sizeFromRow(i)));
+            SendMessageW(e->settingsReplySize,CB_SETCURSEL,lumiere_reply_reading::rowFromSize(e->preferredAnswerTextSize),0);
+        }
         setText(e->settingsTestButton, uiText("ed4ad93f9e21bfef"));
         if (e->settingsGoModelsButton) {
             // Preserve the Go Models state: loading / loaded / idle.
@@ -4140,23 +4812,11 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
             setText(GetDlgItem(e->settingsHwnd, ID_SET_CLOSE), uiText("0f2bd88ef0acbda9"));
             setText(GetDlgItem(e->settingsHwnd, ID_SET_SAVE), uiText("13e51a210f45ed1b"));
         }
-        // Native-owned status text is retranslated by identity; arbitrary
-        // Swift messages stay as supplied.
-        if (!e->settingsStatusText.empty()) {
-            const std::wstring current = wideFromUtf8(e->settingsStatusText);
-            static const char* const kStatusIds[] = {
-                "config-unreadable-local-next", "config-unreadable-new-local",
-                "3b0a96266ffca1b3", "e71517661a5f5765", "eda0c8db8861cc57",
-                "a92dac84c0628cd0"};
-            for (const char* id : kStatusIds) {
-                if (lumiere_interface::matchesAnyLocale(id, current.c_str())) {
-                    e->settingsStatusText = uiTextUtf8(id);
-                    break;
-                }
-            }
-        }
-        if (e->settingsUpdateStatus && e->settingsUpdateStatusIsDefault)
-            setText(e->settingsUpdateStatus, uiText("cb373ec2d16012c4"));
+        // A confirmed locale may only relabel an explicitly owned caption.
+        // Never deduce a semantic state from arbitrary provider or user text.
+        relabelSettingsStatus(e);
+        if (e->settingsUpdateStatus && e->settingsUpdateStatusTextID)
+            setText(e->settingsUpdateStatus, uiText(e->settingsUpdateStatusTextID));
         static const char* const kSapiIds[] = {
             "d1cca873f1aae596", "149192e3d9fe2d6d", "811230a01ce8b1ff",
             "6c9618a3e4303f49", "15dcd7b9a9d4332c", "2239fe55e0b9fbc0"};
@@ -4170,8 +4830,9 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
                 if (code == 0) label = uiText(e->localEngineAvailable[0] ? "5da3c52b6f929036" : "4dfeb02e8adf44e6");
                 else if (code == 1) label = uiText(e->localEngineAvailable[1] ? "7c05fccb568c6f3f" : "8a219993feda0601");
                 else if (code == 2) label = uiText(e->localEngineAvailable[2] ? "b972bd4a909d4db1" : "1719f96d995b80b2");
-                else if (code == -1) label = uiText("1e0d4d833ff6c63e");
-                if (label) replaceComboItemText(e->settingsLocalEngine, i, label);
+                else if (code == 3) label = uiText(e->localEngineAvailable[3] ? "r13.local-engine.regional-dual.eligible" : "r13.local-engine.regional-dual.unavailable");
+                else if (code == CB_ERR && i == e->unavailableEngineRow) label = uiText("1e0d4d833ff6c63e");
+                if (label) replaceComboItemText(e->settingsLocalEngine, i, label, i == e->unavailableEngineRow);
             }
         }
         auto setCue = [](HWND hwnd, const wchar_t* text) {
@@ -4183,6 +4844,10 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
         setCue(e->settingsWhisperDir, uiText("316e5870a0ab6e00"));
         updateKeyHint(e);
         syncSelectTriggerText(e);
+        // The owner-drawn provider list reads display IDs on paint. Redraw
+        // the existing popup only; never reopen it or disturb its selection.
+        if (e->selectPopup && IsWindowVisible(e->selectPopup))
+            InvalidateRect(e->selectPopup, nullptr, FALSE);
         syncInterfaceCombo(e);
         if (e->settingsHwnd) {
             relayoutSettings(e); // fonts, measured footer, scroll clamp
@@ -4190,6 +4855,7 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
             InvalidateRect(e->settingsHwnd, nullptr, TRUE);
         }
     }
+    if (settingsOnly) return; // opening Settings does not refresh or reposition unrelated windows
     // Tray tooltip re-emit (menus are built on open, so they pick up the
     // new language next time; an already-open menu stays as presented).
     refreshTrayTip(e);
@@ -4198,10 +4864,9 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
         setText(e->invocationLabel, uiText("12775c8ae87abadc"));
         setText(e->invocationVoiceBtn, uiText("eb8fac38907c99ec"));
         setText(e->invocationSendBtn, uiText("e1d12d1a29a77b00"));
-        if (e->invocationEdit)
-            SendMessageW(e->invocationEdit, EM_SETCUEBANNER, TRUE,
-                         reinterpret_cast<LPARAM>(uiText("ce7431e7a94a3de9")));
         if (e->invocationTips) {
+            // Edit/footer tips request current language at display time.
+            SendMessageW(e->invocationTips,TTM_POP,0,0);
             auto updateTip = [&](HWND control, const wchar_t* text) {
                 if (!control) return;
                 TOOLINFOW tool{};
@@ -4303,7 +4968,9 @@ void refreshInterfaceLanguageControls(UiEngine* e) {
 
 // Apply a language Swift has confirmed. UI thread only.
 void applyConfirmedInterfaceLanguage(UiEngine* e, int index) {
+    const int prior=lumiere_interface::languageIndex(); // accept() already updated interfaceState.confirmed
     if (!e || !lumiere_interface::setLanguageIndex(index)) return;
+    if (prior!=index) invalidatePillPresentation(e);
     e->interfaceState.confirmed = index;
     e->interfaceState.confirmedKnown = true;
     syncInterfaceCombo(e);
@@ -4329,8 +4996,11 @@ void deliverInterfaceLanguageAck(UiEngine* e) {
         // The Settings HWND may have been destroyed and subsequently reused.
         // Reconcile only the authoritative global locale of this live host;
         // never access a control, reuse the old HWND, or resurrect a form.
-        if (e->interfaceState.settleDetached(index, id))
+        if (e->interfaceState.settleDetached(index, id)) {
+            // Retire any in-flight gesture purely in memory; no detached HWND is touched.
+            if (lumiere_interface::languageIndex()!=index) e->pillGesture.invalidate(GetTickCount());
             (void)lumiere_interface::setLanguageIndex(index);
+        }
         return;
     }
     const bool open = e->settingsOpenForLanguage && e->settingsHwnd &&
@@ -4401,9 +5071,17 @@ void populateSapiChoice(UiEngine* e,const std::string& json) {
 }
 
 // Item data, rather than a localized label or list position, identifies the engine.
-constexpr const char* kLocalEngineIDs[] = {"whisper","parakeet-v3","fluid-speech-pro"};
+constexpr const char* kLocalEngineIDs[] = {"whisper","parakeet-v3","fluid-speech-pro","regional-dual"};
 void populateLocalEngine(UiEngine* e,const std::string& json) {
     e->localEngineEdited=false;
+    e->unavailableEngineRow=-1;
+    e->localEngineAcceptedRow=CB_ERR;
+    // Eligibility is supplied by Swift. Absent, quoted or malformed flags
+    // must not advertise this pair of runtimes as selectable.
+    const size_t dualPos=topJsonMember(json,"localRegionalDualAvailable");
+    const size_t dualEnd=dualPos!=std::string::npos && json.compare(dualPos,4,"true")==0
+        ? json.find_first_not_of(" \t\n\r",dualPos+4) : std::string::npos;
+    e->localEngineAvailable[3]=dualEnd!=std::string::npos && (json[dualEnd]==',' || json[dualEnd]=='}');
     HWND combo=e->settingsLocalEngine;
     if (!combo) return;
     SendMessageW(combo,CB_RESETCONTENT,0,0);
@@ -4414,23 +5092,46 @@ void populateLocalEngine(UiEngine* e,const std::string& json) {
     std::string stored;
     if (pos!=std::string::npos && (!readVoiceJsonString(json,pos,stored,40) || stored.empty()))
         stored="unavailable";
+    bool identitiesValid=true;
     auto add=[&](const wchar_t* label,int code) -> int {
+        if (!identitiesValid) return -1;
         const auto ix=SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label));
-        if (ix<0 || SendMessageW(combo,CB_SETITEMDATA,ix,code)==CB_ERR) return -1;
+        if (ix<0 || SendMessageW(combo,CB_SETITEMDATA,ix,code)==CB_ERR) {
+            identitiesValid=false;
+            return -1;
+        }
         return static_cast<int>(ix);
     };
     int selected=-1;
     const wchar_t* const labels[]={
         e->localEngineAvailable[0] ? uiText("5da3c52b6f929036") : uiText("4dfeb02e8adf44e6"),
         e->localEngineAvailable[1] ? uiText("7c05fccb568c6f3f") : uiText("8a219993feda0601"),
-        e->localEngineAvailable[2] ? uiText("b972bd4a909d4db1") : uiText("1719f96d995b80b2")};
+        e->localEngineAvailable[2] ? uiText("b972bd4a909d4db1") : uiText("1719f96d995b80b2"),
+        e->localEngineAvailable[3] ? uiText("r13.local-engine.regional-dual.eligible") : uiText("r13.local-engine.regional-dual.unavailable")};
     for (int i=0;i<(e->localTransducerRuntime ? 3 : 1);++i) {
         int ix=add(labels[i],i);
-        if (ix<0) return;
+        if (ix<0) break; // clear the whole partial list through the failure path below
         if ((i==0 && stored.empty()) || stored==kLocalEngineIDs[i]) selected=ix;
     }
-    if (selected<0) selected=add(uiText("1e0d4d833ff6c63e"),-1);
-    SendMessageW(combo,CB_SETCURSEL,selected,0);
+    // A truly unknown saved choice remains its own row. Keep that row
+    // before a disabled dual choice so keyboard navigation can leave it.
+    if (selected<0 && stored!=kLocalEngineIDs[3]) {
+        selected=add(uiText("1e0d4d833ff6c63e"),-1);
+        if (identitiesValid) e->unavailableEngineRow=selected;
+    }
+    // A build without these runtimes retains its old option set. A saved
+    // dual choice, or positive dual eligibility, remains independently visible.
+    if (e->localTransducerRuntime || e->localEngineAvailable[3] || stored==kLocalEngineIDs[3]) {
+        const int ix=add(labels[3],3);
+        if (stored==kLocalEngineIDs[3]) selected=ix;
+    }
+    if (!identitiesValid) {
+        // Remain disabled. Merely opening/refreshing must not silently save
+        // the default data of a partially populated row as a new engine.
+        SendMessageW(combo,CB_RESETCONTENT,0,0);
+        return;
+    }
+    if (SendMessageW(combo,CB_SETCURSEL,selected,0)!=CB_ERR) e->localEngineAcceptedRow=selected;
     EnableWindow(combo,SendMessageW(combo,CB_GETCOUNT,0,0)>1);
 }
 
@@ -4452,7 +5153,8 @@ std::string settingsFormJSON(UiEngine* e, bool includeMicrophone=false) {
     if (e->localOnly && e->localEngineEdited && e->settingsLocalEngine) {
         const auto ix=SendMessageW(e->settingsLocalEngine,CB_GETCURSEL,0,0);
         const auto code=ix==CB_ERR ? CB_ERR : SendMessageW(e->settingsLocalEngine,CB_GETITEMDATA,ix,0);
-        if (code>=0 && code<(e->localTransducerRuntime ? 3 : 1))
+        if (ix!=e->unavailableEngineRow && code>=0 &&
+            (code<(e->localTransducerRuntime ? 3 : 1) || (code==3 && e->localEngineAvailable[3])))
             json += "\"localSpeechEngine\":\"" + std::string(kLocalEngineIDs[code]) + "\",";
     }
     if (includeMicrophone && e->micEdited)
@@ -4483,7 +5185,7 @@ std::string settingsFormJSON(UiEngine* e, bool includeMicrophone=false) {
     json += "\"azureSpeechSttEnabled\":" + std::string(!e->localOnly && checkedOf(e->settingsAzureSttEnabled) ? "true" : "false") + ",";
     // Whisper profile/folder are unsupported preferences in this build and
     // are deliberately omitted so saving preserves any stored values.
-    json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
+    // Reply output is an immediate, dedicated gesture, not a full-Save setting.
     json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
     json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
     json += "}";
@@ -4524,12 +5226,18 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     }
     if (e->settingsUpdateStatus) {
         const auto status = jsonGetString(json, "updateChannelStatus", "");
-        e->settingsUpdateStatusIsDefault = status.empty();
-        SetWindowTextW(e->settingsUpdateStatus, status.empty() ? uiText("cb373ec2d16012c4")
-                                                             : wideFromUtf8(status).c_str());
+        const auto kind = jsonGetString(json, "updateChannelStatusKind", "");
+        // Only the producer can identify its semantic state. Future or legacy
+        // text without this known identity stays opaque across a locale change.
+        e->settingsUpdateStatusTextID = kind == "signedChannelNotConfigured" ? "150b04aa14a4ee29"
+            : status.empty() ? "cb373ec2d16012c4" : nullptr;
+        SetWindowTextW(e->settingsUpdateStatus, e->settingsUpdateStatusTextID
+            ? uiText(e->settingsUpdateStatusTextID) : wideFromUtf8(status).c_str());
     }
     e->settingsHardwareText = jsonGetString(json, "hardwareSummary", "");
-    e->settingsPermissionsText = jsonGetString(json, "permissionsSummary", "");
+    const auto permissionSnapshot=jsonGetString(json, "permissionsSummary", "");
+    const bool permissionLayoutChanged=e->settingsPermissionsText!=permissionSnapshot;
+    e->settingsPermissionsText=permissionSnapshot;
     // API key: the field is always cleared on open; a cue banner tells the
     // user an existing key is preserved when the field is left empty.
     bool hasKey = jsonGetBool(json, "hasApiKey", false);
@@ -4566,22 +5274,28 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
     setSwitch(e->settingsAzureEnabled, jsonGetBool(json, "azureSpeechEnabled", false));
     setSwitch(e->settingsAzureSttEnabled, jsonGetBool(json, "azureSpeechSttEnabled", false));
-    setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
+    setSwitch(e->settingsSilent, e->replyModeRevision ? e->replyTextOnly : jsonGetBool(json, "silentMode", false));
+    refreshReplyModeControl(e);
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", false));
     setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
     // Rebuild on every presentation: never show an old "saved" result for an
     // unreadable file or infer corruption from a sharing violation.
     if (jsonGetString(json, "configurationReadState", "") == "unavailable") {
         const bool currentPermitsRemote = jsonGetString(json, "currentSessionProviderPolicy", "") == "configured";
-        e->settingsStatusText = uiTextUtf8(currentPermitsRemote
+        e->settingsStatusCaption=LumiereSettingsCaption::native(currentPermitsRemote
             ? "config-unreadable-local-next" : "config-unreadable-new-local");
+        relabelSettingsStatus(e);
         e->settingsStatusOk = 0;
     } else {
+        e->settingsStatusCaption={};
         e->settingsStatusText.clear();
         e->settingsStatusOk = -1;
     }
     updateProviderFields(e);
-    if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
+    if (e->settingsHwnd) {
+        if (permissionLayoutChanged) relayoutSettings(e);
+        InvalidateRect(e->settingsHwnd, nullptr, FALSE);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4678,7 +5392,7 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     int rowH1 = px(38);
     int rowH2 = px(36);
     int sepH = px(8);
-    int panel2ContentH = rowH1 + px(6) + rowH2 + px(6) + rowH1 + px(6) + rowH2 + px(6) + rowH1 + sepH + rowH2 + px(6) + rowH2;
+    int panel2ContentH = rowH1 + px(6) + rowH2 + px(6) + rowH1 + px(6) + rowH2 + px(6) + rowH1 + sepH + rowH2 + px(6) + rowH2 + px(6) + rowH2;
     int panel2H = panelPadY * 2 + panel2ContentH;
     int panelTop2 = y + headerH + framePad;
     L.frame2.left = padX; L.frame2.top = y; L.frame2.right = contentRight;
@@ -4754,13 +5468,60 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     L.speechLanguageLabel = {speechLeft, cy + px(6), listLeft, cy + rowH2};
     // COMBOBOX height includes its open list; the closed field keeps its native height.
     L.speechLanguageList = {listLeft, cy + px(2), p2x + p2w, cy + px(150)};
+    cy += rowH2 + px(6);
+    L.replySizeLabel={p2x,cy+px(6),p2x+p2w-px(180),cy+rowH2};
+    L.replySizeList={p2x+p2w-px(170),cy+px(2),p2x+p2w,cy+px(180)};
 
     y = L.frame2.bottom + frameGap;
 
     // ---- Frame 3: Sistema (compact FramePanel, painted) ----
-    int panel3H = px(186); // badges (up to 3 rows) + interface selector + pending + updater
+    // Permission statuses use their full localized caption and the existing
+    // badge style. Measure against the real panel width, not a fixed px box.
+    // Cache the resulting rectangles so paint and selector positions agree.
+    L.permissionBadges.clear();
+    const auto permissions=lumiere_permissions_ui::parseSummary(e->settingsPermissionsText);
+    for (std::size_t i=0;i<permissions.size();++i) if (permissions[i].present) {
+        std::wstring label(uiText(lumiere_permissions_ui::kNameIds[i]));
+        label+=L" \u2014 ";
+        label+=lumiere_permissions_ui::statusLabel(permissions[i].status,
+            lumiere_interface::languageIndex());
+        L.permissionBadges.push_back({std::move(label),permissions[i].status,{}});
+    }
+    const int badgeWidth=max(1,contentRight-padX-px(32));
+    std::array<lumiere_permissions_ui::Size,lumiere_permissions_ui::kKeys.size()> sizes{};
+    // A conservative wrapped measurement on failure; normally use the exact
+    // same GDI+ font and wrapping flags as in drawBadge.
+    for (std::size_t i=0;i<L.permissionBadges.size();++i) sizes[i]={badgeWidth,px(64)};
+    HDC badgeDC=GetDC(hwnd);
+    if (badgeDC) {
+        {
+            Graphics badgeGraphics(badgeDC);
+            auto badgeFont=fontFromHfont(e->setFontSmall);
+            if (badgeFont) for (std::size_t i=0;i<L.permissionBadges.size();++i) {
+                const auto& label=L.permissionBadges[i].label;
+                const SizeF full=measureText(badgeGraphics,label,*badgeFont,10000.0f);
+                const int width=min(badgeWidth,max(px(26),static_cast<int>(std::ceil(full.Width))+px(26)));
+                const SizeF wrapped=measureText(badgeGraphics,label,*badgeFont,
+                    static_cast<REAL>(max(1,width-px(26))));
+                sizes[i]={width,max(px(22),static_cast<int>(std::ceil(wrapped.Height))+px(8))};
+            }
+        }
+        ReleaseDC(hwnd,badgeDC);
+    }
+    const auto badgeFlow=lumiere_permissions_ui::layout(sizes,L.permissionBadges.size(),
+        badgeWidth,px(8),px(6));
+    for (std::size_t i=0;i<L.permissionBadges.size();++i) {
+        const auto box=badgeFlow.boxes[i];
+        const int bx=padX+px(16)+box.x,by=y+px(38)+box.y;
+        L.permissionBadges[i].frame={bx,by,bx+box.w,by+box.h};
+    }
+    const int panel3H=max(px(222),px(130)+px(38)+badgeFlow.height+px(8));
     L.frame3.left = padX; L.frame3.top = y; L.frame3.right = contentRight; L.frame3.bottom = y + panel3H;
     L.panel3 = L.frame3;
+    L.themeLabel = {L.panel3.left + px(16), L.panel3.bottom - px(130),
+                    L.panel3.right - px(252), L.panel3.bottom - px(102)};
+    L.themeList = {L.panel3.right - px(236), L.panel3.bottom - px(132),
+                   L.panel3.right - px(16), L.panel3.bottom - px(132) + px(220)};
     L.interfaceLanguageLabel = {L.panel3.left + px(16), L.panel3.bottom - px(94),
                                 L.panel3.right - px(252), L.panel3.bottom - px(66)};
     L.interfaceLanguageList = {L.panel3.right - px(236), L.panel3.bottom - px(96),
@@ -4815,6 +5576,7 @@ void relayoutSettings(UiEngine* e) {
         e->settingsLocalEngineLabel, e->settingsLocalEngine,
         e->settingsPolicyLabel, e->settingsPolicyCombo, e->settingsSpeechLabel, e->settingsSpeechLanguage,
         e->settingsInterfaceLabel, e->settingsInterfaceLanguage, e->settingsInterfacePending,
+        e->settingsThemeLabel, e->settingsTheme, e->settingsReplySizeLabel, e->settingsReplySize,
         e->settingsSapiVoiceLabel,e->settingsSapiVoice,e->settingsSttEnabled, e->settingsSilent,
         e->settingsBrowserHistory, e->settingsLowersSound, e->settingsUpdateStatus,
         e->settingsGoModelsButton, GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
@@ -4871,6 +5633,10 @@ void relayoutSettings(UiEngine* e) {
         L.panel3.right-S(hwnd,16), L.panel3.bottom-S(hwnd,6)});
     move(e->settingsSpeechLabel, L.speechLanguageLabel);
     move(e->settingsSpeechLanguage, L.speechLanguageList);
+    move(e->settingsThemeLabel, L.themeLabel);
+    move(e->settingsTheme, L.themeList);
+    move(e->settingsReplySizeLabel,L.replySizeLabel);
+    move(e->settingsReplySize,L.replySizeList);
     move(e->settingsInterfaceLabel, L.interfaceLanguageLabel);
     move(e->settingsInterfaceLanguage, L.interfaceLanguageList);
     move(e->settingsInterfacePending, L.interfaceLanguagePending);
@@ -4879,8 +5645,12 @@ void relayoutSettings(UiEngine* e) {
     if(e->settingsSapiVoice) SendMessageW(e->settingsSapiVoice,CB_SETDROPPEDWIDTH,S(hwnd,360),0);
     move(e->settingsAzureVoice, L.listAzureVoice);
     if (e->settingsAzureVoice) SendMessageW(e->settingsAzureVoice, CB_SETDROPPEDWIDTH, S(hwnd, 220), 0);
-    move(e->settingsLocalEngineLabel,{L.rowStt.left,L.rowStt.top+S(hwnd,2),L.boxSttModel.left-S(hwnd,4),L.rowStt.bottom});
-    move(e->settingsLocalEngine,{L.boxSttModel.left,L.boxSttModel.top,L.swStt.right,L.boxSttModel.top+S(hwnd,130)});
+    // Preserve a readable label while allowing the longer paired model name.
+    const int localEngineLeft=min(L.boxSttModel.left,
+        max(L.rowStt.left+S(hwnd,180),L.swStt.right-S(hwnd,330)));
+    move(e->settingsLocalEngineLabel,{L.rowStt.left,L.rowStt.top+S(hwnd,2),localEngineLeft-S(hwnd,4),L.rowStt.bottom});
+    move(e->settingsLocalEngine,{localEngineLeft,L.boxSttModel.top,L.swStt.right,L.boxSttModel.top+S(hwnd,130)});
+    if (e->settingsLocalEngine) SendMessageW(e->settingsLocalEngine,CB_SETDROPPEDWIDTH,S(hwnd,400),0);
     move(e->settingsWhisperModel, L.listWhisperModel);
     if (e->settingsWhisperModel) SendMessageW(e->settingsWhisperModel, CB_SETDROPPEDWIDTH, S(hwnd, 240), 0);
     for (auto& box : e->inputBoxes) {
@@ -4955,7 +5725,12 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     std::unique_ptr<Font> fBody = fontFromHfont(e->setFontBody);
     std::unique_ptr<Font> fSmall = fontFromHfont(e->setFontSmall);
 
-    SolidBrush bgBrush(Color(255, GetRValue(coss::kBg), GetGValue(coss::kBg), GetBValue(coss::kBg)));
+    const auto& theme = activeTheme(e);
+    auto themeBrush=[&](lumiere_themes::Rgb c,int systemColor=COLOR_WINDOWTEXT) {
+        const COLORREF rgb=e->contrastPill ? GetSysColor(systemColor) : static_cast<COLORREF>(c.colorRef());
+        return SolidBrush(colorFromRgb(rgb));
+    };
+    SolidBrush bgBrush = themeBrush(theme.background,COLOR_WINDOW);
     g.FillRectangle(&bgBrush, 0, 0, L.clientW, e->settingsViewportH);
     // Content is painted in content coordinates, scrolled into the
     // viewport; the footer band is painted afterwards, untranslated.
@@ -4968,10 +5743,10 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     }
     if (!fTitle || !fHeading || !fLabel || !fBody || !fSmall) return;
 
-    SolidBrush fgBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-    SolidBrush secondaryBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-    SolidBrush mutedBrush(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)));
-    SolidBrush subtleBrush(Color(255, GetRValue(coss::kSubtleFg), GetGValue(coss::kSubtleFg), GetBValue(coss::kSubtleFg)));
+    SolidBrush fgBrush = themeBrush(theme.foreground);
+    SolidBrush secondaryBrush = themeBrush(theme.secondary);
+    SolidBrush mutedBrush = themeBrush(theme.secondary);
+    SolidBrush subtleBrush = themeBrush(theme.secondary);
 
     StringFormat leftFmt;
     leftFmt.SetLineAlignment(StringAlignmentCenter);
@@ -4998,7 +5773,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                    static_cast<REAL>(frame.right - frame.left), static_cast<REAL>(frame.bottom - frame.top));
         GraphicsPath fp;
         roundRectPath(fp, frRc, fr);
-        SolidBrush fb(Color(255, GetRValue(coss::kFrameBg), GetGValue(coss::kFrameBg), GetBValue(coss::kFrameBg)));
+        SolidBrush fb = themeBrush(theme.background,COLOR_WINDOW);
         g.FillPath(&fb, &fp);
         Pen fpen(coss::kFrameBorder, 1.0f);
         g.DrawPath(&fpen, &fp);
@@ -5007,13 +5782,13 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                  static_cast<REAL>(panel.right - panel.left), static_cast<REAL>(panel.bottom - panel.top));
         GraphicsPath pp;
         roundRectPath(pp, pn, px(11));
-        SolidBrush pb(Color(255, GetRValue(coss::kCardBg), GetGValue(coss::kCardBg), GetBValue(coss::kCardBg)));
+        SolidBrush pb = themeBrush(theme.surface,COLOR_WINDOW);
         g.FillPath(&pb, &pp);
         Pen ppen(coss::kPanelBorder, 1.0f);
         g.DrawPath(&ppen, &pp);
         REAL headingRight = static_cast<REAL>(frame.left + px(16));
         if (heading) {
-            SolidBrush hb(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
+            SolidBrush hb = themeBrush(theme.secondary);
             const SizeF hs = measureText(g, heading, *fHeading, px(320));
             headingRight += hs.Width + px(12);
             g.DrawString(heading, -1, fHeading.get(),
@@ -5027,7 +5802,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
             rf.SetLineAlignment(StringAlignmentCenter);
             rf.SetFormatFlags(StringFormatFlagsNoWrap);
             rf.SetTrimming(StringTrimmingEllipsisCharacter);
-            SolidBrush hb2(Color(255, GetRValue(coss::kSubtleFg), GetGValue(coss::kSubtleFg), GetBValue(coss::kSubtleFg)));
+            SolidBrush hb2 = themeBrush(theme.secondary);
             RectF hr(headingRight, static_cast<REAL>(frame.top + px(4)),
                      static_cast<REAL>(frame.right - px(16)) - headingRight, px(26));
             if (hr.Width > px(40)) g.DrawString(hint, -1, fSmall.get(), hr, &rf, &hb2);
@@ -5043,7 +5818,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                  static_cast<REAL>(L.panel3.right - L.panel3.left), static_cast<REAL>(L.panel3.bottom - L.panel3.top));
         GraphicsPath pp;
         roundRectPath(pp, pn, px(11));
-        SolidBrush pb(Color(255, GetRValue(coss::kCardBg), GetGValue(coss::kCardBg), GetBValue(coss::kCardBg)));
+        SolidBrush pb = themeBrush(theme.surface,COLOR_WINDOW);
         g.FillPath(&pb, &pp);
         Pen ppen(coss::kPanelBorder, 1.0f);
         g.DrawPath(&ppen, &pp);
@@ -5065,76 +5840,23 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      RectF(hwX, static_cast<REAL>(iy - px(1)), availW, px(18)), &hwFmt,
                      &secondaryBrush);
 
-        // Permissions badges row.
-        struct PermBadge { std::wstring label; COLORREF dot; Color fill; Color border; Color text; };
-        std::vector<PermBadge> badges;
-        auto parsePerms = [&](const std::string& utf8) {
-            std::wstring w = wideFromUtf8(utf8);
-            // Split on commas.
-            size_t start = 0;
-            while (start <= w.size()) {
-                size_t comma = w.find(L',', start);
-                std::wstring part = w.substr(start, comma == std::wstring::npos ? std::wstring::npos : comma - start);
-                // Trim.
-                size_t b = part.find_first_not_of(L" \t");
-                size_t en = part.find_last_not_of(L" \t");
-                if (b != std::wstring::npos) part = part.substr(b, en - b + 1);
-                size_t colon = part.find(L':');
-                if (colon != std::wstring::npos) {
-                    std::wstring key = part.substr(0, colon);
-                    std::wstring val = part.substr(colon + 1);
-                    size_t vb = val.find_first_not_of(L" \t");
-                    size_t ve = val.find_last_not_of(L" \t");
-                    if (vb != std::wstring::npos) val = val.substr(vb, ve - vb + 1);
-                    for (auto& c : val) c = static_cast<wchar_t>(towlower(c));
-                    std::wstring label;
-                    if (key == L"screenRecording") label = uiText("7d734436d5f0d6d0");
-                    else if (key == L"accessibility") label = uiText("337d8f8e868ff944");
-                    else if (key == L"microphone") label = uiText("39aa7e5f1a46a860");
-                    else if (key == L"speechRecognition") label = uiText("c9566ca43bdcc78f");
-                    else if (key == L"inputMonitoring") label = uiText("b40b2944d0e8d52f");
-                    else continue;
-                    COLORREF dot = coss::kSubtleFg;
-                    Color fill = Color(30, 113, 113, 122);
-                    Color bord = Color(72, 113, 113, 122);
-                    Color txt = Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg));
-                    if (val == L"granted") {
-                        dot = coss::kSuccessDot;
-                        fill = coss::kSuccessBadgeFill;
-                        bord = coss::kSuccessBadgeBorder;
-                        txt = Color(255, GetRValue(coss::kSuccessText), GetGValue(coss::kSuccessText), GetBValue(coss::kSuccessText));
-                    } else if (val == L"denied") {
-                        dot = coss::kDestructiveDot;
-                        fill = coss::kDestructiveBadgeFill;
-                        bord = coss::kDestructiveBadgeBorder;
-                        txt = Color(255, GetRValue(coss::kDestructiveText), GetGValue(coss::kDestructiveText), GetBValue(coss::kDestructiveText));
-                    } else { // unknown / notDetermined / anything else -> amber
-                        dot = coss::kWarningDot;
-                        fill = coss::kWarningBadgeFill;
-                        bord = coss::kWarningBadgeBorder;
-                        txt = Color(255, GetRValue(coss::kWarningText), GetGValue(coss::kWarningText), GetBValue(coss::kWarningText));
-                    }
-                    badges.push_back({label, dot, fill, bord, txt});
-                }
-                if (comma == std::wstring::npos) break;
-                start = comma + 1;
+        // A permission state must be readable without discriminating dots.
+        // No permission is read, granted or inferred by this presentation.
+        for (const auto& badge : L.permissionBadges) {
+            const auto colors=lumiere_permissions_ui::colors(theme,badge.status);
+            COLORREF dot=static_cast<COLORREF>(colors.dot.colorRef());
+            Color fill=colorFromRgb(static_cast<COLORREF>(colors.fill.colorRef()));
+            Color border=colorFromRgb(static_cast<COLORREF>(colors.border.colorRef()));
+            Color txt=colorFromRgb(static_cast<COLORREF>(colors.text.colorRef()));
+            if (e->contrastPill) {
+                dot=GetSysColor(COLOR_WINDOWTEXT);
+                fill=colorFromRgb(GetSysColor(COLOR_WINDOW));
+                border=txt=colorFromRgb(dot);
             }
-        };
-        parsePerms(e->settingsPermissionsText);
-
-        REAL bx = static_cast<REAL>(ix);
-        REAL by = static_cast<REAL>(iy + px(26));
-        REAL badgeH = px(22);
-        for (auto& badge : badges) {
-            SizeF ts = measureText(g, badge.label, *fSmall, 400);
-            REAL bw = ts.Width + px(26);
-            if (bx + bw > static_cast<REAL>(L.panel3.right - px(16)) && bx > static_cast<REAL>(ix)) {
-                bx = static_cast<REAL>(ix);
-                by += badgeH + px(6);
-            }
-            drawBadge(g, RectF(bx, by, bw, badgeH), badge.label, *fSmall,
-                      badge.dot, badge.fill, badge.border, badge.text);
-            bx += bw + px(8);
+            const auto& r=badge.frame;
+            drawBadge(g,RectF(static_cast<REAL>(r.left),static_cast<REAL>(r.top),
+                static_cast<REAL>(r.right-r.left),static_cast<REAL>(r.bottom-r.top)),
+                badge.label,*fSmall,dot,fill,border,txt,px(22));
         }
     }
 
@@ -5144,7 +5866,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
         lf.SetLineAlignment(StringAlignmentCenter);
         lf.SetFormatFlags(StringFormatFlagsNoWrap);
         lf.SetTrimming(StringTrimmingEllipsisCharacter);
-        SolidBrush lb(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
+        SolidBrush lb = themeBrush(theme.secondary);
         g.DrawString(text, -1, fLabel.get(),
                      RectF(static_cast<REAL>(rc.left), static_cast<REAL>(rc.top),
                            static_cast<REAL>(rc.right - rc.left), static_cast<REAL>(rc.bottom - rc.top)), &lf, &lb);
@@ -5197,11 +5919,13 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
     const bool azureTtsOn = !e->localOnly && switchOn(e->settingsAzureEnabled);
     const bool azureSttOn = !e->localOnly && switchOn(e->settingsAzureSttEnabled);
     const LRESULT dictationEngine = selectedLocalEngine(e);
-    const bool dictationAvailable = dictationEngine >= 0 && dictationEngine < 3 &&
+    const bool dictationAvailable = dictationEngine >= 0 && dictationEngine < 4 &&
                                     e->localEngineAvailable[dictationEngine];
     const wchar_t* dictationHint = e->localOnly
         ? (dictationEngine < 0
                ? uiText("2a1451c143e29b40")
+               : dictationEngine == 3
+                     ? uiText(dictationAvailable ? "r13.local-engine.regional-dual.description" : "r13.local-engine.regional-dual.description-unavailable")
                : !dictationAvailable
                      ? uiText("b8bb23f6fc1cb325")
                      : dictationEngine == 0
@@ -5222,16 +5946,17 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                  : azureSttOn ? uiText("f8ca0c5439a334c9")
                               : uiText("361f8fac4a172ccb"),330);
     const auto localEngine=selectedLocalEngine(e);
-    const bool localEngineAvailable = localEngine>=0 && localEngine<3 &&
+    const bool localEngineAvailable = localEngine>=0 && localEngine<4 &&
                                       e->localEngineAvailable[localEngine];
     const wchar_t* localEngineHint =
         !e->localOnly ? uiText("a25ce54385fabf05") :
         localEngine<0 ? uiText("2a1451c143e29b40") :
+        localEngine==3 ? uiText(localEngineAvailable ? "r13.local-engine.regional-dual.description" : "r13.local-engine.regional-dual.description-unavailable") :
         !localEngineAvailable ? uiText("b8bb23f6fc1cb325") :
         localEngine==0 ? uiText("abc14b518ace7a70") :
                          uiText("6d20430a36b1a415");
-    drawRowLabel(L.rowWhisperLocal,uiText("2fd8a2eccff01b32"),localEngineHint,330);
-    drawRowLabel(L.rowSilent, uiText("da4f0f5ad5c7c2bf"), uiText("df452bea999d726e"));
+    drawRowLabel(L.rowWhisperLocal,uiText("2fd8a2eccff01b32"),localEngineHint,localEngine==3 ? 0 : 330);
+    drawRowLabel(L.rowSilent, uiText("r11.reply.text"), uiText("r11.reply.switchhelp"));
     drawRowLabel(L.rowLowersSound, uiText("68e10ebfe296695a"), uiText("458298844d28acf9"));
     drawRowLabel(L.rowBrowserHistory, uiText("61337d31f02e25bd"),
                  uiText("96e388b8a2f15ca3"));
@@ -5262,7 +5987,7 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
         Pen bp(bord, 1.0f);
         g.DrawPath(&bp, &ap);
         COLORREF dot = pending ? coss::kMutedFg : ok ? coss::kSuccessDot : coss::kDestructiveDot;
-        COLORREF txt = pending ? coss::kFgSecondary : ok ? coss::kSuccessText : coss::kDestructiveText;
+        COLORREF txt = e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : static_cast<COLORREF>(theme.foreground.colorRef());
         REAL d = px(8);
         SolidBrush db(Color(255, GetRValue(dot), GetGValue(dot), GetBValue(dot)));
         g.FillEllipse(&db, ar.X + px(12), ar.Y + (ar.Height - d) / 2, d, d);
@@ -5350,7 +6075,8 @@ void goModelAction(UiEngine* e) {
         jsonEscape(editTextUtf8(e->settingsBaseURL))+"\",\"apiKey\":\""+jsonEscape(editTextUtf8(e->settingsApiKey))+"\"}";
     SetWindowTextW(e->settingsGoModelsButton,uiText("bd6c5064e0e18fa9"));
     EnableWindow(e->settingsGoModelsButton,FALSE);
-    e->settingsStatusText=uiTextUtf8("3b0a96266ffca1b3");
+    e->settingsStatusCaption=LumiereSettingsCaption::native("3b0a96266ffca1b3");
+    relabelSettingsStatus(e);
     e->settingsStatusOk=2;
     InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
     fireAction(e,14,request.c_str());
@@ -5360,8 +6086,19 @@ void destroySelectPopupIfOpen(UiEngine* e) {
     closeSelectPopup(e);
 }
 
+// Start a new full-Save presentation without leaving the preceding green result
+// visible as its result. Called only for a valid current Settings HWND.
+void clearSaveStatus(UiEngine* e) {
+    e->settingsStatusCaption={};
+    e->settingsStatusText.clear();
+    e->settingsStatusOk=-1;
+    InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
+}
+
 // Shared by button/keyboard/title close and native session revocation.
 void cancelSettingsPresentation(UiEngine* e) {
+    e->saveReceipt.cancel();
+    e->connectionReceipt.cancel();
     e->settingsPresentation.cancel();
     e->settingsRequestOrigin = nullptr;
     e->settingsRequestThread = e->settingsRequestProcess = 0;
@@ -5371,6 +6108,16 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_COMMAND && e) {
         int id = LOWORD(wParam);
+        // Any actual draft edit/new control gesture supersedes an outstanding
+        // connection-test receipt. Does not change the test's transport authority.
+        if (id!=ID_SET_TEST && (HIWORD(wParam)==EN_CHANGE || HIWORD(wParam)==CBN_SELCHANGE ||
+                                HIWORD(wParam)==BN_CLICKED))
+            e->connectionReceipt.cancel();
+        // A later draft/control owns the shared status slot. Locale ACK refreshes
+        // text without emitting a new save or granting a data write.
+        if (id!=ID_SET_SAVE && (HIWORD(wParam)==EN_CHANGE || HIWORD(wParam)==CBN_SELCHANGE ||
+                                HIWORD(wParam)==BN_CLICKED))
+            e->saveReceipt.cancel();
         if ((id == ID_SET_APIKEY || id == ID_SET_BASEURL) && HIWORD(wParam) == EN_CHANGE) {
             invalidateGoModels(e);
             resetVisionConsent(e);
@@ -5388,14 +6135,64 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         if (id==ID_SET_LOCAL_ENGINE && HIWORD(wParam)==CBN_SELCHANGE && e->localOnly &&
             reinterpret_cast<HWND>(lParam)==e->settingsLocalEngine && IsWindowEnabled(e->settingsLocalEngine)) {
+            // A standard combo cannot disable an individual item. The
+            // unavailable pair is informative only; restore the last accepted
+            // row without authorizing any selection or saving a fallback.
+            if (selectedLocalEngine(e)==3 && !e->localEngineAvailable[3]) {
+                SendMessageW(e->settingsLocalEngine,CB_SETCURSEL,e->localEngineAcceptedRow,0);
+                return 0;
+            }
+            e->localEngineAcceptedRow=SendMessageW(e->settingsLocalEngine,CB_GETCURSEL,0,0);
             e->localEngineEdited=true;
             refreshWhisperControls(e);
             InvalidateRect(hwnd,nullptr,TRUE);
             return 0;
         }
+        if (id == ID_SET_SILENT && HIWORD(wParam)==BN_CLICKED && hwnd==e->settingsHwnd &&
+            e->sessionAvailable && e->replyModeRevision && IsWindowVisible(hwnd) &&
+            reinterpret_cast<HWND>(lParam)==e->settingsSilent && IsWindowEnabled(e->settingsSilent) &&
+            GetParent(e->settingsSilent)==hwnd) {
+            fireAction(e,44,e->replyTextOnly ? "voice" : "text"); // output only; no form Save
+            return 0;
+        }
         if (id == ID_SET_SAPI_VOICE && HIWORD(wParam) == CBN_SELCHANGE &&
             reinterpret_cast<HWND>(lParam) == e->settingsSapiVoice) {
             e->settingsSapiChanged=true;
+            return 0;
+        }
+        if(id==ID_SET_REPLY_SIZE&&HIWORD(wParam)==CBN_SELCHANGE&&hwnd==e->settingsHwnd&&
+           reinterpret_cast<HWND>(lParam)==e->settingsReplySize&&IsWindowEnabled(e->settingsReplySize)&&GetParent(e->settingsReplySize)==hwnd){
+            auto row=SendMessageW(e->settingsReplySize,CB_GETCURSEL,0,0);
+            if(!IsWindowVisible(hwnd)||IsIconic(hwnd)||!IsWindowVisible(e->settingsReplySize)||!e->sessionAvailable||
+               e->stopRequested.load()||e->queuedConfirmations.load()||e->reviewHwnd||e->pillState==4||row<0||row>=5||
+               !setPreferredReplySize(e,lumiere_reply_reading::sizeFromRow(static_cast<int>(row))))
+                SendMessageW(e->settingsReplySize,CB_SETCURSEL,lumiere_reply_reading::rowFromSize(e->preferredAnswerTextSize),0);
+            return 0;
+        }
+        if (id == ID_SET_UI_THEME && HIWORD(wParam) == CBN_SELCHANGE &&
+            hwnd == e->settingsHwnd && reinterpret_cast<HWND>(lParam) == e->settingsTheme &&
+            IsWindowEnabled(e->settingsTheme) && GetParent(e->settingsTheme) == hwnd) {
+            const LRESULT sel = SendMessageW(e->settingsTheme, CB_GETCURSEL, 0, 0);
+            // Reject stale/invalid notifications before any write, just like tray appearance changes.
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || !IsWindowVisible(e->settingsTheme) ||
+                e->stopRequested.load() || e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd ||
+                sel==CB_ERR || sel<0 || sel>=lumiere_themes::kThemeCount) {
+                SendMessageW(e->settingsTheme,CB_SETCURSEL,static_cast<WPARAM>(e->uiTheme),0);
+                return 0;
+            }
+            const auto chosen = lumiere_themes::themeFromIndex(static_cast<long long>(sel));
+            if (writeUiTheme(chosen)) {
+                if (e->barTheme!=BarTheme::interfaceTheme && writeBarTheme(BarTheme::interfaceTheme))
+                    e->barTheme=BarTheme::interfaceTheme;
+                e->uiTheme = chosen;  // applies without restart
+                applySettingsOpacity(e);
+                RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+                if (e->pillHwnd && e->pillVisible.load()) renderPill(e);
+                if (e->answerVisible) renderAnswer(e);
+                if (e->invocationHwnd) applyInvocationAppearance(e);
+            } else {
+                SendMessageW(e->settingsTheme, CB_SETCURSEL, static_cast<WPARAM>(e->uiTheme), 0);
+            }
             return 0;
         }
         if (id == ID_SET_INTERFACE_LANGUAGE && HIWORD(wParam) == CBN_SELCHANGE &&
@@ -5442,7 +6239,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         }
         if (HIWORD(wParam) == CBN_CLOSEUP && e->comboRelabelDeferred &&
-            (id == ID_SET_POLICY || id == ID_SET_SAPI_VOICE ||
+            (id == ID_SET_SPEECH_LANGUAGE || id == ID_SET_POLICY || id == ID_SET_SAPI_VOICE ||
              id == ID_SET_LOCAL_ENGINE || id == ID_SET_INTERFACE_LANGUAGE)) {
             e->comboRelabelDeferred = false;
             refreshInterfaceLanguageControls(e);
@@ -5466,21 +6263,46 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             goModelAction(e); return 0;
         }
         if (id == ID_SET_TEST) {
+            if (HIWORD(wParam)!=BN_CLICKED || hwnd!=e->settingsHwnd || !e->sessionAvailable ||
+                !IsWindowVisible(hwnd) || IsIconic(hwnd) || reinterpret_cast<HWND>(lParam)!=e->settingsTestButton ||
+                !IsWindowEnabled(e->settingsTestButton) || GetParent(e->settingsTestButton)!=hwnd) return 0;
+            e->connectionReceipt.cancel();
             if (e->selectedProvider <= 0 || e->selectedProvider >= visibleProviderCount(e)) return 0;
             if (e->selectedProvider < kLocalProviderCount &&
                 editTextUtf8(e->settingsModel).find_first_not_of(" \t\r\n") == std::string::npos) {
-                e->settingsStatusText = uiTextUtf8("a92dac84c0628cd0");
+                e->settingsStatusCaption=LumiereSettingsCaption::native("a92dac84c0628cd0");
+                relabelSettingsStatus(e);
                 e->settingsStatusOk = 0;
                 InvalidateRect(hwnd, nullptr, TRUE);
                 return 0;
             }
-            std::string json = settingsFormJSON(e);
+            // The newer explicit connection test owns this shared status slot;
+            // a still-pending older catalogue response may not repaint it.
+            if (!e->goModelsPending.empty()) invalidateGoModels(e);
+            const auto request=e->connectionReceipt.issue(reinterpret_cast<std::uintptr_t>(hwnd),e->settingsGeneration,e->sessionAvailable);
+            if (!request) return 0;
+            std::string json = std::to_string(request)+":"+settingsFormJSON(e);
             fireAction(e, 11, json.c_str());
             return 0;
         }
         if (id == ID_SET_SAVE) {
+            // Reserve click order before reading native controls. A nested Save
+            // during a Win32 call must win even if this older handler returns last.
+            const auto clickGeneration=e->settingsGeneration;
+            const HWND button=GetDlgItem(hwnd,ID_SET_SAVE);
+            const bool available=hwnd==e->settingsHwnd && e->sessionAvailable && !e->stopRequested.load() &&
+                IsWindowVisible(hwnd) && !IsIconic(hwnd) && button && IsWindowEnabled(button) &&
+                GetParent(button)==hwnd && HIWORD(wParam)==BN_CLICKED && reinterpret_cast<HWND>(lParam)==button;
+            const auto receipt=e->saveReceipt.issue(reinterpret_cast<std::uintptr_t>(hwnd),clickGeneration,
+                available && e->settingsGeneration==clickGeneration);
+            if (receipt) clearSaveStatus(e);
             std::string json = settingsFormJSON(e,true);
             invalidateGoModels(e);
+            if (receipt) {
+                // Add only a canonical, generation-bound paint ID to the existing full form.
+                // No ID still means the identical Save request; only its UI result is withheld.
+                json.insert(1,"\"settingsSavePresentationID\":\""+std::to_string(receipt)+"\",");
+            }
             fireAction(e, 10, json.c_str());
             return 0;
         }
@@ -5532,13 +6354,16 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_ERASEBKGND) {
         return 1;
     }
-    if (msg == WM_CTLCOLORSTATIC && e && e->settingsUpdateStatus &&
-        reinterpret_cast<HWND>(lParam)==e->settingsUpdateStatus) {
+    if (msg == WM_CTLCOLORSTATIC && e && ((e->settingsUpdateStatus &&
+        reinterpret_cast<HWND>(lParam)==e->settingsUpdateStatus) || (e->settingsThemeLabel &&
+        reinterpret_cast<HWND>(lParam)==e->settingsThemeLabel) || (e->settingsReplySizeLabel &&
+        reinterpret_cast<HWND>(lParam)==e->settingsReplySizeLabel) || (e->settingsInterfaceLabel &&
+        reinterpret_cast<HWND>(lParam)==e->settingsInterfaceLabel))) {
         HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : coss::kFgSecondary);
-        SetBkColor(hdc, e->contrastPill ? GetSysColor(COLOR_WINDOW) : coss::kCardBg);
-        static HBRUSH cardBrush = CreateSolidBrush(coss::kCardBg);
-        return reinterpret_cast<LRESULT>(e->contrastPill ? GetSysColorBrush(COLOR_WINDOW) : cardBrush);
+        const COLORREF bg=e->contrastPill ? GetSysColor(COLOR_WINDOW) : static_cast<COLORREF>(activeTheme(e).surface.colorRef());
+        SetTextColor(hdc,e->contrastPill ? GetSysColor(COLOR_WINDOWTEXT) : static_cast<COLORREF>(activeTheme(e).secondary.colorRef()));
+        SetBkColor(hdc,bg); SetDCBrushColor(hdc,bg);
+        return reinterpret_cast<LRESULT>(e->contrastPill ? GetSysColorBrush(COLOR_WINDOW) : GetStockObject(DC_BRUSH));
     }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
         HDC hdc = reinterpret_cast<HDC>(wParam);
@@ -5546,6 +6371,10 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         SetBkColor(hdc, coss::kInputBg);
         static HBRUSH inputBrush = CreateSolidBrush(coss::kInputBg);
         return reinterpret_cast<LRESULT>(inputBrush);
+    }
+    if (e && ((msg==WM_SHOWWINDOW && !wParam) || (msg==WM_SIZE && wParam==SIZE_MINIMIZED) || msg==WM_DESTROY)) {
+        e->connectionReceipt.cancel();
+        e->saveReceipt.cancel();
     }
     if (e && msg==WM_SHOWWINDOW && !wParam) invalidateInterfacePending(e);
     if (e && ((msg==WM_SHOWWINDOW && !wParam) || (msg==WM_SIZE && wParam==SIZE_MINIMIZED) ||
@@ -5610,6 +6439,8 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsInterfaceLabel = nullptr;
             e->settingsInterfaceLanguage = nullptr;
             e->settingsInterfacePending = nullptr;
+            e->settingsThemeLabel = e->settingsTheme = nullptr;
+            e->settingsReplySizeLabel=e->settingsReplySize=nullptr;
             e->settingsLocalEngineLabel=e->settingsLocalEngine=nullptr;
             e->settingsSapiVoiceLabel=e->settingsSapiVoice=nullptr;
             e->settingsSapiChoices.clear(); e->settingsSapiChanged=false;
@@ -5776,11 +6607,12 @@ void createSettingsWindow(UiEngine* e) {
                                                   L.swAzureStt.right - L.swAzureStt.left,
                                                   L.swAzureStt.bottom - L.swAzureStt.top,
                                                   kBtnSwitch, e->setFontEdit, inst);
-    e->settingsSilent = createCossButton(hwnd, uiText("da4f0f5ad5c7c2bf"), ID_SET_SILENT,
+    e->settingsSilent = createCossButton(hwnd, replyModeControlName(e), ID_SET_SILENT,
                                          L.swSilent.left, L.swSilent.top,
                                          L.swSilent.right - L.swSilent.left,
                                          L.swSilent.bottom - L.swSilent.top,
                                          kBtnSwitch, e->setFontEdit, inst);
+    refreshReplyModeControl(e);
     e->settingsBrowserHistory = createCossButton(hwnd, uiText("61337d31f02e25bd"), ID_SET_BROWSER_HISTORY,
                                                  L.swBrowserHistory.left, L.swBrowserHistory.top,
                                                  L.swBrowserHistory.right - L.swBrowserHistory.left,
@@ -5797,10 +6629,10 @@ void createSettingsWindow(UiEngine* e) {
         WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
     e->settingsSpeechLanguage = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
-        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(3016), inst, nullptr);
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(ID_SET_SPEECH_LANGUAGE), inst, nullptr);
     if (e->settingsSpeechLanguage) {
         for (const auto& language : kSpeechChoices)
-            SendMessageW(e->settingsSpeechLanguage, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language.label));
+            SendMessageW(e->settingsSpeechLanguage, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language.nativeIndex >= 0 ? lumiere_interface::kLanguageNames[language.nativeIndex] : uiText(language.displayID)));
         SendMessageW(e->settingsSpeechLanguage, CB_SETCURSEL, 0, 0);
     }
 
@@ -5821,7 +6653,30 @@ void createSettingsWindow(UiEngine* e) {
     }
     e->settingsInterfacePending = CreateWindowExW(0, L"STATIC", L"",
         WS_CHILD | SS_LEFT | SS_NOPREFIX, 0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
+    // Theme selector (Interface): nine themes C-K, applied immediately and
+    // persisted in HKCU Appearance\UiTheme; invalid values fall back safely.
+    e->settingsThemeLabel = CreateWindowExW(0, L"STATIC",
+        lumiere_themes::themeSelectorLabel(lumiere_interface::languageIndex()),
+        WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, hwnd, nullptr, inst, nullptr);
+    e->settingsTheme = CreateWindowExW(0, L"COMBOBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+        0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(ID_SET_UI_THEME), inst, nullptr);
+    if (e->settingsTheme) {
+        for (const auto& t : lumiere_themes::kThemes)
+            SendMessageW(e->settingsTheme, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(lumiere_themes::themeName(t.id, lumiere_interface::languageIndex())));
+        SendMessageW(e->settingsTheme, CB_SETCURSEL, static_cast<WPARAM>(e->uiTheme), 0);
+    }
 
+    e->settingsReplySizeLabel=CreateWindowExW(0,L"STATIC",uiText("r11.reply.size"),
+        WS_CHILD|WS_VISIBLE|SS_LEFT|SS_NOPREFIX,0,0,0,0,hwnd,nullptr,inst,nullptr);
+    e->settingsReplySize=CreateWindowExW(0,L"COMBOBOX",L"",
+        WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST|CBS_HASSTRINGS,
+        0,0,0,0,hwnd,reinterpret_cast<HMENU>(ID_SET_REPLY_SIZE),inst,nullptr);
+    if(e->settingsReplySize){
+        for(int i=0;i<5;i++)SendMessageW(e->settingsReplySize,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(replyFontChoiceLabel(lumiere_reply_reading::sizeFromRow(i))));
+        SendMessageW(e->settingsReplySize,CB_SETCURSEL,lumiere_reply_reading::rowFromSize(e->preferredAnswerTextSize),0);
+    }
     // SAPI is output only and this choice only applies to European Portuguese.
     // The native label and combo remain separate from the recognition switch.
     e->settingsSapiVoiceLabel=CreateWindowExW(0,L"STATIC",uiText("c3121a466523852f"),
@@ -5919,14 +6774,18 @@ constexpr UINT ID_TRAY_HOTKEY_FIRST = 1015;
 constexpr UINT ID_TRAY_BAR_DARK = 1020;
 constexpr UINT ID_TRAY_BAR_SYSTEM = 1021;
 constexpr UINT ID_TRAY_BAR_LIGHT = 1022;
+constexpr UINT ID_TRAY_BAR_INTERFACE = 1023;
 constexpr UINT ID_TRAY_OBJECTIVE = 1060;
+constexpr UINT ID_REPLY_TEXT=1100, ID_REPLY_VOICE=1101, ID_REPLY_HOLD=1102, ID_REPLY_CLOSE=1103,
+               ID_REPLY_UP=1104, ID_REPLY_DOWN=1105, ID_REPLY_SIZE_NORMAL=1106,
+               ID_REPLY_SIZE_LARGE=1107, ID_REPLY_SIZE_VERY_LARGE=1108;
+constexpr UINT ID_REPLY_ADAPTIVE_PANEL=1110, ID_REPLY_BARE_TEXT=1111;
+constexpr UINT ID_REPLY_PREF_FIRST=1112, ID_REPLY_PREF_LAST=1116;
 constexpr UINT ID_TRAY_VETO_UP = 1090, ID_TRAY_VETO_DOWN = 1091, ID_TRAY_REREAD = 1092;
 // Descriptive label localized; chord identity and wire value never change.
 struct ShortcutChoice { UINT mods,vk; const char* labelId; const char* wire; };
 constexpr ShortcutChoice kShortcutChoices[] = {
-    { MOD_CONTROL|MOD_ALT,VK_SPACE,"72e8086f93ea01bb","3,32" },
     { MOD_CONTROL|MOD_SHIFT,VK_SPACE,"58d4eeb0d2e4653a","6,32" },
-    { MOD_CONTROL|MOD_ALT,'L',"d0383f6b9260e04e","3,76" },
     { 0,0,"dd48b98c17506593","0,0" }
 };
 void refreshTrayTip(UiEngine* e) {
@@ -6038,7 +6897,11 @@ void showTrayMenu(UiEngine* e) {
     // The menu pumps messages. Remember identities only, never copy answer text or prompt.
     const std::string scrollTurn = e->objective.scrolling && !e->objective.sealed ? e->objective.turn : std::string{};
     const auto scrollAdmission = e->objective.admission;
+    const auto replyRevision=e->replyModeRevision;
     const auto answerView = e->answerViewVersion;
+    const auto answerMenuSelection=currentReplyMenuSelection(e);
+    ReplyMenuAnchor answerMenuAnchor{};
+    captureReplyMenuAnchor(e,answerMenuSelection,answerMenuAnchor); // before tray takes foreground
     const auto answerUntil = e->answerVisible && e->answerComplete ? e->answerReadUntil : 0;
     const std::string pending = (e->pillVisible.load() && e->pillState == 4) ? e->confirmId : std::string{};
     if (!pending.empty()) {
@@ -6053,8 +6916,53 @@ void showTrayMenu(UiEngine* e) {
         AppendMenuW(menu,MF_STRING,ID_TRAY_VETO_UP,uiText("3eda50cec8d24053"));
         AppendMenuW(menu,MF_STRING,ID_TRAY_VETO_DOWN,uiText("abc1b3742a1371e9"));
     }
-    if (answerView != UINT64_MAX && answerUntil && e->sessionAvailable)
-        AppendMenuW(menu,MF_STRING,ID_TRAY_REREAD,uiText("706d710cbecfe246"));
+    if (answerView != UINT64_MAX && answerUntil && GetTickCount64()<answerUntil && e->sessionAvailable && pending.empty() && !e->queuedConfirmations.load()) {
+        // Only a bound response's actual assembly policy, never a draft or presumed transmission.
+        if (e->answerTurnGeneration && e->answerPolicy)
+            AppendMenuW(menu, MF_STRING|MF_GRAYED,0,
+                e->answerPolicy==1 ? uiText("r11.reply.scope-local") : uiText("r11.reply.scope-configured"));
+        const bool readingAvailable=replyMenuAnchorIsCurrent(e,answerMenuAnchor);
+        const UINT readingFlags=MF_STRING | (readingAvailable ? 0 : MF_GRAYED);
+        AppendMenuW(menu,readingFlags,ID_TRAY_REREAD,uiText("r11.reply.beginning"));
+        AppendMenuW(menu,readingFlags,ID_REPLY_UP,uiText("r11.reply.pageup"));
+        AppendMenuW(menu,readingFlags,ID_REPLY_DOWN,uiText("r11.reply.pagedown"));
+        if (readingAvailable) {
+            if (HMENU sizes=CreatePopupMenu()) {
+                const auto choice=lumiere_reply_reading::validTextSize(e->answerTextSize) ? e->answerTextSize : 0;
+                const bool ready=AppendMenuW(sizes,MF_STRING,ID_REPLY_SIZE_NORMAL,uiText("r11.reply.size-normal")) &&
+                    AppendMenuW(sizes,MF_STRING,ID_REPLY_SIZE_LARGE,uiText("r11.reply.size-large")) &&
+                    AppendMenuW(sizes,MF_STRING,ID_REPLY_SIZE_VERY_LARGE,uiText("r11.reply.size-very-large")) &&
+                    CheckMenuRadioItem(sizes,ID_REPLY_SIZE_NORMAL,ID_REPLY_SIZE_VERY_LARGE,ID_REPLY_SIZE_NORMAL+choice,MF_BYCOMMAND);
+                if (!ready || !AppendMenuW(menu,MF_POPUP|MF_STRING,reinterpret_cast<UINT_PTR>(sizes),uiText("r11.reply.size")))
+                    DestroyMenu(sizes);
+            }
+        }
+        AppendMenuW(menu,readingFlags,ID_REPLY_HOLD,uiText("r11.reply.hold"));
+        AppendMenuW(menu,MF_STRING,ID_REPLY_CLOSE,uiText("r11.reply.close"));
+    }
+    if (HMENU replies=CreatePopupMenu()) {
+        AppendMenuW(replies,MF_STRING,ID_REPLY_TEXT,uiText("r11.reply.text"));
+        AppendMenuW(replies,MF_STRING,ID_REPLY_VOICE,uiText("r11.reply.voice"));
+        if (replyRevision) CheckMenuRadioItem(replies,ID_REPLY_TEXT,ID_REPLY_VOICE,
+            e->replyTextOnly ? ID_REPLY_TEXT : ID_REPLY_VOICE,MF_BYCOMMAND);
+        if (!AppendMenuW(menu,MF_POPUP|MF_STRING|(e->sessionAvailable && replyRevision ? 0 : MF_GRAYED),
+                reinterpret_cast<UINT_PTR>(replies),uiText("r11.reply.mode"))) DestroyMenu(replies);
+    }
+    if(HMENU fontChoices=CreatePopupMenu()){
+        for(int i=0;i<5;i++)AppendMenuW(fontChoices,MF_STRING,ID_REPLY_PREF_FIRST+i,replyFontChoiceLabel(lumiere_reply_reading::sizeFromRow(i)));
+        CheckMenuRadioItem(fontChoices,ID_REPLY_PREF_FIRST,ID_REPLY_PREF_LAST,ID_REPLY_PREF_FIRST+lumiere_reply_reading::rowFromSize(e->preferredAnswerTextSize),MF_BYCOMMAND);
+        if(!AppendMenuW(menu,MF_POPUP|MF_STRING|(e->sessionAvailable&&!e->queuedConfirmations.load()&&!e->reviewHwnd&&e->pillState!=4?0:MF_GRAYED),
+            reinterpret_cast<UINT_PTR>(fontChoices),uiText("r11.reply.size")))DestroyMenu(fontChoices);
+    }
+    if (HMENU backgroundChoices=CreatePopupMenu()) {
+        const int language=lumiere_interface::languageIndex();
+        AppendMenuW(backgroundChoices,MF_STRING,ID_REPLY_ADAPTIVE_PANEL,lumiere_reply_contrast::menuLabel(language,1));
+        AppendMenuW(backgroundChoices,MF_STRING,ID_REPLY_BARE_TEXT,lumiere_reply_contrast::menuLabel(language,2));
+        CheckMenuRadioItem(backgroundChoices,ID_REPLY_ADAPTIVE_PANEL,ID_REPLY_BARE_TEXT,
+            e->replyPresentation==lumiere_reply_contrast::Presentation::bare ? ID_REPLY_BARE_TEXT : ID_REPLY_ADAPTIVE_PANEL,MF_BYCOMMAND);
+        if (!AppendMenuW(menu,MF_POPUP|MF_STRING|(e->sessionAvailable && !e->queuedConfirmations.load() && !e->reviewHwnd && e->pillState!=4 ? 0 : MF_GRAYED),
+                reinterpret_cast<UINT_PTR>(backgroundChoices),lumiere_reply_contrast::menuLabel(language,0))) DestroyMenu(backgroundChoices);
+    }
     AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, uiText("10d7c10f71d9d413"));
     AppendMenuW(menu, MF_STRING, ID_TRAY_PTT_DRAFT, uiText("d7da037a725e634d"));
     AppendMenuW(menu, MF_STRING | (e->showObjective ? MF_CHECKED : 0), ID_TRAY_OBJECTIVE,
@@ -6072,7 +6980,7 @@ void showTrayMenu(UiEngine* e) {
         }
         if (e->hotkeyChangeFailed) {
             AppendMenuW(keys,MF_SEPARATOR,0,nullptr);
-            AppendMenuW(keys,MF_STRING|MF_GRAYED,0,uiText("24b6344056459196"));
+            AppendMenuW(keys,MF_STRING|MF_GRAYED,0,e->hotkeyRetired ? uiText("r9.invoke.retired") : uiText("24b6344056459196"));
         }
         if (!AppendMenuW(menu,MF_POPUP|MF_STRING|(appearanceBusy ? MF_GRAYED : 0),
                 reinterpret_cast<UINT_PTR>(keys),uiText("53d7cfafd435340b"))) DestroyMenu(keys);
@@ -6082,7 +6990,8 @@ void showTrayMenu(UiEngine* e) {
         AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_DARK,uiText("4f363dc8b6050d48"));
         AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_SYSTEM,uiText("5dcd932472733dd0"));
         AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_LIGHT,uiText("51205415924a5673"));
-        CheckMenuRadioItem(appearance,ID_TRAY_BAR_DARK,ID_TRAY_BAR_LIGHT,
+        AppendMenuW(appearance,MF_STRING,ID_TRAY_BAR_INTERFACE,lumiere_themes::themeSelectorLabel(lumiere_interface::languageIndex()));
+        CheckMenuRadioItem(appearance,ID_TRAY_BAR_DARK,ID_TRAY_BAR_INTERFACE,
             ID_TRAY_BAR_DARK+static_cast<UINT>(e->barTheme),MF_BYCOMMAND);
         AppendMenuW(appearance,MF_SEPARATOR,0,nullptr);
         AppendMenuW(appearance,MF_STRING|MF_GRAYED,0,uiText("e046bcea49b55eac"));
@@ -6188,13 +7097,51 @@ void showTrayMenu(UiEngine* e) {
             fireAction(e,43,payload.c_str()); // deny only; cannot create or execute an action
         }
         break;
-    case ID_TRAY_REREAD:
-        if (e->sessionAvailable && e->answerVisible && e->answerComplete && answerUntil &&
-            answerView!=UINT64_MAX && answerView==e->answerViewVersion && answerUntil==e->answerReadUntil && GetTickCount64()<answerUntil && IsWindowVisible(e->answerHwnd)) {
-            e->answerAutoScroll=false; e->answerScroll=0;
-            const size_t ms=(std::min<size_t>)((std::max<size_t>)(wideFromUtf8(e->answerText).size()*60,6000),60000);
-            e->answerReadUntil=GetTickCount64()+ms; SetTimer(e->answerHwnd,IDT_ANSWER_READ,static_cast<UINT>(ms),nullptr);
-            renderAnswer(e); // visual only; no TTS, clipboard, persistence or hidden history
+    case ID_REPLY_SIZE_NORMAL: case ID_REPLY_SIZE_LARGE: case ID_REPLY_SIZE_VERY_LARGE:
+        changeReplyTextSize(e,answerMenuAnchor,cmd-static_cast<int>(ID_REPLY_SIZE_NORMAL));
+        break;
+    case ID_REPLY_PREF_FIRST:case ID_REPLY_PREF_FIRST+1:case ID_REPLY_PREF_FIRST+2:case ID_REPLY_PREF_FIRST+3:case ID_REPLY_PREF_LAST:
+        if(e->sessionAvailable&&menuGeneration==e->settingsPresentation.generation()&&!e->queuedConfirmations.load()&&!e->reviewHwnd&&e->pillState!=4)
+            setPreferredReplySize(e,lumiere_reply_reading::sizeFromRow(cmd-ID_REPLY_PREF_FIRST));
+        break;
+    case ID_REPLY_ADAPTIVE_PANEL: case ID_REPLY_BARE_TEXT:
+        if (e->sessionAvailable && menuGeneration==e->settingsPresentation.generation() &&
+            !e->queuedConfirmations.load() && !e->reviewHwnd && e->pillState!=4) {
+            const auto mode=cmd==ID_REPLY_BARE_TEXT ? lumiere_reply_contrast::Presentation::bare :
+                lumiere_reply_contrast::Presentation::panel;
+            if (writeReplyPresentation(mode)) {
+                e->replyPresentation=mode;
+                if (e->answerVisible && replyMenuAnchorIsCurrent(e,answerMenuAnchor))
+                    renderAnswer(e,{},&answerMenuAnchor);
+            }
+        }
+        break;
+    case ID_REPLY_TEXT: case ID_REPLY_VOICE:
+        if (replyRevision && replyRevision==e->replyModeRevision && e->sessionAvailable &&
+            menuGeneration==e->settingsPresentation.generation())
+            fireAction(e,44,cmd==ID_REPLY_TEXT ? "text" : "voice");
+        break;
+    case ID_REPLY_UP: case ID_REPLY_DOWN: case ID_REPLY_CLOSE: case ID_REPLY_HOLD: case ID_TRAY_REREAD:
+        if (replyMenuSelectionIsCurrent(e,answerMenuSelection)) {
+            if (cmd==ID_REPLY_CLOSE) { e->suppressedAnswerEpoch=e->answerEpoch.load(); hideAnswer(e); break; }
+            if (!replyMenuAnchorIsCurrent(e,answerMenuAnchor)) break;
+            auto anchor=answerMenuAnchor;
+            e->answerAutoScroll=false;
+            if (cmd==ID_REPLY_UP || cmd==ID_REPLY_DOWN) {
+                const int page=max(1,e->answerViewportHeight-S(e->answerHwnd,16));
+                const int limit=max(0,e->answerContentHeight-e->answerViewportHeight);
+                e->answerScroll = cmd==ID_REPLY_UP ? max(0,e->answerScroll-page) :
+                    static_cast<int>((std::min<long long>)(limit,static_cast<long long>(e->answerScroll)+page));
+            } else if (cmd==ID_TRAY_REREAD) { e->answerScroll=0; }
+            const auto deadline=cmd==ID_REPLY_HOLD ? e->answerHardUntil :
+                (std::max<ULONGLONG>)(answerUntil,lumiere_reply_reading::readingEnd(GetTickCount64(),e->answerHardUntil,wideFromUtf8(e->answerText).size()));
+            if (!armReplyTimer(e,deadline)) break;
+            // Only the existing reading gesture changes this one field. Keep
+            // the original HWND/epoch/admission/generation/view/hard deadline.
+            anchor.selection.readUntil=deadline;
+            if (!replyMenuSelectionIsCurrent(e,anchor.selection)) break;
+            if (cmd==ID_REPLY_HOLD) e->answerHeld=true; // only the current explicit gesture
+            renderAnswer(e,{},&anchor); // visual only; no TTS, clipboard, persistence or hidden history
         }
         break;
     case ID_TRAY_OBJECTIVE: e->showObjective = !e->showObjective; refreshObjective(e); break;
@@ -6227,6 +7174,7 @@ void showTrayMenu(UiEngine* e) {
     case ID_TRAY_BAR_DARK: changeBarTheme(e,BarTheme::dark); break;
     case ID_TRAY_BAR_SYSTEM: changeBarTheme(e,BarTheme::system); break;
     case ID_TRAY_BAR_LIGHT: changeBarTheme(e,BarTheme::light); break;
+    case ID_TRAY_BAR_INTERFACE: changeBarTheme(e,BarTheme::interfaceTheme); break;
     case ID_TRAY_GLASS_ORIGINAL: changeGlassDensity(e,GlassDensity::original); break;
     case ID_TRAY_GLASS_DENSE: changeGlassDensity(e,GlassDensity::dense); break;
     case ID_TRAY_GLASS_OPAQUE: changeGlassDensity(e,GlassDensity::opaque); break;
@@ -6245,13 +7193,14 @@ void showTrayMenu(UiEngine* e) {
 // defence in depth against our SendInput path, not proof of a human identity.
 // Unknown, system and ordinary injected messages cannot approve. Do not gate
 // refusal or Stop behind the source check.
-bool approvalMessageSourceAllowed(bool pointer) {
+bool approvalMessageSourceAllowed(bool pointer, int* physicalDevice) {
     INPUT_MESSAGE_SOURCE source{};
     if (!GetCurrentInputMessageSource(&source) || source.originId != IMO_HARDWARE) return false;
     // Match the WindowsInputDriver default marker even if the source is
     // misclassified (the driver uses UInt(truncatingIfNeeded: ...) on 32 bit).
     constexpr ULONG_PTR agentInputMarker = static_cast<ULONG_PTR>(0x4C554D4945524501ULL);
     if (static_cast<ULONG_PTR>(GetMessageExtraInfo()) == agentInputMarker) return false;
+    if (physicalDevice) *physicalDevice=static_cast<int>(source.deviceType);
     if (!pointer) return source.deviceType == IMDT_KEYBOARD;
     return source.deviceType == IMDT_MOUSE || source.deviceType == IMDT_TOUCH ||
            source.deviceType == IMDT_PEN || source.deviceType == IMDT_TOUCHPAD;
@@ -6732,6 +7681,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSEMOVE: {
         if (!e || !e->pillVisible.load()) break;
         int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+        e->pillGesture.track(x,y);
         int hit = 0;
         {
             std::lock_guard<std::mutex> lock(e->pillRectMutex);
@@ -6751,6 +7701,7 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSELEAVE:
+        if (e) e->pillGesture.cancel();
         if (e && e->pillVisible.load() && e->pillHoverButton != 0) {
             e->pillHoverButton = 0;
             renderPill(e);
@@ -6762,28 +7713,66 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return TRUE;
         }
         break;
-    case WM_LBUTTONDOWN: {
-        if (!e || !e->pillVisible.load()) break;
-        int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam), action = 0;
-        {
-            std::lock_guard<std::mutex> lock(e->pillRectMutex);
-            auto inside = [&](const RECT& rc) {
-                return rc.left > 0 && x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
-            };
-            if (e->pillState == 4 && !e->confirmId.empty()) {
-                if (inside(e->pillApproveRectLocal)) action = 2;
-                else if (inside(e->pillDenyRectLocal)) action = 3;
-            } else if (inside(e->pillStopRectLocal)) action = 1;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP: {
+        if (!e) break;
+        const int x=GET_X_LPARAM(lParam), y=GET_Y_LPARAM(lParam);
+        const bool down=msg==WM_LBUTTONDOWN;
+        if (down && e->pillVisible.load() && e->pillState!=4) {
+            // Stop interrupts on press, independently of confirmation/capture/approval.
+            if (pillBox(e->pillStopRectLocal).contains(x,y)) fireAction(e,1,"");
+            else if (e->pillHolding) hidePill(e);
+            return 0;
         }
-        // Remove the current controls before routing a decision; queued double
-        // clicks cannot repeat that decision. The absolute deadline is rechecked.
-        if (action == 2 && !approvalMessageSourceAllowed(true)) return 0;
-        if (action == 2 || action == 3) finishPillDecision(e, action);
-        else if (action == 1) fireAction(e, 1, "");
-        else if (e->pillHolding) hidePill(e);
+        RECT actual{}; int device=0;
+        const bool live=e->pillVisible.load() && IsWindowVisible(hwnd) && e->sessionAvailable &&
+            !e->queuedConfirmations.load() && e->pillState==4 && !e->confirmId.empty() &&
+            e->confirmDeadline && GetTickCount64()<e->confirmDeadline && GetWindowRect(hwnd,&actual) &&
+            e->pillGesture.matchesBounds(pillBox(actual));
+        if (!approvalMessageSourceAllowed(true,&device)) device=0; // the helper gates approval, not refusal
+        // Capture routes button-up to us even if another window has covered the button.
+        // This layered pill has no child controls; require its actual surfaced HWND for approval.
+        POINT screen{x,y};
+        const bool surfaceOwned=live && ClientToScreen(hwnd,&screen) && WindowFromPoint(screen)==hwnd;
+        const DWORD stamp=static_cast<DWORD>(GetMessageTime());
+        if (down) {
+            const HWND owner=GetCapture();
+            if (live && (!owner || owner==hwnd) && e->pillGesture.begin(e->confirmId,x,y,device,surfaceOwned,stamp)) {
+                SetCapture(hwnd);
+                if (GetCapture()!=hwnd) e->pillGesture.cancel();
+                // Capture notification is synchronous and may have invalidated this generation.
+                else if (!e->pillGesture.armed()) ReleaseCapture();
+            } else e->pillGesture.cancel();
+        } else {
+            const bool captured=GetCapture()==hwnd;
+            const int action=(live && captured) ? e->pillGesture.finish(e->confirmId,x,y,device,surfaceOwned,stamp) : 0;
+            e->pillGesture.cancel();
+            // The keyed decision is consumed before any reentrant capture change.
+            // hidePill releases the capture only after this call snapshots the ID.
+            if (action) finishPillDecision(e,action);
+            else if (captured) ReleaseCapture();
+        }
         return 0;
     }
+    case WM_WINDOWPOSCHANGED:
+        if (e && e->pillVisible.load()) {
+            RECT actual{};
+            if (!GetWindowRect(hwnd,&actual) || !e->pillGesture.matchesBounds(pillBox(actual)))
+                invalidatePillPresentation(e);
+        }
+        break;
+    case WM_SHOWWINDOW:
+        if (e && !wParam) invalidatePillPresentation(e);
+        break;
+    case WM_CAPTURECHANGED:
+        if (e) e->pillGesture.cancel();
+        break;
+    case WM_CANCELMODE:
+    case WM_KILLFOCUS:
+        if (e) invalidatePillPresentation(e);
+        break;
     case WM_DPICHANGED:
+        if (e) invalidatePillPresentation(e);
         // Recompute after Win32 finishes the monitor transition; never publish
         // a nested bitmap while UpdateLayeredWindow is still moving the HWND.
         if (e) postCommand(e, [e] { if (e->pillVisible.load()) renderPill(e); });
@@ -6820,15 +7809,34 @@ LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     if (!e) return DefWindowProcW(hwnd, msg, wParam, lParam);
     switch (msg) {
+    case WM_DPICHANGED:
+        // A layered-window position change can reenter this callback.
+        // Recompute after the move; never use its suggested activating resize.
+        postCommand(e,[e] { if (e->answerVisible && e->sessionAvailable) renderAnswer(e); });
+        return 0;
+    case WM_GETTEXTLENGTH:
+    case WM_GETTEXT: {
+        // On-demand inspection of the currently visible, redacted answer only;
+        // never put private text in a stored window title or a history. No focus
+        // change, unsolicited speech, clipboard or synthetic key is involved.
+        const bool available=replyInspectionIsCurrent(e,hwnd);
+        const auto text=available ? wideFromUtf8(e->answerText) : std::wstring{};
+        if (msg==WM_GETTEXTLENGTH) return static_cast<LRESULT>(text.size());
+        if (!lParam || !wParam) return 0;
+        const auto count=lumiere_reply_reading::textCopyLength(text.data(),text.size(),static_cast<size_t>(wParam));
+        auto* dest=reinterpret_cast<wchar_t*>(lParam);
+        if (count) std::copy_n(text.data(),count,dest);
+        dest[count]=L'\0'; return static_cast<LRESULT>(count);
+    }
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
         // While it is being written the next words would only bring it back.
-        if (e->answerComplete) hideAnswer(e);
+        if (e->answerComplete) { e->suppressedAnswerEpoch=e->answerEpoch.load(); hideAnswer(e); }
         return 0;
     case WM_MOUSEWHEEL: {
-        if (!e->answerVisible) return 0;
+        if (!replyCanRender(e)) return 0;
         e->answerAutoScroll = false;
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         int line = max(1, S(hwnd, 24));
@@ -6840,14 +7848,16 @@ LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_TIMER:
         if (wParam == IDT_ANSWER_READ) {
-            if (e->answerComplete && e->answerReadUntil && GetTickCount64() >= e->answerReadUntil) hideAnswer(e);
+            if (e->answerReadUntil && GetTickCount64() >= e->answerReadUntil) {
+                e->suppressedAnswerEpoch=e->answerEpoch.load(); hideAnswer(e);
+            }
             return 0;
         }
         break;
     case WM_DESTROY:
         if (e->answerHwnd == hwnd) {
             e->answerHwnd = nullptr;
-            e->answerShown.store(false);
+            hideAnswer(e); // do not retain an inaccessible view or stale hit bounds
         }
         return 0;
     }
@@ -6903,13 +7913,15 @@ void setSessionAvailable(UiEngine* e, bool available) {
     const bool changed = !e->sessionAvailabilityKnown || e->sessionAvailable != available;
     e->sessionAvailabilityKnown = true;
     e->sessionAvailable = available;
-    if (!available) { e->guideOrigin = {}; cancelSettingsPresentation(e); }
+    if (!available) { e->replyLatency.reset(); e->guideOrigin = {}; cancelSettingsPresentation(e); }
     // Fence the Swift session first. A pending question must be revoked as
     // cancelled, not interpreted as a person's decline while their session
     // is going away; any later native denial is an obsolete request ID.
     if (changed) fireAction(e, 16, available ? "1" : "0");
     if (!available) {
         fenceObjective(e);
+        // Even if no Swift subscriber is alive, don't keep a reply through lock/unlock.
+        retireReplyPresentation(e);
         if (e->pillState != 4 && e->pillVisible.load()) hidePill(e);
         if (e->pttWindow) DestroyWindow(e->pttWindow);
         closeMicrophoneWindow(e);
@@ -7027,6 +8039,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DISPLAYCHANGE:
     case WM_DWMCOMPOSITIONCHANGED:
         if (e) {
+            invalidatePillPresentation(e);
             readVisualPreferences(e);
             applySettingsOpacity(e);
             if (e->invocationShown) {
@@ -7122,7 +8135,8 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_HOTKEY:
-        if (e && !e->stopRequested.load() && !e->hotkeyDisabled &&
+        if (e && e->sessionAvailable && !e->stopRequested.load() && !e->hotkeyDisabled &&
+            !(GetAsyncKeyState(VK_RMENU) & 0x8000) &&
             matchesRegisteredHotkey(e->registeredHotkeyMods,e->registeredHotkeyVk,wParam,lParam)) {
             if (e->pillState == 4) showConfirmationReview(e);
             else fireAction(e, 4, "");
@@ -7268,10 +8282,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     }
 
     if (e->enableShell) {
-        if (RegisterHotKey(hostWindow(e), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE)) {
-            e->registeredHotkeyMods = MOD_CONTROL | MOD_ALT;
-            e->registeredHotkeyVk = VK_SPACE;
-        }
+        // A Ctrl+Alt registration consumes AltGr input before WM_HOTKEY. Start with the tray.
+        e->hotkeyDisabled=true;
         e->taskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
         restoreTrayIcon(e);
         createInvocationBar(e);
@@ -7432,6 +8444,7 @@ void* lumiere_win_ui_start(int enable_shell, lumiere_win_ui_action_callback call
 void lumiere_win_ui_stop(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
+    e->replyLatency.reset();
     {
         // Revoke first: a concurrent ACK export either retained before this
         // point or observes the engine as gone and no-ops.
@@ -7439,10 +8452,12 @@ void lumiere_win_ui_stop(void* handle) {
         g_engineRegistry.erase(e);
     }
     requestStop(e);
+    e->replyLatency.reset();
     releaseEngine(e); // destruction is possible only when the UI thread has also returned from callbacks
 }
 
-static void showOverlayState(UiEngine* e, int state_code, const std::string& title, const std::string& detail) {
+static void showOverlayState(UiEngine* e, int state_code, const std::string& title, const std::string& detail,
+                             std::uint64_t replyAdmission=0) {
         // A generic status (even success) cannot dismiss a person's pending decision.
         if (state_code < 0 || state_code > 8 || state_code == 4 ||
             (e->pillState == 4 && e->pillVisible.load()) || (state_code == 0 && e->pillHolding)) return;
@@ -7458,6 +8473,7 @@ static void showOverlayState(UiEngine* e, int state_code, const std::string& tit
         // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
         e->pillHolding = state_code == 8 || (!detail.empty() && (state_code == 6 || state_code == 7));
         e->pillState = state_code;
+        e->pillReplyAdmission=replyAdmission;
         e->pillTitle = title;
         e->pillDetail = detail;
         if (e->pillHwnd) {
@@ -7497,10 +8513,34 @@ void lumiere_win_ui_objective_progress(void* handle, int phase, const char* turn
 void lumiere_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
     auto* e = static_cast<UiEngine*>(handle);
     if (!e || state_code == 8) return; // caller has no admission or turn identity
-    postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
+    const auto epoch=e->answerEpoch.load();
+    postCommand(e, [e, epoch, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
                     detail = std::string(detail_utf8 ? detail_utf8 : "")] {
+        if (!e->sessionAvailable || e->stopRequested.load() || epoch!=e->answerEpoch.load()) return;
         showOverlayState(e, state_code, title, detail);
     });
+}
+
+// A managed reply's ordinary status and notices use its exact presentation
+// scope. Idle, explicit Stop and confirmations still have their original paths.
+void lumiere_win_ui_overlay_turn_state(void* handle, int state_code, const char* detail_utf8,
+                                       unsigned long long admission, unsigned long long generation) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (!e || !admission || !generation || state_code==0 || state_code==4 || state_code==8) return;
+    const auto epoch=e->answerEpoch.load();
+    postCommand(e,[e,epoch,state_code,admission,generation,detail=std::string(detail_utf8 ? detail_utf8 : "")] {
+        if (!e->sessionAvailable || e->stopRequested.load() || e->queuedConfirmations.load() ||
+            epoch!=e->answerEpoch.load() || !e->answerOpen || admission!=e->answerAdmission.load() ||
+            generation!=e->answerTurnGeneration) return;
+        showOverlayState(e,state_code,"",detail,admission);
+    });
+}
+
+// Thread-safe read-only gate for reply audio. It returns no screen/model
+// information and cannot construct a native/Swift task or affect a decision.
+int lumiere_win_ui_reply_ticket_current(void* handle,unsigned long long admission) {
+    auto* e=static_cast<UiEngine*>(handle);
+    return e && admission && !e->stopRequested.load() && e->answerAdmission.load()==admission ? 1 : 0;
 }
 
 void lumiere_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8) {
@@ -7508,6 +8548,7 @@ void lumiere_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8) {
     if (!e) return;
     postCommand(e, [e, hint = std::string(hint_utf8 ? hint_utf8 : "")] {
         if (e->pillState != 4 || !e->pillVisible.load()) return;
+        if (e->confirmHint != hint) invalidatePillPresentation(e);
         e->confirmHint = hint;
         if (renderPill(e)) updateConfirmationReview(e);
     });
@@ -7518,34 +8559,106 @@ void lumiere_win_ui_overlay_confirm_invitation(void* handle, const char* invitat
     if (!e) return;
     postCommand(e, [e, invitation = std::string(invitation_utf8 ? invitation_utf8 : "")] {
         if (e->pillState != 4 || !e->pillVisible.load()) return;
+        if (e->confirmInvitation != invitation) invalidatePillPresentation(e);
         e->confirmInvitation = invitation;
         if (renderPill(e)) updateConfirmationReview(e);
     });
 }
 
-void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete) {
+// Managed turn, also used to advance a follow-up within the same explicit voice gesture.
+void lumiere_win_ui_bind_reply_turn(void* handle, unsigned long long admission, unsigned long long generation, int policy) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (!e || !admission || !generation || policy<0 || policy>2) return;
+    postCommand(e,[e,admission,generation,policy] {
+        if (!e->sessionAvailable || e->stopRequested.load() || !e->answerOpen || admission!=e->answerAdmission ||
+            generation<=e->answerTurnGeneration) return;
+        e->replyLatency.closeControl(); // a managed generation is no longer a local control ticket
+        retireManagedVisual(e); // exact new managed generation supersedes its predecessor
+        hideAnswer(e); // no older question/stream retained under the new turn
+        clearScopedPillText(e);
+        e->suppressedAnswerEpoch=0;
+        e->answerTurnGeneration=generation;
+        e->answerPolicy=policy;
+    });
+}
+
+void lumiere_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete, unsigned long long admission,
+                                   unsigned long long generation) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, text = std::string(text_utf8 ? text_utf8 : ""), is_complete] {
-        // A question on the screen is never covered.
-        if (!e->answerHwnd || text.empty() || (e->pillState == 4 && e->pillVisible.load())) return;
+    const auto epoch=e->answerEpoch.load();
+    // Do not clock the local diagnostic's own panel; disabled submission reads no clock.
+    const auto stamp=(admission && generation) ? e->replyLatency.submission(replyLatencyCounter) :
+        lumiere_reply_latency::Probe::Stamp{};
+    postCommand(e, [e, epoch, admission, generation, stamp, text = std::string(text_utf8 ? text_utf8 : ""), is_complete] {
+        // The native gesture is authoritative even when its Swift task has yet to run.
+        // Zero cannot borrow a new explicit gesture. Generation zero is reserved
+        // for local, ticketed presentations with no managed coordinator.
+        if (e->enableShell && (!e->answerOpen || !admission || admission!=e->answerAdmission ||
+                                generation!=e->answerTurnGeneration)) return;
+        if (!e->answerHwnd || text.empty() || !e->sessionAvailable || e->stopRequested.load() ||
+            e->queuedConfirmations.load() || e->pillState==4 || epoch==UINT64_MAX ||
+            epoch!=e->answerEpoch.load() || e->suppressedAnswerEpoch==epoch) return;
         closeTrainingPreview(e);
+        const auto now=GetTickCount64();
+        // A delayed final/preview must not renew an already expired reading
+        // deadline just because Windows has not dispatched its timer yet.
+        if (e->answerVisible && replyPresentationLease(e,now)!=lumiere_reply_reading::Lease::current) {
+            replyCanRender(e); return;
+        }
+        if (!e->answerVisible) {
+            e->readingMonitor=nullptr;
+            e->answerHardUntil=lumiere_reply_reading::hardEnd(now); e->answerAutoScroll=true; e->answerHeld=false; e->answerTextSize=e->preferredAnswerTextSize;
+        }
+        if (e->answerHardUntil<=now) { e->suppressedAnswerEpoch=epoch; hideAnswer(e); return; }
+        const auto measured=e->enableShell && epoch==e->answerEpoch.load() && e->answerOpen &&
+            admission==e->answerAdmission.load() && generation==e->answerTurnGeneration ?
+            e->replyLatency.accept(stamp,admission,generation) : lumiere_reply_latency::Probe::Attempt{};
+        // Old pixels can remain visible until the next compositor hand-off.
+        // Never expose their successor's buffered text before its own commit.
+        e->answerExposedViewVersion=0;
         if (e->answerViewVersion != UINT64_MAX) ++e->answerViewVersion;
         e->answerText = text;
         e->answerComplete = is_complete != 0;
         e->answerVisible = true;
-        if (is_complete) {
-            e->answerAutoScroll = false;
-            size_t readMs = (std::min<size_t>)((std::max<size_t>)(wideFromUtf8(text).size() * 60, 6000), 60000);
-            e->answerReadUntil = GetTickCount64() + readMs;
-            SetTimer(e->answerHwnd, IDT_ANSWER_READ, static_cast<UINT>(readMs), nullptr);
-        } else {
-            e->answerAutoScroll = true;
-            e->answerReadUntil = 0;
-            KillTimer(e->answerHwnd, IDT_ANSWER_READ);
-        }
-        renderAnswer(e);
+        if (is_complete && e->answerAutoScroll) { e->answerScroll=0; e->answerAutoScroll=false; }
+        // A later complete notice for this same admitted answer (for example
+        // a real TTS failure appended to its text) cannot undo the person's
+        // Hold choice or move its original hard deadline. hideAnswer and a
+        // new managed generation/admission always clear the Hold.
+        const auto deadline=is_complete && !e->answerHeld
+            ? lumiere_reply_reading::readingEnd(now,e->answerHardUntil,wideFromUtf8(text).size()) : e->answerHardUntil;
+        if (armReplyTimer(e,deadline)) renderAnswer(e,measured);
     });
+}
+
+int lumiere_win_ui_reply_latency_control(void* handle, uint64_t admission, int command) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (!e || e->stopRequested.load() || !admission || admission!=e->answerAdmission.load()) return 0;
+    LARGE_INTEGER frequency{};
+    if (command==1 && (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart<=0)) return 0;
+    const auto value=static_cast<lumiere_reply_latency::Tick>(frequency.QuadPart);
+    return e->replyLatency.control(admission,command,value,&e->answerAdmission) ? 1 : 0;
+}
+
+int lumiere_win_ui_reply_latency_snapshot(void* handle, uint64_t admission, lumiere_reply_latency_summary* out) {
+    if (!out) return 0;
+    *out={};
+    auto* e=static_cast<UiEngine*>(handle);
+    if (!e || e->stopRequested.load() || !admission || admission!=e->answerAdmission.load()) return 0;
+    lumiere_reply_latency::Summary value{};
+    if (!e->replyLatency.snapshot(admission,value,&e->answerAdmission)) return 0;
+    out->enabled=value.enabled ? 1u : 0u;
+    out->retained=value.retained; out->observed=value.observed; out->not_observed=value.notObserved;
+    out->p50_ms=value.p50Ms; out->p95_ms=value.p95Ms;
+    return 1;
+}
+
+// Session retirement and host close are deny-only, usable even if no UI control
+// ticket is current. They cannot start a measurement.
+void lumiere_win_ui_reply_latency_reset(void* handle) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (e) e->replyLatency.reset();
 }
 
 void lumiere_win_ui_overlay_set_audio_level(void* handle, float level) {
@@ -7579,7 +8692,7 @@ void lumiere_win_ui_present_guide(void* handle, uint64_t admission, int result,
             // Even a neutral refusal cannot appear over a later operation.
             if (e->guideTicket != admission || GetTickCount64() - e->guideIssuedAt > 6000) return;
         }
-        const wchar_t* message = result == 2 ? uiText("f2c97068ef41da62")
+        const wchar_t* message = result == 3 ? uiText("r11.watch.unavailable") : result == 2 ? uiText("r11.guide.ambiguous")
                                               : uiText("082648af26b9bcc8");
         lumiere_guide_scope scope{};
         bool ok = result == 1 && lumiere_win_ui_guide_scope(e, admission, &scope);
@@ -7607,10 +8720,36 @@ void lumiere_win_ui_present_guide(void* handle, uint64_t admission, int result,
     });
 }
 
-void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style) {
+void lumiere_win_ui_bind_visual_mark(void* handle,uint64_t admission,uint64_t generation,uint64_t step) {
+    auto* e=static_cast<UiEngine*>(handle);
+    const lumiere_visual_mark::Scope scope{admission,generation,step};
+    if (!e || !scope.valid()) return;
+    const auto stamp=e->visualEpoch.load();
+    postCommand(e,[e,scope,stamp] {
+        if (!e->enableShell || !e->answerOpen || !e->visualMarks.begin(scope,e->answerAdmission.load(),
+            e->answerTurnGeneration,stamp,e->visualEpoch.load(),visualMarkAvailable(e))) return;
+        hideLocalGuide(e); // managed action mark is not the local guide
+        eraseManagedVisual(e);
+    });
+}
+void lumiere_win_ui_end_visual_mark(void* handle,uint64_t admission,uint64_t generation,uint64_t step) {
+    auto* e=static_cast<UiEngine*>(handle);
+    const lumiere_visual_mark::Scope scope{admission,generation,step};
+    if (!e || !scope.valid()) return;
+    postCommand(e,[e,scope] {
+        if (e->enableShell && e->answerOpen && e->visualMarks.end(scope,e->answerAdmission.load(),
+            e->answerTurnGeneration,e->visualEpoch.load(),visualMarkAvailable(e))) eraseManagedVisual(e);
+    });
+}
+
+void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style, uint64_t admission, uint64_t generation, uint64_t step) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, x, y, width, height, style] {
+    const lumiere_visual_mark::Scope scope{admission,generation,step};
+    postCommand(e, [e, x, y, width, height, style, scope] {
+        if (!visualMarkAllowed(e,scope) || style<0 || style>2 || !std::isfinite(x) || !std::isfinite(y) ||
+            !std::isfinite(width) || !std::isfinite(height) || std::abs(x)>1000000 || std::abs(y)>1000000 ||
+            width>32768 || height>32768 || (width>0 && height>0 && width*height>67108864)) return;
         hideLocalGuide(e); // this mark belongs to another operation
         e->hlX = x; e->hlY = y; e->hlW = width; e->hlH = height; e->hlStyle = style;
         e->hlVisible = (width > 0 && height > 0);
@@ -7625,19 +8764,26 @@ void lumiere_win_ui_overlay_highlight(void* handle, double x, double y, double w
     });
 }
 
-void lumiere_win_ui_overlay_pointer_intent(void* handle, double x, double y) {
+void lumiere_win_ui_overlay_pointer_intent(void* handle, double x, double y,
+    uint64_t admission,uint64_t generation,uint64_t step) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, x, y] {
+    const lumiere_visual_mark::Scope scope{admission,generation,step};
+    postCommand(e, [e, x, y, scope] {
+        if (!visualMarkAllowed(e,scope) || !std::isfinite(x) || !std::isfinite(y) || std::abs(x)>1000000 || std::abs(y)>1000000) return;
         e->ptrX = x; e->ptrY = y;
         renderPointer(e);
     });
 }
 
-void lumiere_win_ui_pointer_update(void* handle, double x, double y, int mode) {
+void lumiere_win_ui_pointer_update(void* handle, double x, double y, int mode,
+    uint64_t admission,uint64_t generation,uint64_t step) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, x, y, mode] {
+    const lumiere_visual_mark::Scope scope{admission,generation,step};
+    postCommand(e, [e, x, y, mode, scope] {
+        if (!visualMarkAllowed(e,scope) || mode<0 || mode>3 || !std::isfinite(x) || !std::isfinite(y) ||
+            std::abs(x)>1000000 || std::abs(y)>1000000) return;
         e->ptrX = x; e->ptrY = y; e->ptrMode = mode;
         if (mode == 0) {
             if (e->pointerHwnd) ShowWindow(e->pointerHwnd, SW_HIDE);
@@ -7655,6 +8801,7 @@ void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, c
     if (!e) return;
     e->micGate->invalidate(); // also retire any PTT audio or unpublished draft immediately
     e->queuedConfirmations.fetch_add(1);
+    revokeVisualMarkEpoch(e); // invalidate immediately, before the UI command can render a confirmation
     postCommand(e, [e, id = std::string(request_id_utf8 ? request_id_utf8 : ""),
                     summary = std::string(summary_utf8 ? summary_utf8 : ""),
                     risk = std::string(risk_utf8 ? risk_utf8 : ""), timeout_seconds] {
@@ -7662,6 +8809,7 @@ void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, c
             std::atomic<unsigned>& count;
             ~PendingConfirmationDispatch() { count.fetch_sub(1); }
         } pending{e->queuedConfirmations};
+        retireManagedVisual(e);
         retireLocalGuide(e);
         e->guideOrigin = {};
         // The API is keyed: a new non-empty ID is required for every real prompt.
@@ -7676,6 +8824,8 @@ void lumiere_win_ui_overlay_confirm(void* handle, const char* request_id_utf8, c
         e->confirmMonitor = activeMonitor();
         setInputThrough(e, false);
         if (e->pillHwnd) KillTimer(e->pillHwnd, IDT_INPUT_BACK);
+        invalidatePillPresentation(e); // a new prompt is a new presentation, even for a reused ID
+        e->pillReplyAdmission=0;
         e->confirmId = id;
         e->confirmLanguage = e->interfaceState.confirmed; // frozen for this decision
         SetWindowTextW(e->pillHwnd,uiTextFor("97efbb872032313d",e->confirmLanguage));
@@ -7707,7 +8857,7 @@ void lumiere_win_ui_overlay_hide(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] {
-        if (!e->pillHolding && e->pillState != 4) hidePill(e);
+        if (!e->pillHolding && e->pillState != 4) hidePill(e); // pill dismissal does not retire a current mark
         // A whole answer stays for as long as it takes to read, as on the Mac.
         if (!e->answerComplete) hideAnswer(e);
     });
@@ -7855,14 +9005,21 @@ void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_u
             createSettingsWindow(e);
         }
         if (!ownsSettingsPresentation()) return;
-        if (!e->settingsHwnd || !IsWindowVisible(e->settingsHwnd)) {
-            // New presentation generation; a reopened same HWND can never
-            // accept an ACK minted for the previous presentation.
-            ++e->settingsGeneration;
-            e->settingsOpenForLanguage = true;
+        if (!e->settingsHwnd) return;
+        if (IsWindowVisible(e->settingsHwnd)) {
+            // Reopening an existing presentation must not replace an unsaved edit or pending choice.
+            if (!IsIconic(e->settingsHwnd) && ownsSettingsPresentation()) SetForegroundWindow(e->settingsHwnd);
+            return;
         }
+        // A reopened same HWND can never accept an ACK minted for its previous presentation.
+        e->saveReceipt.cancel();
+        e->connectionReceipt.cancel();
+        ++e->settingsGeneration;
+        e->settingsOpenForLanguage = true;
         e->settingsOnboarding = onboarding_mode != 0;
         populateSettingsForm(e, json);
+        if (!ownsSettingsPresentation()) return;
+        refreshInterfaceLanguageControls(e,true); // a detached language ACK may have settled while hidden
         // Centre on the monitor of the foreground application.
         if (e->settingsHwnd) {
             RECT work = monitorWorkArea(activeMonitor());
@@ -7891,6 +9048,21 @@ void lumiere_win_ui_show_settings(void* handle, const char* initial_state_json_u
                 SetForegroundWindow(e->settingsHwnd);
         }
     });
+}
+
+void lumiere_win_ui_set_reply_mode(void* handle, int text_only, unsigned long long revision) {
+    auto* e=static_cast<UiEngine*>(handle);
+    if (!e || !revision || (text_only!=0 && text_only!=1)) return;
+    const auto apply=[e,text_only,revision] {
+        if (revision<=e->replyModeRevision) return;
+        e->replyModeRevision=revision;
+        e->replyTextOnly=text_only!=0;
+        refreshReplyModeControl(e);
+    };
+    // Two quick clicks must observe one another even if the native message queue
+    // hasn't drained yet. Startup from a foreign thread remains marshalled.
+    if (GetCurrentThreadId()==e->threadId.load()) apply();
+    else postCommand(e,apply);
 }
 
 void lumiere_win_ui_set_interface_language(void* handle, const char* raw_confirmed,
@@ -7935,10 +9107,16 @@ void lumiere_win_ui_set_interface_language(void* handle, const char* raw_confirm
 
 void lumiere_win_ui_settings_set_go_models(void* handle,const char* request_id_utf8,
                                              const char* ids_json_utf8,const char* message_utf8) {
+    lumiere_win_ui_settings_set_go_models_reviewed(handle,request_id_utf8,ids_json_utf8,message_utf8,nullptr,0);
+}
+
+void lumiere_win_ui_settings_set_go_models_reviewed(void* handle,const char* request_id_utf8,
+    const char* ids_json_utf8,const char* message_utf8,const uint8_t* cells,size_t byte_count) {
     UiEngine* e=static_cast<UiEngine*>(handle);
     if (!e || !request_id_utf8 || !*request_id_utf8) return;
+    const auto caption=LumiereSettingsCaption::fromBytes(cells,byte_count);
     postCommand(e,[e,id=std::string(request_id_utf8), json=std::string(ids_json_utf8?ids_json_utf8:"[]"),
-                   message=std::string(message_utf8?message_utf8:"")] {
+                   message=std::string(message_utf8 ? message_utf8 : ""),caption] {
         if (id!=e->goModelsPending || !e->settingsHwnd || !IsWindowVisible(e->settingsHwnd) ||
             e->localOnly || providerLabelUtf8(e->selectedProvider)!="OpenCode (Plano Go)") return;
         invalidateGoModels(e);
@@ -7946,19 +9124,66 @@ void lumiere_win_ui_settings_set_go_models(void* handle,const char* request_id_u
         if (ok) e->goModelsLoadedID=id;
         SetWindowTextW(e->settingsGoModelsButton,ok ? uiText("464433a5be8133c3") : uiText("603db5ed5c71e007"));
         e->settingsStatusOk=ok ? 1 : 0;
+        e->settingsStatusCaption=ok ? LumiereSettingsCaption::native("e71517661a5f5765") :
+            (message.empty() ? LumiereSettingsCaption::native("eda0c8db8861cc57") : caption);
         e->settingsStatusText=ok ? uiTextUtf8("e71517661a5f5765") :
             (message.empty() ? uiTextUtf8("eda0c8db8861cc57") : message);
+        relabelSettingsStatus(e);
         InvalidateRect(e->settingsHwnd,&e->settingsLayout.statusSlot,FALSE);
     });
 }
 
+void lumiere_win_ui_settings_set_connection_receipt(void* handle, unsigned long long request_id, const char* message_utf8, int ok) {
+    lumiere_win_ui_settings_set_connection_receipt_reviewed(handle,request_id,message_utf8,nullptr,0,ok);
+}
+
+void lumiere_win_ui_settings_set_connection_receipt_reviewed(void* handle,unsigned long long request_id,
+    const char* message_utf8,const uint8_t* cells,size_t byte_count,int ok) {
+    UiEngine* e=static_cast<UiEngine*>(handle);
+    if (!e || !request_id || (ok!=0 && ok!=1)) return;
+    const auto caption=LumiereSettingsCaption::fromBytes(cells,byte_count);
+    postCommand(e,[e,request_id,message=std::string(message_utf8 ? message_utf8 : ""),ok,caption] {
+        HWND hwnd=e->settingsHwnd;
+        const bool available=e->sessionAvailable && !e->stopRequested.load() && hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        if (!e->connectionReceipt.accept(request_id,reinterpret_cast<std::uintptr_t>(hwnd),e->settingsGeneration,available)) return;
+        e->settingsStatusCaption=caption;
+        e->settingsStatusText=message; e->settingsStatusOk=ok;
+        relabelSettingsStatus(e);
+        InvalidateRect(hwnd,nullptr,FALSE); // never activates/reopens the dialog
+    });
+}
+
 void lumiere_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok) {
+    lumiere_win_ui_settings_set_test_result_reviewed(handle,message_utf8,nullptr,0,ok);
+}
+
+void lumiere_win_ui_settings_set_test_result_reviewed(void* handle,const char* message_utf8,
+    const uint8_t* cells,size_t byte_count,int ok) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, message = std::string(message_utf8 ? message_utf8 : ""), ok] {
+    const auto caption=LumiereSettingsCaption::fromBytes(cells,byte_count);
+    postCommand(e, [e, message = std::string(message_utf8 ? message_utf8 : ""), ok,caption] {
+        e->settingsStatusCaption=caption;
         e->settingsStatusText = message;
+        relabelSettingsStatus(e);
         e->settingsStatusOk = ok;
         if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
+    });
+}
+
+void lumiere_win_ui_settings_set_save_receipt(void* handle,unsigned long long request_id,
+    const char* message_utf8,const uint8_t* cells,size_t byte_count,int ok,int terminal) {
+    UiEngine* e=static_cast<UiEngine*>(handle);
+    if (!e || !request_id || (ok!=0 && ok!=1) || (terminal!=0 && terminal!=1)) return;
+    const auto caption=LumiereSettingsCaption::fromBytes(cells,byte_count);
+    postCommand(e,[e,request_id,message=std::string(message_utf8 ? message_utf8 : ""),ok,terminal,caption] {
+        HWND hwnd=e->settingsHwnd;
+        const bool available=e->sessionAvailable && !e->stopRequested.load() && hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        if (!e->saveReceipt.accept(request_id,reinterpret_cast<std::uintptr_t>(hwnd),e->settingsGeneration,available,terminal!=0)) return;
+        e->settingsStatusCaption=caption;
+        e->settingsStatusText=message; e->settingsStatusOk=ok;
+        relabelSettingsStatus(e);
+        InvalidateRect(hwnd,nullptr,FALSE); // presentation only; never Save, activate, re-open or retry
     });
 }
 
@@ -7968,7 +9193,11 @@ int lumiere_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int
     auto apply = [e, modifiers, vk]() -> int {
         const UINT oldMods = e->registeredHotkeyMods, oldVk = e->registeredHotkeyVk;
         if (e->pillState!=0 || e->queuedConfirmations.load() || e->reviewHwnd) return 0;
-        if (!vk && modifiers!=0) return 0;
+        if (!lumiere_invocation_hotkey::supported(modifiers,vk)) {
+            e->hotkeyRetired=lumiere_invocation_hotkey::retired(modifiers,vk);
+            e->hotkeyChangeFailed=true; return 0;
+        }
+        e->hotkeyRetired=false;
         if (oldVk && oldVk == vk && oldMods == modifiers) { e->hotkeyChangeFailed=false; return 1; }
         if (oldVk && !UnregisterHotKey(hostWindow(e), HOTKEY_ID)) { e->hotkeyChangeFailed=true; return 0; }
         e->registeredHotkeyVk = e->registeredHotkeyMods = 0;
@@ -7985,7 +9214,7 @@ int lumiere_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int
             e->hotkeyDisabled=false; e->hotkeyChangeFailed=false; refreshTip(); return 1;
         }
         // If the new combination is in use, attempt to restore the previous working shortcut.
-        if (vk && oldVk && RegisterHotKey(hostWindow(e), HOTKEY_ID, oldMods | MOD_NOREPEAT, oldVk)) {
+        if (vk && lumiere_invocation_hotkey::canRegister(oldMods,oldVk) && RegisterHotKey(hostWindow(e), HOTKEY_ID, oldMods | MOD_NOREPEAT, oldVk)) {
             e->registeredHotkeyMods = oldMods;
             e->registeredHotkeyVk = oldVk;
         }

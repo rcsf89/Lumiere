@@ -232,6 +232,130 @@ public struct ElementSigns: Hashable, Sendable {
     }
 }
 
+/// Optional, tightly scoped state-changing checkbox operation. Only the reader
+/// that can bind the original window and native checkbox identity implements it.
+/// The Boolean is a typed ToggleState, never a generic value/text property.
+public struct BoundCheckboxState: Equatable, Sendable {
+    public let isOn: Bool
+    /// Identity of the reader's retained handle, not a modeled value.
+    public let handleGeneration: UInt64
+
+    public init(isOn: Bool, handleGeneration: UInt64) {
+        self.isOn = isOn
+        self.handleGeneration = handleGeneration
+    }
+}
+
+/// Optional, platform-owned scope for the existing typed UIA state receipts.
+/// No authority or receipt is serialized, and unscoped legacy readers are unchanged.
+public enum BoundTypedActionKind: Equatable, Sendable {
+    case checkbox, selection, wholeValue, mediaSlider, menuExpansion, menuInvocation
+}
+
+public protocol WindowBoundTypedActionAdmitting: Sendable {
+    func withTypedActionAdmission<Result: Sendable>(kind: BoundTypedActionKind, element: ScreenElement,
+        within window: WindowCaptureIdentity, operation: @Sendable () async throws -> Result) async throws -> Result
+}
+
+public protocol WindowBoundCheckboxReader: AccessibilityReader {
+    func checkboxState(_ element: ScreenElement, within window: WindowCaptureIdentity) async throws -> BoundCheckboxState?
+    /// After one Toggle, verify the opposite typed state on the original logical checkbox.
+    func confirmBoundCheckboxEffect(_ element: ScreenElement, within window: WindowCaptureIdentity, before: BoundCheckboxState) async throws -> Bool
+    func toggleCheckbox(_ element: ScreenElement, within window: WindowCaptureIdentity,
+                        expected: BoundCheckboxState) async throws
+}
+
+public extension WindowBoundCheckboxReader {
+    func confirmBoundCheckboxEffect(_ element: ScreenElement, within window: WindowCaptureIdentity, before: BoundCheckboxState) async throws -> Bool { false }
+}
+
+/// Typed SelectionItem receipt for a verified native row, cell, tab or
+/// radio item. Neither a generic `isSelected` flag nor HRESULT is evidence.
+public struct BoundSelectionState: Equatable, Sendable {
+    public let selected: Bool
+    public let handleGeneration: UInt64
+    public let nativeType: Int32
+    public init(selected: Bool, handleGeneration: UInt64, nativeType: Int32) {
+        self.selected = selected; self.handleGeneration = handleGeneration; self.nativeType = nativeType
+    }
+}
+
+public enum BoundSelectionReading: Equatable, Sendable {
+    case known(BoundSelectionState), explicitlyUnsupported, unavailable
+}
+
+public protocol WindowBoundSelectionReader: AccessibilityReader {
+    func selectionState(_ item: ScreenElement, within window: WindowCaptureIdentity) async throws -> BoundSelectionReading
+    /// An already-selected state is not itself proof of the approved item.
+    /// A reader unable to revalidate the same retained element must refuse.
+    func confirmBoundSelectedItem(_ item: ScreenElement, within window: WindowCaptureIdentity, expected: BoundSelectionState) async throws -> Bool
+    func selectBoundItem(_ item: ScreenElement, within window: WindowCaptureIdentity, expected: BoundSelectionState) async throws
+}
+
+public extension WindowBoundSelectionReader {
+    func confirmBoundSelectedItem(_ item: ScreenElement, within window: WindowCaptureIdentity, expected: BoundSelectionState) async throws -> Bool { false }
+}
+
+/// The complete compared ValuePattern value never leaves the native reader.
+/// Only a comparison result and private retained-handle identity cross the port.
+public struct BoundWholeValueComparison: Equatable, Sendable {
+    public let matchesExpected: Bool
+    public let handleGeneration: UInt64
+    public let nativeType: Int32
+    public init(matchesExpected: Bool, handleGeneration: UInt64, nativeType: Int32) {
+        self.matchesExpected = matchesExpected; self.handleGeneration = handleGeneration; self.nativeType = nativeType
+    }
+}
+
+public protocol WindowBoundWholeValueReader: AccessibilityReader {
+    func compareWholeValue(_ expected: String, of field: ScreenElement,
+                           within window: WindowCaptureIdentity) async throws -> BoundWholeValueComparison?
+    /// An equal value alone cannot prove that the originally approved field remains the target.
+    func confirmBoundWholeValueAlreadySatisfied(_ value: String, of field: ScreenElement, within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool
+    /// A mutation's post-read must establish the desired whole value on the
+    /// original logical field and retained generation/type, not just equality.
+    func confirmBoundWholeValueEffect(_ value: String, of field: ScreenElement, within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool
+    func replaceBoundWholeValue(_ value: String, before: String, of field: ScreenElement,
+                                within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws
+}
+
+public extension WindowBoundWholeValueReader {
+    func confirmBoundWholeValueAlreadySatisfied(_ value: String, of field: ScreenElement, within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool { false }
+    func confirmBoundWholeValueEffect(_ value: String, of field: ScreenElement, within window: WindowCaptureIdentity, expected: BoundWholeValueComparison) async throws -> Bool { false }
+}
+
+/// Numeric state of the exact approved media slider, not a generic text value.
+public struct BoundMediaSliderState: Equatable, Sendable {
+    public let sliderID: ElementID
+    public let window: WindowCaptureIdentity
+    public let frame: Rect
+    public let value: Double
+    public let minimum: Double
+    public let maximum: Double
+    public let smallChange: Double
+    public let handleGeneration: UInt64
+
+    public init(sliderID: ElementID, window: WindowCaptureIdentity, frame: Rect,
+                value: Double, minimum: Double, maximum: Double, smallChange: Double,
+                handleGeneration: UInt64) {
+        self.sliderID = sliderID; self.window = window; self.frame = frame
+        self.value = value; self.minimum = minimum; self.maximum = maximum
+        self.smallChange = smallChange; self.handleGeneration = handleGeneration
+    }
+}
+
+/// Optional Windows-specific receipt for an already-approved slider. A
+/// reader with this port must reuse the retained native handle and verify
+/// actual runtime ID, role, root-window ancestry and current exact scope.
+/// The checked action is only the existing one-step increment/decrement.
+public protocol WindowBoundMediaSliderReader: AccessibilityReader {
+    func readBoundMediaSlider(_ slider: ScreenElement, within window: WindowCaptureIdentity,
+                              budget: Duration) async throws -> BoundMediaSliderState?
+    func stepBoundMediaSlider(_ slider: ScreenElement, within window: WindowCaptureIdentity,
+                              expected: BoundMediaSliderState, forward: Bool,
+                              target: Double, goal: Double, deadline: ContinuousClock.Instant) async throws
+}
+
 public protocol AccessibilityReader: Sendable {
     /// Returns the frontmost application, when one exists; nil when unknown or when Lumiere is in front.
     func frontmostApplication() async throws -> AppRef?

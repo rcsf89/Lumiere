@@ -274,7 +274,11 @@ struct ClockRoutingTests {
         let generator = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
         var transcript = RoutingFixtures.transcript(said)
         transcript.origin = .shortcut
-        let decision = try await router(generator).route(
+        var immediate = router(generator)
+        // This fixture tests the spoken-clock routing decision, not model-response latency.
+        // Keep the separate slow-generator speculation tests on their existing clock.
+        immediate.textModelWaitClock = ManualWaitClock().waitClock
+        let decision = try await immediate.route(
             transcript: transcript, snapshot: snapshot, screenImage: nil,
             context: RouterSessionContext(sessionOpen: true), speculated: nil)
         guard case let .planned(stream, _) = decision else { return ([], generator.recordedRequests().count) }

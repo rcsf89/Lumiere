@@ -19,7 +19,7 @@ struct BrowserSearchFallbackTests {
                 .textDelta("press escape\n"),
                 .finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 1, total: .zero)),
             ])
-        )
+        ).usingImmediateFixtureModelClock()
         return try await router.route(
             transcript: OrdinalFixtures.transcript(text), snapshot: snapshot, screenImage: nil,
             context: RouterSessionContext(sessionOpen: true), speculated: nil

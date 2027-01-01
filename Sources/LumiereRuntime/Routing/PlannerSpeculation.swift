@@ -91,7 +91,7 @@ final class SpeculativePlannerStream: @unchecked Sendable {
                 if firstText.instant == nil { failure.record() }
                 relay.finish()
             } catch {
-                failure.record()
+                failure.record(error)
                 relay.finish(throwing: error)
             }
         }
@@ -108,9 +108,11 @@ final class SpeculativePlannerStream: @unchecked Sendable {
     /// Whether the model was shown a picture of the screen.
     var hasImage: Bool { !TurnRouterEngine.images(in: request).isEmpty }
 
-    /// Whether the call already ended badly: refused, cut, or over without a word. Its error is old news by the time the
-    /// person finishes; the turn asks again.
+    /// Whether the call already ended badly: refused, cut, or over without a word.
+    /// Most failed drafts are discarded; a terminal protocol failure remains
+    /// terminal when this exact draft is adopted for the final request.
     var hasFailed: Bool { failure.isSet }
+    var terminalCut: GenerationCutOff? { failure.terminalCut }
 
     var isCancelled: Bool {
         lock.withLock { state == .cancelled }
@@ -161,10 +163,12 @@ final class SpeculativePlannerStream: @unchecked Sendable {
         guard taken else { return nil }
         let screenChanged = snapshot.map { !Self.sameObservation(self.snapshot, $0) } ?? true
         let (steps, continuation) = AsyncThrowingStream<PlannedStep, Error>.makeStream(bufferingPolicy: .unbounded)
-        let reading = Task { [stream, partialText] in
+        let reading = Task { [stream, partialText, failure] in
             var acted = false
             do {
+                if let cut = failure.terminalCut { throw cut }
                 for try await step in stream {
+                    if let cut = failure.terminalCut { throw cut }
                     switch step {
                     case .action(var action):
                         guard let settled = Self.settled(action.action, partial: partialText, final: final) else {
@@ -188,12 +192,15 @@ final class SpeculativePlannerStream: @unchecked Sendable {
                         continuation.yield(step)
                     }
                 }
+                if let cut = failure.terminalCut { throw cut }
                 continuation.finish()
-            } catch where !acted && !TextModelRetry.isLate(error) && !Self.isCancellation(error) {
+            } catch where !acted && !TextModelRetry.isLate(error) && !Self.isCancellation(error)
+                && (error as? GenerationCutOff)?.precludesAutomaticRetry != true && failure.terminalCut == nil {
                 onCut("failed")
                 continuation.finish()
             } catch {
-                continuation.finish(throwing: error)
+                if let cut = failure.terminalCut, !Task.isCancelled { continuation.finish(throwing: cut) }
+                else { continuation.finish(throwing: error) }
             }
         }
         continuation.onTermination = { _ in reading.cancel() }
@@ -266,10 +273,17 @@ private final class FirstTextMark: @unchecked Sendable {
 private final class FailureMark: @unchecked Sendable {
     private let lock = NSLock()
     private var stored = false
+    private var terminal: GenerationCutOff?
 
     var isSet: Bool { lock.withLock { stored } }
+    var terminalCut: GenerationCutOff? { lock.withLock { terminal } }
 
-    func record() { lock.withLock { stored = true } }
+    func record(_ error: (any Error)? = nil) {
+        lock.withLock {
+            stored = true
+            if let cut = error as? GenerationCutOff, cut.precludesAutomaticRetry { terminal = cut }
+        }
+    }
 }
 
 /// What happened to a planner draft, for the log: counts and reasons, never the words.
@@ -419,7 +433,10 @@ actor SpeculativePlannerCoordinator {
             endTurn(.final)
             return nil
         }
-        guard !draft.hasFailed else {
+        // An identical final may adopt this draft's terminal response failure.
+        // Mismatched/abandoned drafts are still discarded exactly as before;
+        // the failure is never cached against another explicit request.
+        guard !draft.hasFailed || draft.terminalCut != nil else {
             endTurn(.failed)
             return nil
         }

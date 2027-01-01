@@ -207,7 +207,7 @@ struct EarlyRoundTests {
     private func makeSession(_ answers: [String?]) -> Session {
         let writer = ScriptedWriter(answers), executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
         let observer = ScriptedWait(), log = RetestLogLines()
-        var engine = TurnRouterEngine(generator: writer)
+        var engine = TurnRouterEngine(generator: writer).usingImmediateFixtureModelClock()
         engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
                                                    firstTextBeforeNewTry: .seconds(60))
         engine.onPlannerCall = { log.append("call " + $0.logLine) }

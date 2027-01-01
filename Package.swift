@@ -4,13 +4,18 @@ import PackageDescription
 import Foundation
 #endif
 
+var runtimeDependencies: [Target.Dependency] = ["LumiereCore", "LumierePlatform", "LumiereProviders"]
+#if os(Windows)
+runtimeDependencies.append("CWinStorage")
+#endif
+
 var targets: [Target] = [
     .target(name: "LumiereCore", path: "Sources/LumiereCore"),
     .target(name: "LumiereProviders", dependencies: ["LumiereCore"], path: "Sources/LumiereProviders"),
     .target(name: "LumierePlatform", dependencies: ["LumiereCore"], path: "Sources/LumierePlatform"),
     .target(
         name: "LumiereRuntime",
-        dependencies: ["LumiereCore", "LumierePlatform", "LumiereProviders"],
+        dependencies: runtimeDependencies,
         path: "Sources/LumiereRuntime"
     ),
     .target(
@@ -60,6 +65,7 @@ let notShared = (inside("") + inside("LumiereMac") + sharedFolders.sorted().flat
     $0 != "LumiereWindows" && $0 != "LumiereMac" && !sharedFolders.contains($0) && !shared.contains($0)
 }
 targets += [
+    .target(name: "CWinStorage", linkerSettings: [.linkedLibrary("advapi32")]),
     .target(
         name: "CWinUIA",
         dependencies: [],

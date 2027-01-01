@@ -77,6 +77,15 @@ public enum InterfaceText {
     private static let tables = Tables()
     static var catalogCount: Int { tables.ids.count }
 
+    /// Return the seven compiled, fixed variants only for a reviewed source. An
+    /// ambiguous, unknown or parameterised source is never used as a descriptor.
+    /// Callers must distinguish fixed program messages from arbitrary external text.
+    public static func fixedDisplayVariants(forReviewedSource source: String) -> [String]? {
+        guard let id = tables.sources[source], let row = tables.ids[id],
+              row.count == 9, !row.dropFirst().contains(where: { $0.contains(#"\("#) }) else { return nil }
+        return InterfaceLanguage.allCases.map { row[$0.column] }
+    }
+
     private static func template(_ source: String, english: String?, language: InterfaceLanguage) -> String {
         if let value = tables.value(source, language: language) { return value }
         if let english, let value = tables.value(english, language: language) { return value }

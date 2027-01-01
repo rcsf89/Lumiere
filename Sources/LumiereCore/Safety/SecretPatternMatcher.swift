@@ -45,6 +45,12 @@ public enum SecretPatternMatcher {
     static let governmentIDRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"(?<!\d)(?:\d{3}\.?\d{3}\.?\d{3}-?\d{2}|\d{3}-\d{2}-\d{4})(?!\d)"#
     )
+    // Additional privacy-only recognition of explicit CPF, SSN and numeric or
+    // Spanish alphanumeric NIF labels. Never broaden the unlabelled pattern
+    // or the independent action detector/checksum requirements.
+    private static let labelledGovernmentIDPrefix = try? NSRegularExpression(
+        pattern: #"(?ix)(?<![\p{L}\p{N}_])(?:(CPF|cadastro\s{1,4}de\s{1,4}pessoas\s{1,4}f[ií]sicas)|(SSN|social\s{1,4}security\s{1,4}number|n[uú]mero\s{1,4}(?:de|del)\s{1,4}seguro\s{1,4}social)|(NIF|n[uú]mero\s{1,4}de\s{1,4}(?:identifica[cç][aã]o|identificaci[oó]n)\s{1,4}fiscal))(?![\p{L}\p{N}_])(?:\s{1,8}(?:dela|dele|do\s{1,4}titular|da\s{1,4}pessoa|del\s{1,4}titular|de\s{1,4}la\s{1,4}persona|of\s{1,4}the\s{1,4}holder))?\s{0,8}(?:(?:n[uú]mero|number|num\.?|no\.?|n[º°o.]?)\s{0,8})?(?:(?:é|is|es)\b\s{1,8})?(?:[:=]\s{0,8})?(?=\p{Nd}|[a-z]\p{Nd})"#
+    )
     static let emailRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b"#
     )
@@ -153,6 +159,74 @@ public enum SecretPatternMatcher {
             sum += value
         }
         return sum % 10 == 0
+    }
+
+    /// Redact the value span of an explicitly labelled identity field, even
+    /// if incomplete, mistyped or line-wrapped. An explicit label is not
+    /// a checksum assertion. Stop at unrelated prose/punctuation, and never
+    /// join additional separated numbers past the document's expected length.
+    public static func redactLabelledGovernmentIDs(in text: String) -> RedactedText {
+        guard let regex = labelledGovernmentIDPrefix else {
+            return RedactedText(text: text, report: .empty)
+        }
+        let whole = NSRange(text.startIndex..<text.endIndex, in: text)
+        var values: [Range<String.Index>] = []
+        func decimal(_ c: Character) -> Bool {
+            guard c.unicodeScalars.count == 1, let scalar = c.unicodeScalars.first else { return false }
+            return CharacterSet.decimalDigits.contains(scalar)
+        }
+        func letter(_ c: Character) -> Bool {
+            guard let ascii = c.asciiValue else { return false }
+            return (65...90).contains(ascii) || (97...122).contains(ascii)
+        }
+        for match in regex.matches(in: text, range: whole) {
+            guard let prefix = Range(match.range, in: text) else { continue }
+            let start = prefix.upperBound
+            guard start != text.endIndex else { continue }
+            let nif = match.range(at: 3).location != NSNotFound
+            let expectedDigits = match.range(at: 1).location != NSNotFound ? 11 : 9
+            var end = start, count = 0, leadingLetter = false
+            if nif && letter(text[end]) {
+                let next = text.index(after: end)
+                guard next != text.endIndex, decimal(text[next]) else { continue }
+                end = next; leadingLetter = true
+            }
+            guard decimal(text[end]) else { continue }
+            // One digit plus a bounded run of whitespace / a single common
+            // punctuation separator. A punctuation mark is included only when
+            // followed by another digit, so sentences and delimiters survive.
+            while end != text.endIndex, decimal(text[end]), count < expectedDigits {
+                count += 1
+                end = text.index(after: end)
+                guard count < expectedDigits else { break }
+                var next = end, steps = 0, punctuation = false
+                while next != text.endIndex, steps < 16 {
+                    let c = text[next]
+                    if c.isWhitespace || c.unicodeScalars.allSatisfy({ $0.properties.generalCategory == .format }) {
+                        next = text.index(after: next); steps += 1
+                    } else if !punctuation && ".-".contains(c) {
+                        next = text.index(after: next); punctuation = true; steps += 1
+                    } else { break }
+                }
+                guard next != text.endIndex, decimal(text[next]) else { break }
+                end = next
+            }
+            // A malformed longer digit token is still explicitly labelled:
+            // hide its contiguous suffix, not a subsequent separated amount.
+            while end != text.endIndex, decimal(text[end]) { end = text.index(after: end); count += 1 }
+            // Spanish personal/company NIF may carry an ASCII letter at one
+            // end. Only a directly adjacent single letter after eight digits
+            // can be part of this known shape, not the next prose word.
+            if nif && !leadingLetter && count == 8 && end != text.endIndex && letter(text[end]) {
+                let next = text.index(after: end)
+                if next == text.endIndex || (!text[next].isLetter && !text[next].isNumber) { end = next }
+            }
+            if count > 0 { values.append(start..<end) }
+        }
+        var result = text
+        for range in values.reversed() { result.replaceSubrange(range, with: "<redacted:government-id>") }
+        return RedactedText(text: result, report: values.isEmpty ? .empty :
+            RedactionReport(replacements: values.count, categories: [.governmentID]))
     }
 
     /// Finds payment-card-like digit sequences in free text, including spaces and common separators.

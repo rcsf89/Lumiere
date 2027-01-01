@@ -87,7 +87,7 @@ struct ThinkingChoiceTests {
                 fallbackEvents: [.textDelta("click @e1\ndone\n"), .finished(GenerationUsage(model: "fake", total: .zero))],
                 canTurnThinkingOff: canTurnOff
             )
-            let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false)
+            let router = TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock()
             let transcript = RoutingFixtures.transcript(text)
             if laterRound {
                 let stream = try #require(try await router.continuePlanner(transcript: transcript, context: context))

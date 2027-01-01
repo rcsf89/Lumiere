@@ -36,7 +36,9 @@ struct WindowsExplicitActivationTicketTests {
             mirror.fence()
             #expect(!stale.isCurrent)
             gate.setSessionAvailable(true)
-            #expect(gate.acceptsRealWork(old)) // availability alone is not enough
+            // Availability alone is insufficient: the desktop lifetime
+            // and the independent mirror epoch now both retain the fence.
+            #expect(!gate.acceptsRealWork(old))
             #expect(!stale.isCurrent)
             #expect(await slot.obtainForRealWork(admission: stale) == nil)
             #expect(counter.count == 0)

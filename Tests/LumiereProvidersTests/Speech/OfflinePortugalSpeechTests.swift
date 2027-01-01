@@ -64,11 +64,93 @@ struct OfflinePortugalSpeechTests {
         AudioChunk(format: OfflinePortugalSpeechProvider.format, data: data, hostTimeNanos: 0)
     }
 
+    private struct Languages: MultilingualLocalDecoder {
+        func prepare() async throws {}
+        func transcribe(pcm16: Data) async throws -> String { "unexpected" }
+        func transcribe(pcm16: Data, language: LocalSpeechLocale) async throws -> String { language.rawValue }
+    }
+
+    @Test func sevenLocalLanguagesStayIndependent() async throws {
+        let provider = OfflinePortugalSpeechProvider(decoder: Languages())
+        let tags = ["pt-PT", "en-US", "es-ES", "fr-FR", "de-DE", "ja-JP", "zh-CN"]
+        #expect(await provider.supportedLocales() == tags)
+        for tag in tags {
+            let session = try await provider.makeSession(locale: tag, format: OfflinePortugalSpeechProvider.format)
+            try await session.append(chunk(Data([1, 0])))
+            try await session.finishInput()
+            var iterator = session.transcripts.makeAsyncIterator()
+            let final = try await iterator.next()
+            #expect(final?.locale == tag && final?.text == tag)
+            await session.cancel()
+        }
+        #expect(LocalSpeechLocale(tag: "pt-BR") == nil)
+    }
+
+    @Test func multilingualPreparationSelectsTheLocaleBeforeCreatingSession() async throws {
+        actor LanguagePrepared: MultilingualLocalDecoder {
+            var prepared: [LocalSpeechLocale] = []
+            func prepare() async throws { throw VoiceInputFailureReason.selectionInvalid.error }
+            func prepare(language: LocalSpeechLocale) async throws { prepared.append(language) }
+            func transcribe(pcm16: Data) async throws -> String { throw VoiceInputFailureReason.languageUnsupported.error }
+            func transcribe(pcm16: Data, language: LocalSpeechLocale) async throws -> String {
+                guard prepared.last == language else { throw VoiceInputFailureReason.modelPreparationFailed.error }
+                return language.rawValue
+            }
+        }
+        let decoder = LanguagePrepared(), provider = OfflinePortugalSpeechProvider(decoder: decoder)
+        for language in LocalSpeechLocale.allCases {
+            let session = try await provider.makeSession(locale: language.rawValue, format: OfflinePortugalSpeechProvider.format)
+            #expect(await decoder.prepared.last == language)
+            await session.cancel()
+        }
+        #expect(await decoder.prepared == LocalSpeechLocale.allCases)
+        await #expect(throws: VoiceInputFailureReason.languageUnsupported.error) {
+            _ = try await provider.makeSession(locale: "pt-BR", format: OfflinePortugalSpeechProvider.format)
+        }
+        #expect(await decoder.prepared == LocalSpeechLocale.allCases)
+    }
+
+    @Test func deadlineDoesNotJoinUnresponsiveRecognizer() async {
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        await #expect(throws: LumiereError.self) {
+            try await SpeechDeadline.run(.milliseconds(20)) {
+                for await _ in gate.stream {}
+                return "late"
+            }
+        }
+    }
+
     @Test func noDecoderDoesNotCreateACapturingSession() async {
         let stt = OfflinePortugalSpeechProvider()
         #expect(await stt.supportedLocales().isEmpty)
         await #expect(throws: LumiereError.self) {
             _ = try await stt.makeSession(locale: "pt-PT", format: OfflinePortugalSpeechProvider.format)
+        }
+    }
+
+    @Test func closedFailureReasonsSurvivePreparationWithoutDecoderDiagnostics() async {
+        struct Failing: OfflinePortugalDecoder {
+            let failure: LumiereError
+            func prepare() async throws { throw failure }
+            func transcribe(pcm16: Data) async throws -> String { "" }
+        }
+        let format = OfflinePortugalSpeechProvider.format
+        for reason in [VoiceInputFailureReason.engineMissing, .modelUnavailable, .selectionInvalid] {
+            let provider = OfflinePortugalSpeechProvider(unavailableReason: reason)
+            await #expect(throws: reason.error) {
+                _ = try await provider.makeSession(locale: "pt-PT", format: format)
+            }
+        }
+        for reason in [VoiceInputFailureReason.modelUnavailable, .engineBusy] {
+            let provider = OfflinePortugalSpeechProvider(decoder: Failing(failure: reason.error))
+            await #expect(throws: reason.error) {
+                _ = try await provider.makeSession(locale: "pt-PT", format: format)
+            }
+        }
+        let provider = OfflinePortugalSpeechProvider(decoder: Failing(failure: .providerUnavailable("C:\\private\\model secret")))
+        await #expect(throws: VoiceInputFailureReason.modelPreparationFailed.error) {
+            _ = try await provider.makeSession(locale: "pt-PT", format: format)
         }
     }
 

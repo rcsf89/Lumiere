@@ -58,19 +58,19 @@ footer{margin-top:18px}
 const $=s=>document.querySelector(s)
 const shape="M3 3 Q3 1 5 2 L31 23 Q33 25 30 25 L20 25 L26 38 Q27 40 25 41 L21 43 Q19 44 18 42 L12 29 L5 36 Q3 38 3 35 Z"
 const designs=[
- ["Anil","Uma seta azul com uma gota de luz na cauda.",
+ ["Indigo","A blue arrow with a drop of light at its tail.",
  '<path d="'+shape+'" fill="#254aff" stroke="white" stroke-width="2"/><path d="M18 33Q18 41 22 40Q27 39 18 33" fill="#68faff"/>'],
- ["Fio","O contorno de menta deixa o alvo à vista.",
+ ["Thread","A mint outline keeps the target in view.",
  '<path d="'+shape+'" fill="#10283555" stroke="#082c31" stroke-width="6"/><path d="'+shape+'" fill="none" stroke="#62ffcf" stroke-width="3"/>'],
- ["Pétala","Uma dobra coral se abre na base da seta.",
+ ["Petal","A coral fold opens at the base of the arrow.",
  '<path d="M3 3Q3 1 5 2L32 22Q35 25 31 26L20 27Q32 40 23 43Q17 45 13 29L6 36Q3 39 3 35Z" fill="#ff5265" stroke="#491635" stroke-width="2"/><path d="M5 5L20 26Q29 38 23 41Q18 43 14 27Z" fill="#ffbf74"/>']
 ]
 const icon=i=>'<svg aria-hidden="true" viewBox="0 0 36 46" stroke-linejoin="round">'+designs[i][2]+'</svg>'
 const screens=["","dark"].map(theme=>{
  const el=document.createElement("div")
  el.className="screen "+theme
- el.innerHTML=`<div class="scene"><div class="bar"><b>Lembretes</b> Arquivo　 Editar　 Visualizar <time>Ter　 9:41</time></div>
- <div class="window"><div class="title">Lembretes</div><h2>Hoje</h2><div class="field"></div><div class="add">＋ Novo</div></div>
+ el.innerHTML=`<div class="scene"><div class="bar"><b>Reminders</b> File　 Edit　 View <time>Tue　 9:41</time></div>
+ <div class="window"><div class="title">Reminders</div><h2>Today</h2><div class="field"></div><div class="add">＋ New</div></div>
  <div class="ring"></div><div class="pointer"></div></div>`
  $("article").append(el)
  return ["pointer","ring","field","add"].map(c=>el.querySelector("."+c))
@@ -104,8 +104,8 @@ function frame(now){
  const a=move(900),b=move(1580),hit=clamp((t-1220)/390)
  const x=27+48*a-50*b,y=20+29*a-13*b-(reduced?0:12*(a*(1-a)+b*(1-b)))
  const active=t>=1220&&t<3050
- const message="Revisar a apresentação"
- const value=t<1220?"Novo lembrete":message.slice(0,reduced?(t>=2000?message.length:0):Math.floor(clamp((t-1950)/810)*message.length))
+ const message="Review the presentation"
+ const value=t<1220?"New reminder":message.slice(0,reduced?(t>=2000?message.length:0):Math.floor(clamp((t-1950)/810)*message.length))
  for(const [p,r,f,btn] of screens){
  p.style.left=x-.5+"cqw";p.style.top=y-.5+"cqw"
  p.style.opacity=reduced?Number(t<3050):Math.min(clamp(t/160),clamp((3210-t)/230))
@@ -118,7 +118,7 @@ function frame(now){
  f.style.color=t<1220?"#898994":""
  if(f.textContent!==value)f.textContent=value
  }
- $("#phase").textContent=t<900?"Em repouso":t<1220?"Até o botão":t<1580?"Clique":t<1950?"No campo":t<3050?"Digitando":"Controle devolvido"
+ $("#phase").textContent=t<900?"Idle":t<1220?"Moving to the button":t<1580?"Click":t<1950?"In the field":t<3050?"Typing":"Control returned"
  $(".track div").style.transform="scaleX("+(reduced?0:t/4600)+")"
  requestAnimationFrame(frame)
 }

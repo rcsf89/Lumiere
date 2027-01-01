@@ -130,6 +130,9 @@ public final class MicrophoneTail: @unchecked Sendable {
         }
     }
 
+    /// Snapshot for the listener taking over an already running device.
+    var handoverBoundary: UInt64 { withState { $0.begins } }
+
     /// What was heard before `moment` (nil: now) is somebody's already.
     public func begin(at moment: UInt64? = nil) {
         let moment = moment ?? now()
@@ -346,7 +349,7 @@ public final class MicrophoneTail: @unchecked Sendable {
 }
 
 /// The loudspeakers, telling the ``MicrophoneTail`` when the assistant speaks: its own voice is never a request.
-public struct AssistantSpeakers: AudioOutput {
+public struct AssistantSpeakers: ReplyScopedAudioOutput {
     private let base: any AudioOutput
     private let tail: MicrophoneTail
 
@@ -356,11 +359,25 @@ public struct AssistantSpeakers: AudioOutput {
     }
 
     public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
-        tail.assistantSpeaks(true)
-        defer { tail.assistantSpeaks(false) }
-        try await base.play(chunks)
+        try await play(chunks, permission: .unrestricted)
     }
 
+    public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>, permission: ReplySpeechPermission) async throws {
+        guard permission.isCurrent, !Task.isCancelled else { return }
+        tail.assistantSpeaks(true)
+        defer { tail.assistantSpeaks(false) }
+        if let scoped = base as? any ReplyScopedAudioOutput {
+            try await scoped.play(chunks, permission: permission)
+        } else {
+            guard permission.isCurrent, !Task.isCancelled else { return }
+            try await base.play(chunks)
+        }
+    }
+
+    public func stopRevokedOutput() async {
+        if let scoped = base as? any ReplyScopedAudioOutput { await scoped.stopRevokedOutput() }
+        else { await base.stop() }
+    }
     public func stop() async { await base.stop() }
     public var isPlaying: Bool { get async { await base.isPlaying } }
 }

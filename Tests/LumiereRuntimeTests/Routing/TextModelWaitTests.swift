@@ -109,12 +109,21 @@ final class ManualWaitClock: @unchecked Sendable {
         let id = lock.withLock { () -> Int in nextID += 1; return nextID }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let due = lock.withLock { () -> Bool in
-                    if wake <= offset { return true }
+                // Cancellation can arrive before the operation installs its
+                // continuation. Decide admission under the same lock as the
+                // cancellation handler, rather than park an already-cancelled task.
+                enum Admission { case due, cancelled, parked }
+                let admission = lock.withLock { () -> Admission in
+                    if Task.isCancelled { return .cancelled }
+                    if wake <= offset { return .due }
                     sleepers.append(Sleeper(id: id, wake: wake, continuation: continuation))
-                    return false
+                    return .parked
                 }
-                if due { continuation.resume() }
+                switch admission {
+                case .due: continuation.resume()
+                case .cancelled: continuation.resume(throwing: CancellationError())
+                case .parked: break
+                }
             }
         } onCancel: {
             let cancelled = lock.withLock { () -> Sleeper? in

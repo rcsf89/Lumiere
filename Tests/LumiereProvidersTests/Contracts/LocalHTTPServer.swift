@@ -359,10 +359,24 @@ final class LocalHTTPServer: @unchecked Sendable {
         )
     }
 
+    private func finishWindowsClose(sent: Bool, on client: SocketFD) {
+        #if os(Windows)
+        // send() only queues the response. Signal EOF on this Connection: close
+        // reply and let the peer finish before the accept loop closes the socket.
+        // stop() can still interrupt the receive through activeClient.
+        if sent, shutdown(client, SD_SEND) == 0 {
+            var trailing: UInt8 = 0
+            let count = recvBytes(client, &trailing, 1)
+            if count > 0 { Issue.record("Unexpected trailing bytes after the framed loopback request") }
+        }
+        #endif
+    }
+
     private func sendFixedResponse(status: Int, reason: String, body: String, contentType: String = "text/plain", headers: [String: String] = [:], to client: SocketFD) {
         let extraHeaders = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
         let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         let sent = sendAll(Data(response.utf8), to: client)
+        finishWindowsClose(sent: sent, on: client)
         locked { if sent { counters.replies += 1 } else { counters.writeFailures += 1 } }
     }
 
@@ -375,6 +389,7 @@ final class LocalHTTPServer: @unchecked Sendable {
             }
         }
         let sent = sendAll(Data("0\r\n\r\n".utf8), to: client)
+        finishWindowsClose(sent: sent, on: client)
         locked { if sent { counters.replies += 1 } else { counters.writeFailures += 1 } }
     }
 

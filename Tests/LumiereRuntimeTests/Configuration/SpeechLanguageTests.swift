@@ -5,6 +5,18 @@ import LumiereCore
 
 @Suite("Language of the app and of the speech")
 struct SpeechLanguageTests {
+    private func storeFixture(_ value: String, key: String, in defaults: UserDefaults) throws {
+        defaults.set(value, forKey: key)
+        #if os(Linux)
+        // swift-corelibs/Foundation in the portable test runner can return nil
+        // immediately after a named-domain set when unrelated suites are being
+        // created concurrently. Materialise ONLY this synthetic test fixture
+        // before asking the real language selector to read it. Assert the
+        // synchronisation succeeds and preserve the original exact-value checks.
+        try #require(defaults.synchronize(), "The isolated Linux fixture domain did not materialise")
+        #endif
+    }
+
     @Test func sentencesArePortugueseOnlyWhenItIsTheFirstLanguage() {
         func text(_ languages: [String]) -> String { appText("Ajustes", "Settings", preferredLanguages: languages) }
         #expect(text(["pt-BR"]) == "Ajustes")
@@ -41,7 +53,7 @@ struct SpeechLanguageTests {
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         #expect(SpeechLanguage.defaultsKey == "Lumiere.speechLanguage")
-        defaults.set("portuguese", forKey: "OtherApp.speechLanguage")
+        try storeFixture("portuguese", key: "OtherApp.speechLanguage", in: defaults)
         #expect(defaults.string(forKey: SpeechLanguage.defaultsKey) == nil)
         #if os(Windows)
         #expect(SpeechLanguage.current(in: defaults) == .portuguesePortugal)
@@ -49,16 +61,16 @@ struct SpeechLanguageTests {
         #else
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
         #endif
-        defaults.set(SpeechLanguage.portuguesePortugal.rawValue, forKey: SpeechLanguage.defaultsKey)
+        try storeFixture(SpeechLanguage.portuguesePortugal.rawValue, key: SpeechLanguage.defaultsKey, in: defaults)
         #expect(SpeechLanguage.currentLocale(in: defaults) == "pt-PT")
-        defaults.set("portuguese", forKey: SpeechLanguage.defaultsKey)
+        try storeFixture("portuguese", key: SpeechLanguage.defaultsKey, in: defaults)
         #expect(SpeechLanguage.currentLocale(in: defaults) == "pt-BR")
-        defaults.set(SpeechLanguage.english.rawValue, forKey: SpeechLanguage.defaultsKey)
+        try storeFixture(SpeechLanguage.english.rawValue, key: SpeechLanguage.defaultsKey, in: defaults)
         #expect(SpeechLanguage.current(in: defaults) == .english)
         #expect(SpeechLanguage.currentLocale(in: defaults) == "en-US")
-        defaults.set("automatic", forKey: SpeechLanguage.defaultsKey)
+        try storeFixture("automatic", key: SpeechLanguage.defaultsKey, in: defaults)
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
-        defaults.set("klingon", forKey: SpeechLanguage.defaultsKey)
+        try storeFixture("klingon", key: SpeechLanguage.defaultsKey, in: defaults)
         #expect(SpeechLanguage.current(in: defaults) == .automatic)
     }
 
@@ -72,7 +84,7 @@ struct SpeechLanguageTests {
         let suite = "SpeechLanguageTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(stored, forKey: SpeechLanguage.defaultsKey)
+        try storeFixture(stored, key: SpeechLanguage.defaultsKey, in: defaults)
         let language = SpeechLanguage.current(in: defaults)
         #expect(language != .automatic)
         #expect(language.locale(preferredLanguages: ["pt-BR"], region: "BR") == expected)
@@ -85,8 +97,14 @@ struct SpeechLanguageTests {
     @Test func theSelectorReadsInBothLanguages() {
         #expect(SpeechLanguage.settingTitle(preferredLanguages: ["pt-BR"]) == "Idioma da fala")
         #expect(SpeechLanguage.settingTitle(preferredLanguages: ["en-US"]) == "Speech language")
-        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["pt-BR"]) } == ["Automático", "Português (Portugal)", "Português (Brasil)", "English"])
-        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["en-US"]) } == ["Automatic", "Português (Portugal)", "Português (Brasil)", "English"])
+        #if os(Windows)
+        let additional = ["Español", "Français", "Deutsch", "日本語", "简体中文"]
+        #expect(SpeechLanguage.allCases.suffix(5).map { $0.locale() } == ["es-ES", "fr-FR", "de-DE", "ja-JP", "zh-CN"])
+        #else
+        let additional: [String] = []
+        #endif
+        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["pt-BR"]) } == ["Automático", "Português (Portugal)", "Português (Brasil)", "English"] + additional)
+        #expect(SpeechLanguage.allCases.map { $0.title(preferredLanguages: ["en-US"]) } == ["Automatic", "Português (Portugal)", "Português (Brasil)", "English"] + additional)
     }
 
     @Test func europeanPortugueseMessagesPreserveTheOtherVariants() {

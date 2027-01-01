@@ -188,6 +188,44 @@ public struct ScreenElement: Hashable, Codable, Sendable {
     public var valueDescription: String? = nil
 
     public var id: ElementID
+    /// Native identity behind a snapshot-scoped short `id` (Windows UIA
+    /// runtime ID). Identity checks and native lookups must use this,
+    /// never compare short IDs across snapshots. Nil when `id` already
+    /// is the native identity, or when no unambiguous native identity
+    /// exists (empty/duplicate runtime ID) and mutation must refuse.
+    public var nativeID: ElementID? = nil
+
+    /// Snapshot-scoped short ID (`e1`, `e2`, ...): names an element only
+    /// inside the snapshot that assigned it, never a native handle.
+    public static func isSnapshotShortID(_ rawValue: String) -> Bool {
+        rawValue.count > 1 && rawValue.first == "e" && rawValue.dropFirst().allSatisfy { $0.isNumber && $0.isASCII }
+    }
+
+    /// Reader-scoped pinned ID (`pin-1`, ...): names one approved element
+    /// in the reader that pinned it, across later snapshots.
+    public static func isPinnedID(_ rawValue: String) -> Bool {
+        rawValue.hasPrefix("pin-") && rawValue.count > 4
+            && rawValue.dropFirst(4).allSatisfy { $0.isNumber && $0.isASCII }
+    }
+
+    /// Native identity for native lookups, or nil when this element has
+    /// none that may be trusted: a short/pinned `id` without `nativeID`
+    /// must refuse, never fall back to the scoped ID as if it were a
+    /// native handle. Only an `id` that already is the native identity
+    /// (not short, not pinned) stands for itself.
+    public var nativeRawValue: String? {
+        if let nativeID { return nativeID.rawValue }
+        if Self.isSnapshotShortID(id.rawValue) || Self.isPinnedID(id.rawValue) { return nil }
+        return id.rawValue
+    }
+
+    // `nativeID` is live native evidence, like
+    // `AccessibilitySnapshot.windowCaptureIdentity`: never serialised,
+    // never restored from a stored snapshot, never shown to a provider.
+    private enum CodingKeys: String, CodingKey {
+        case minValue, maxValue, valueDescription, id, role, rawRole, subrole, title, label, value
+        case placeholder, help, frame, isEnabled, isFocused, isSelected, actions, parent, depth, app
+    }
     public var role: ElementRole
     public var rawRole: String
     public var subrole: String?
@@ -271,6 +309,9 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     public var offscreenLeftOut: Bool?
     /// Live native evidence, never serialised or restored from old snapshots.
     public var windowCaptureIdentity: WindowCaptureIdentity? = nil
+    /// Optional outward-rounded physical UIA mask evidence, never for target
+    /// hit-testing, provider serialization or restored observations.
+    public var nativePrivacyMaskBounds: [ElementID: Rect]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case app, windowTitle, elements, capturedAt, truncated, focusedElement, pageFingerprint, offscreenLeftOut

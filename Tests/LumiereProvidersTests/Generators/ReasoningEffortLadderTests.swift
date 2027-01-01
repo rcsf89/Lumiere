@@ -52,6 +52,25 @@ struct ReasoningEffortLadderTests {
         )
     }
 
+    @Test func preCancelledCallerNeverOpensAnyEffortRung() async {
+        let transport = SequencedTransport(steps: [Self.refusal, .sse(Self.openAIAnswer)])
+        let generator = openAI(effort: "none", transport)
+        let input = request()
+        // Consume on a live task: proves the producer was cancelled, rather than a
+        // cancelled consumer simply ignoring a network request already in flight.
+        let stream = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return generator.generate(input)
+        }.value
+        var sawEvent = false
+        do {
+            for try await _ in stream { sawEvent = true }
+            Issue.record("Expected cancellation")
+        } catch { #expect((error as? LumiereError) == .cancelled) }
+        #expect(!sawEvent)
+        #expect(transport.recorded().isEmpty)
+    }
+
     @Test func openAICompatibleFallsFromNoneToLowToNothingAndRemembersIt() async throws {
         let transport = SequencedTransport(steps: [Self.refusal, Self.refusal, .sse(Self.openAIAnswer), .sse(Self.openAIAnswer)])
         let generator = openAI(effort: "none", transport)

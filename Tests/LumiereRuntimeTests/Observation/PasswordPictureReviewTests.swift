@@ -33,7 +33,7 @@ struct PasswordPictureReviewTests {
         let reader = FakeAccessibilityReader(snapshots: [Self.page()], frontmost: Self.safari)
         let generator = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-            router: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false), gate: FakeStepGate(),
+            router: TurnRouterEngine(generator: generator, plannerSpeculationEnabled: false).usingImmediateFixtureModelClock(), gate: FakeStepGate(),
             executor: FakeStepExecutor(), observer: Self.observer(reader) { reader.setSnapshots([Self.page()], frontmost: Self.vault) },
             voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()))
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript("Lumiere, organiza os próximos compromissos"))

@@ -14,9 +14,14 @@ struct LumiereObjectiveProgress {
         admission = 0; turn.clear(); scrolling = applied = blocked = incomplete = sealed = completed = false;
     }
 
-    std::uint64_t admitText() {
+    // Shares the monotonic namespace, but does not open an effect/progress admission.
+    // Generic accessible voice activation may display its own answer only.
+    std::uint64_t reserveReplyOnly() {
         invalidate();
-        if (issued != UINT64_MAX) admission = ++issued; // exhaustion fails closed
+        return issued == UINT64_MAX ? 0 : ++issued;
+    }
+    std::uint64_t admitText() {
+        admission = reserveReplyOnly(); // exhaustion fails closed
         return admission;
     }
 

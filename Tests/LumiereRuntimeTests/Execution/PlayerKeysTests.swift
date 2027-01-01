@@ -131,8 +131,10 @@ struct PlayerKeysRoutingTests {
             capabilities: [.textInput, .textGeneration, .streamingOutput],
             fallbackEvents: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))],
             canTurnThinkingOff: true)
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: Catalog()), decisionProvider: decider,
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: Catalog()), decisionProvider: decider,
                                       generator: writer, plannerSpeculationEnabled: false)
+        // This shared routing fixture uses only immediate fake model answers.
+        engine.textModelWaitClock = ManualWaitClock().waitClock
         let now = Date()
         var context = RouterSessionContext(sessionOpen: true, snapshotGeneration: 1)
         context.audioPlaying = playing

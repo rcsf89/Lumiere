@@ -443,10 +443,22 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
 
         var events: [RichGenerationEvent] = []
 
-        if let choices = json["choices"] as? [[String: Any]] {
+        if let rawChoices = json["choices"] {
+            // This wire path never requests n > 1. Treat an alternate/invalid choice as
+            // an incomplete attempt, even in plain-text mode: never splice two answers.
+            // An empty array is metadata only (usage, Azure annotations, or a no-op).
+            // It does not itself produce a delta, finish receipt or completed tool call.
+            guard let choices = rawChoices as? [[String: Any]], choices.count <= 1 else {
+                throw GenerationCutOff(cause: .ambiguousChoice)
+            }
             for choice in choices {
-                if includeToolCalls, (choices.count > 1 || (GeneratorSupport.intValue(choice["index"]) ?? 0) != 0) {
-                    throw GenerationCutOff() // This request asks for a single choice.
+                if let index = choice["index"] {
+                    // Singletons without an index remain compatible with local gateways;
+                    // a supplied index must be numeric zero, not a coerced bool or fraction.
+                    guard let n = index as? NSNumber, !["c", "B"].contains(String(cString: n.objCType)),
+                          n.compare(NSNumber(value: 0)) == .orderedSame else {
+                        throw GenerationCutOff(cause: .ambiguousChoice)
+                    }
                 }
                 if let delta = choice["delta"] as? [String: Any] {
                     if let content = delta["content"] as? String, !content.isEmpty {

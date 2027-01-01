@@ -114,6 +114,19 @@ enum ClaudeCodeSubscriptionSupport {
         }
     }
 
+    /// A failed probe is not proof that the person is signed out.
+    static func unconfirmedMessage(language: InterfaceLanguage = .current()) -> String {
+        switch language {
+        case .portuguese: "Não foi possível confirmar a sessão do Claude Code. Não foi enviado nenhum pedido de geração."
+        case .english: "The Claude Code sign-in could not be verified. No generation request was sent."
+        case .spanish: "No se pudo verificar la sesión de Claude Code. No se envió ninguna solicitud de generación."
+        case .french: "Impossible de vérifier la connexion à Claude Code. Aucune demande de génération n’a été envoyée."
+        case .german: "Die Anmeldung bei Claude Code konnte nicht bestätigt werden. Es wurde keine Generierungsanfrage gesendet."
+        case .japanese: "Claude Code のログイン状態を確認できませんでした。生成リクエストは送信していません。"
+        case .chinese: "无法确认 Claude Code 的登录状态。未发送生成请求。"
+        }
+    }
+
     static func report(_ entry: ConfiguredProvider, error: ClaudeCodeError) -> ProviderConnectionReport {
         #if os(Windows)
         let display = error.interfaceMessage()
@@ -132,6 +145,9 @@ enum ClaudeCodeSubscriptionSupport {
         switch await discovery.state() {
         case .notInstalled: return report(entry, error: .notInstalled)
         case .notSignedIn: return report(entry, error: .signInRequired)
+        case .unconfirmed:
+            return ProviderConnectionReport(providerID: entry.id, isSuccess: false, failure: .decoding,
+                messagePtBR: unconfirmedMessage())
         case .ready:
             return ProviderConnectionReport(
                 providerID: entry.id, isSuccess: true,
@@ -154,6 +170,8 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
         case notInstalled
         /// Installed, not signed in: tell the person to open Terminal and run `claude` once.
         case notSignedIn
+        /// The local command did not establish the login status.
+        case unconfirmed
         /// Ready to use.
         case ready
     }
@@ -190,6 +208,7 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
         switch await discovery.state() {
         case .notInstalled: return .notInstalled
         case .notSignedIn: return .notSignedIn
+        case .unconfirmed: return .unconfirmed
         case .ready: return .ready
         }
     }
@@ -223,6 +242,8 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
         case .riskNotAccepted: return ClaudeCodeError.riskNotAccepted.message(preferredLanguages: preferredLanguages)
         case .notInstalled: return ClaudeCodeError.notInstalled.message(preferredLanguages: preferredLanguages)
         case .notSignedIn: return ClaudeCodeError.signInRequired.message(preferredLanguages: preferredLanguages)
+        case .unconfirmed: return ClaudeCodeSubscriptionSupport.unconfirmedMessage(language:
+            preferredLanguages.first?.lowercased().hasPrefix("pt") == true ? .portuguese : .english)
         case .ready: return nil
         }
     }

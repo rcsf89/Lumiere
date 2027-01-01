@@ -9,6 +9,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <atomic>
+#include <new>
 
 namespace {
 
@@ -27,10 +29,31 @@ int64_t unixTimeMs() {
     return static_cast<int64_t>(ticks.QuadPart / 10000ULL);
 }
 
+// Even if Windows never returns from installation, repeated starts may not
+// create an unbounded queue of native workers. A refused start emits no input.
+constexpr unsigned kMaxPendingInstalls = 4;
+std::atomic<unsigned> g_pendingInstalls{0};
+
+bool reserveInstallSlot() {
+    unsigned used = g_pendingInstalls.load(std::memory_order_relaxed);
+    while (used < kMaxPendingInstalls) {
+        if (g_pendingInstalls.compare_exchange_weak(used, used + 1, std::memory_order_acq_rel)) return true;
+    }
+    return false;
+}
+
 struct HookWatcher {
     DWORD threadId = 0;
     HANDLE thread = nullptr;
     HANDLE readyEvent = nullptr;
+    HANDLE stopEvent = nullptr;
+    std::atomic<bool> installed{false};
+    // An unsuccessful startup never arms callbacks; a timed-out installer
+    // can return without joining a blocked OS call or retaining Swift state.
+    std::atomic<bool> armed{false};
+    std::atomic<bool> installSlot{true};
+    std::atomic<unsigned> owners{1}; // caller and, after launch, worker
+    bool escapeHeld = false; // hook thread only
     HHOOK keyboardHook = nullptr;
     HHOOK mouseHook = nullptr;
     uintptr_t agentTag = 0;
@@ -42,6 +65,19 @@ struct HookWatcher {
     LONG lastMoveY = 0;
     std::chrono::steady_clock::time_point lastMoveTime{};
 };
+
+void releaseInstallSlot(HookWatcher* w) {
+    if (w->installSlot.exchange(false)) g_pendingInstalls.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+void releaseWatcher(HookWatcher* w) {
+    if (w->owners.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    releaseInstallSlot(w); // event/thread allocation failure before worker startup
+    if (w->thread) CloseHandle(w->thread);
+    if (w->readyEvent) CloseHandle(w->readyEvent);
+    if (w->stopEvent) CloseHandle(w->stopEvent);
+    delete w;
+}
 
 thread_local HookWatcher* t_hookWatcher = nullptr;
 
@@ -58,10 +94,14 @@ bool mouseIsInjectedOrOurs(const MSLLHOOKSTRUCT* ms, uintptr_t agentTag) {
 
 LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     HookWatcher* watcher = t_hookWatcher;
-    if (nCode == HC_ACTION && watcher && watcher->callback) {
+    if (nCode == HC_ACTION && watcher && watcher->armed.load(std::memory_order_acquire) && watcher->callback) {
         const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
-        if (!keyboardIsInjectedOrOurs(kb, watcher->agentTag) &&
-            (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+        const bool trusted = !keyboardIsInjectedOrOurs(kb, watcher->agentTag);
+        if (trusted && kb->vkCode == VK_ESCAPE && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP))
+            watcher->escapeHeld = false;
+        if (trusted && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+            (kb->vkCode != VK_ESCAPE || !watcher->escapeHeld)) {
+            if (kb->vkCode == VK_ESCAPE) watcher->escapeHeld = true;
             POINT point{};
             GetCursorPos(&point);
             const int kind = kb->vkCode == VK_ESCAPE ? 0 : 3;
@@ -74,10 +114,14 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
 
 LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     HookWatcher* watcher = t_hookWatcher;
-    if (nCode == HC_ACTION && watcher && watcher->callback) {
+    if (nCode == HC_ACTION && watcher && watcher->armed.load(std::memory_order_acquire) && watcher->callback) {
         const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
         if (!mouseIsInjectedOrOurs(ms, watcher->agentTag)) {
-            if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN) {
+            if (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL) {
+                watcher->callback(4, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
+                                  unixTimeMs(), watcher->context);
+            } else if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN ||
+                       wParam == WM_MBUTTONDOWN || wParam == WM_XBUTTONDOWN) {
                 watcher->callback(2, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
                                   unixTimeMs(), watcher->context);
                 watcher->lastMoveTime = std::chrono::steady_clock::now();
@@ -120,18 +164,33 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
 
     watcher->keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
     watcher->mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
+    releaseInstallSlot(watcher);
+    const bool ready = watcher->keyboardHook && watcher->mouseHook;
+    watcher->installed.store(ready, std::memory_order_release);
     SetEvent(watcher->readyEvent);
 
-    MSG message;
-    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    // A stop event is observable even before the message queue exists.
+    // Recheck the event between messages; an input storm cannot starve stop.
+    if (ready) {
+        MSG message{};
+        bool quit = false;
+        while (!quit && MsgWaitForMultipleObjectsEx(1, &watcher->stopEvent, INFINITE,
+            QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1) {
+            while (WaitForSingleObject(watcher->stopEvent, 0) == WAIT_TIMEOUT &&
+                   PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) { quit = true; break; }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
     }
+    watcher->installed.store(false, std::memory_order_release);
     if (watcher->keyboardHook) UnhookWindowsHookEx(watcher->keyboardHook);
     if (watcher->mouseHook) UnhookWindowsHookEx(watcher->mouseHook);
     watcher->keyboardHook = nullptr;
     watcher->mouseHook = nullptr;
     t_hookWatcher = nullptr;
+    releaseWatcher(watcher);
     return 0;
 }
 
@@ -140,45 +199,47 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
 extern "C" {
 
 void* lumiere_win_hooks_start(uintptr_t agent_tag, lumiere_win_input_callback callback, void* context) {
-    try {
-        if (!callback) return nullptr;
-        auto* watcher = new HookWatcher();
-        watcher->agentTag = agent_tag;
-        watcher->callback = callback;
-        watcher->context = context;
-        watcher->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!watcher->readyEvent) {
-            delete watcher;
-            return nullptr;
-        }
+    if (!callback || !reserveInstallSlot()) return nullptr;
+    auto* watcher = new(std::nothrow) HookWatcher();
+    if (!watcher) { g_pendingInstalls.fetch_sub(1); return nullptr; }
+    watcher->agentTag = agent_tag;
+    watcher->callback = callback;
+    watcher->context = context;
+    watcher->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    watcher->stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (watcher->readyEvent && watcher->stopEvent) {
+        watcher->owners.fetch_add(1, std::memory_order_relaxed);
         watcher->thread = CreateThread(nullptr, 0, hookThreadProc, watcher, 0, &watcher->threadId);
-        if (!watcher->thread) {
-            CloseHandle(watcher->readyEvent);
-            delete watcher;
-            return nullptr;
+        if (!watcher->thread) releaseWatcher(watcher); // no worker took its reference
+        if (watcher->thread &&
+            WaitForSingleObject(watcher->readyEvent, 5000) == WAIT_OBJECT_0 &&
+            watcher->installed.load(std::memory_order_acquire)) {
+            watcher->armed.store(true, std::memory_order_release);
+            return watcher;
         }
-        WaitForSingleObject(watcher->readyEvent, 5000);
-        return watcher;
-    } catch (...) {
-        return nullptr;
     }
+    // No callback was permitted. The worker keeps its own native state until
+    // exit, even if it is still inside a slow hook installation.
+    if (watcher->stopEvent) SetEvent(watcher->stopEvent);
+    releaseWatcher(watcher);
+    return nullptr;
+}
+
+int lumiere_win_hooks_is_live(void* handle) {
+    auto* watcher = static_cast<HookWatcher*>(handle);
+    return watcher && watcher->installed.load(std::memory_order_acquire) &&
+           watcher->thread && WaitForSingleObject(watcher->thread, 0) == WAIT_TIMEOUT;
 }
 
 void lumiere_win_hooks_stop(void* handle) {
-    try {
-        HookWatcher* watcher = static_cast<HookWatcher*>(handle);
-        if (!watcher) return;
-        if (watcher->threadId != 0) {
-            PostThreadMessageW(watcher->threadId, WM_QUIT, 0, 0);
-        }
-        if (watcher->thread) {
-            WaitForSingleObject(watcher->thread, 5000);
-            CloseHandle(watcher->thread);
-        }
-        if (watcher->readyEvent) CloseHandle(watcher->readyEvent);
-        delete watcher;
-    } catch (...) {
-    }
+    auto* watcher = static_cast<HookWatcher*>(handle);
+    if (!watcher) return;
+    watcher->armed.store(false, std::memory_order_release);
+    if (watcher->stopEvent) SetEvent(watcher->stopEvent);
+    // Caller retires an installed watcher off its callback thread. No callback
+    // context/handles may be released while that thread can still use them.
+    if (watcher->thread) WaitForSingleObject(watcher->thread, INFINITE);
+    releaseWatcher(watcher);
 }
 
 } // extern "C"

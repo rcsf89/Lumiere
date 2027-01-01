@@ -19,6 +19,19 @@ struct RepeatedStepGuardTests {
             after: .init(action: last, scene: lastScene, changedScreen: changed, round: lastRound), round: 1, request: request)
     }
 
+    @Test func navigationRepeatUsesTheRealURLButItsNoteNeverEchoesIt() throws {
+        let first = Action.openURL(try #require(URL(string: "https://example.invalid/path?q=fixture-one")))
+        let second = Action.openURL(try #require(URL(string: "https://example.invalid/path?q=fixture-two")))
+        #expect(refuses(first, after: first))
+        #expect(!refuses(second, after: first))
+        for action in [first, second] {
+            let note = RepeatedStepGuard.note(for: action, request: "faz isso")
+            #expect(note.contains("open-url"))
+            #expect(!note.contains("example.invalid"))
+            #expect(!note.contains("fixture"))
+        }
+    }
+
     @Test func makingOpeningAndClosingOnce() {
         #expect(refuses(press("n"), after: press("n")))
         #expect(refuses(press("w"), after: press("w")))

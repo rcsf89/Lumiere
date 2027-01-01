@@ -67,49 +67,53 @@ public enum Addressing: Sendable {
         return false
     }
 
+    private static let leads: Set<String> = [
+        "por", "pode", "voce", "consegue", "rapido", "agora", "e", "please", "can", "now", "and"
+    ]
+
+    private static let pronouns: Set<String> = ["mim", "ele", "ela", "voce", "nos", "eles", "elas", "ti"]
+
+    private static let verbs: Set<String> = [
+        "abre", "abra", "abrir", "open", "fecha", "fechar", "close", "rola", "desce", "sobe",
+        "scroll", "scrowl", "clica", "clique", "click", "clik", "digita", "digite", "escreve",
+        "escreva", "type", "write", "pressiona", "aperta", "press", "salva", "imprime", "minimiza",
+        "maximiza", "minimize", "maximize", "seleciona", "select", "desfaz", "desfazer", "undo",
+        "refaz", "redo", "volta", "voltar", "avanca", "recarrega", "reload", "aumenta", "diminui",
+        "zoom", "pajina", "pagina", "go", "turn", "mute", "save", "print", "abaixa", "tira",
+        "forca", "cola", "copia", "manda", "lembra", "cria", "crie", "criar", "liga", "call", "send", "remind",
+        "create", "reinicia", "desliga", "ativa", "organiza", "resume", "conta", "arrasta", "procura",
+        "fala", "nao", "desfaiz", "repete", "outra", "de", "nova", "next", "previous", "proxima",
+        "again", "acha", "new", "vai", "ta", "fecha",
+        // Imperatives of multi-step tasks (search, play, go to a site, show).
+        "pesquisa", "pesquise", "busca", "busque", "procure", "toca", "toque", "coloca", "coloque",
+        "poe", "ponha", "bota", "entra", "acessa", "acesse", "mostra", "mostre", "search", "play",
+        "find", "show", "visit",
+        // Screen and media commands (full screen, play/pause, seek, leaving the media).
+        "enter", "exit", "skip", "jump", "pula", "pule", "sai", "saia", "pausa", "pause", "despausa", "unpause",
+        "continue", "continua",
+        // The other imperatives of scrolling ("Role a página para baixo", "desça", "suba"): a recognizer
+        // writes the formal form as often as "rola" (voice test, 21/12/2026: three scrolls set aside).
+        "role", "rolar", "desca", "descer", "suba", "subir"
+    ]
+
+    private static let bare: Set<String> = [
+        "de", "outra", "repete", "again", "nova", "next", "previous", "proxima", "zoom", "repeat", "new"
+    ]
+
     /// Whether the normalized (post-strip) utterance looks like a command
     /// for the agent (imperative verb first, or polite/request lead-ins).
     public static func isCommandShaped(words: [String]) -> Bool {
         guard let first = words.first else { return false }
-        let leads: Set<String> = [
-            "por", "pode", "voce", "consegue", "rapido", "agora", "e", "please", "can", "now", "and"
-        ]
         if leads.contains(first) { return true }
         // "para mim abre o Safari": preposition + pronoun + imperative verb
         // is a command in session (the stop guard already excludes it).
         if first == "para", words.count >= 3 {
-            let pronouns: Set<String> = ["mim", "ele", "ela", "voce", "nos", "eles", "elas", "ti"]
             if pronouns.contains(words[1]) { return true }
         }
-        let verbs: Set<String> = [
-            "abre", "abra", "abrir", "open", "fecha", "fechar", "close", "rola", "desce", "sobe",
-            "scroll", "scrowl", "clica", "clique", "click", "clik", "digita", "digite", "escreve",
-            "escreva", "type", "write", "pressiona", "aperta", "press", "salva", "imprime", "minimiza",
-            "maximiza", "minimize", "maximize", "seleciona", "select", "desfaz", "desfazer", "undo",
-            "refaz", "redo", "volta", "voltar", "avanca", "recarrega", "reload", "aumenta", "diminui",
-            "zoom", "pajina", "pagina", "go", "turn", "mute", "save", "print", "abaixa", "tira",
-            "forca", "cola", "copia", "manda", "lembra", "cria", "crie", "criar", "liga", "call", "send", "remind",
-            "create", "reinicia", "desliga", "ativa", "organiza", "resume", "conta", "arrasta", "procura",
-            "fala", "nao", "desfaiz", "repete", "outra", "de", "nova", "next", "previous", "proxima",
-            "again", "acha", "new", "vai", "ta", "fecha",
-            // Imperatives of multi-step tasks (search, play, go to a site, show).
-            "pesquisa", "pesquise", "busca", "busque", "procure", "toca", "toque", "coloca", "coloque",
-            "poe", "ponha", "bota", "entra", "acessa", "acesse", "mostra", "mostre", "search", "play",
-            "find", "show", "visit",
-            // Screen and media commands (full screen, play/pause, seek, leaving the media).
-            "enter", "exit", "skip", "jump", "pula", "pule", "sai", "saia", "pausa", "pause", "despausa", "unpause",
-            "continue", "continua",
-            // The other imperatives of scrolling ("Role a página para baixo", "desça", "suba"): a recognizer
-            // writes the formal form as often as "rola" (voice test, 21/12/2026: three scrolls set aside).
-            "role", "rolar", "desca", "descer", "suba", "subir"
-        ]
         if verbs.contains(first) { return true }
         // "take me to x.com": only that shape ("take a look at this" is conversation).
         if first == "take", words.count >= 3, words[1] == "me", words[2] == "to" { return true }
         // Bare navigation nouns / repeat tokens count as commands in session.
-        let bare: Set<String> = [
-            "de", "outra", "repete", "again", "nova", "next", "previous", "proxima", "zoom", "repeat", "new"
-        ]
         if bare.contains(first) { return true }
         return false
     }

@@ -182,8 +182,16 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
             state.recordFirstTokenIfNeeded()
             return .init(events: [.textDelta(delta)])
         case "response.completed":
-            if let model = response?["model"] as? String, !model.isEmpty { state.model = model }
-            let usage = response?["usage"] as? [String: Any]
+            // The documented terminal event carries the completed Response.
+            // Retain historical fixtures that omit status, but never invent
+            // success from a missing response or an explicit contradiction.
+            // https://developers.openai.com/api/reference/resources/responses/streaming-events
+            guard let response else { throw GenerationCutOff(cause: .malformedTerminal) }
+            if let status = response["status"], (status as? String) != "completed" {
+                throw GenerationCutOff(cause: .malformedTerminal)
+            }
+            if let model = response["model"] as? String, !model.isEmpty { state.model = model }
+            let usage = response["usage"] as? [String: Any]
             state.inputTokens = GeneratorSupport.intValue(usage?["input_tokens"])
             state.outputTokens = GeneratorSupport.intValue(usage?["output_tokens"])
             state.cachedInputTokens = GeneratorSupport.intValue((usage?["input_tokens_details"] as? [String: Any])?["cached_tokens"])

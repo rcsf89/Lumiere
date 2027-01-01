@@ -130,20 +130,56 @@ struct WindowsCaptureGateTests {
         #expect(throws: LumiereError.self) { try WindowsCaptureGate.masks(for: wrong, covering: obs) }
     }
 
+    @Test func embeddedOwnOrPasswordManagerSurfaceRefusesWholeWindow() throws {
+        var element = plain
+        element.id = ElementID(rawValue: "embedded")
+        for privateApp in [AppRef(name: "Lumiere", pid: 99), AppRef(bundleID: "com.1password.1password", name: "1Password", pid: 98)] {
+            element.app = privateApp
+            let tree = AccessibilitySnapshot(app: app, elements: [plain, element], capturedAt: Date())
+            #expect(throws: LumiereError.self) { try WindowsCaptureGate.masks(for: tree, covering: obs, ownProcessIDs: [99]) }
+        }
+    }
+
     @Test func missingAndChangedPasswordGeometryDropTheEntirePicture() throws {
         var field = ScreenElement(id: ElementID(rawValue: "password"), role: .textField,
                                   rawRole: "Edit", subrole: "AXSecureTextField")
         func boxes(_ field: ScreenElement) throws -> Set<Rect> {
-            try WindowsCaptureGate.masks(for: AccessibilitySnapshot(app: app, elements: [plain, field], capturedAt: Date()), covering: obs)
+            var tree = AccessibilitySnapshot(app: app, elements: [plain, field], capturedAt: Date())
+            tree.nativePrivacyMaskBounds = field.frame.map { [field.id: $0] } ?? [:]
+            return try WindowsCaptureGate.masks(for: tree, covering: obs)
         }
         #expect(throws: LumiereError.self) { try boxes(field) }
         field.frame = Rect(x: 150, y: 0, width: 4, height: 4)
         #expect(throws: LumiereError.self) { try boxes(field) }
         field.frame = Rect(x: -1, y: 0, width: 4, height: 4)
+        // The narrow action rect alone is never independent mask evidence.
+        #expect(throws: LumiereError.self) {
+            try WindowsCaptureGate.masks(for: AccessibilitySnapshot(app: app, elements: [plain, field], capturedAt: Date()), covering: obs)
+        }
         let before = try boxes(field)
         #expect(before == [Rect(x: 0, y: 0, width: 3, height: 4)])
         field.frame = Rect(x: 10, y: 10, width: 4, height: 4)
         #expect(throws: LumiereError.self) { try WindowsCaptureGate.requireMatchingMasks(before, boxes(field)) }
         try WindowsCaptureGate.requireMatchingMasks(before, before)
     }
+    @Test func changedWindowOrUnrepresentableSecureGeometryCannotYieldMaskedFrame() throws {
+        let field = ScreenElement(id: ElementID(rawValue: "password"), role: .textField,
+            rawRole: "Edit", subrole: "AXSecureTextField", frame: .init(x: -5.25,y: -3.75,width: 4.75,height: 3.125))
+        var tree = AccessibilitySnapshot(app: app, elements: [plain, field], capturedAt: Date())
+        tree.nativePrivacyMaskBounds = field.frame.map { [field.id: $0] } ?? [:]
+        let negative = WindowsWindowObservation(pid: app.pid, token: 9,
+            frame: Rect(x: -5,y: -4,width: 10,height: 8))
+        let mask = try WindowsCaptureGate.masks(for: tree, covering: negative)
+        #expect(mask.count == 1)
+        let fractional = WindowsWindowObservation(pid: app.pid, token: 9,
+            frame: Rect(x: -5.1,y: -4,width: 10,height: 8))
+        #expect(throws: LumiereError.self) { try WindowsCaptureGate.masks(for: tree, covering: fractional) }
+        let resized = WindowsWindowObservation(pid: app.pid, token: 9,
+            frame: Rect(x: -4,y: -4,width: 9,height: 8))
+        #expect(throws: LumiereError.self) {
+            let changed = try WindowsCaptureGate.masks(for: tree, covering: resized)
+            try WindowsCaptureGate.requireMatchingMasks(mask, changed)
+        }
+    }
+
 }

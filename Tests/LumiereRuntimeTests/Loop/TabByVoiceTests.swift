@@ -112,7 +112,23 @@ struct TabStripResolutionTests {
         #expect(resolve(named("youtube"), snapshot(elements)) == .needsPlanner)
         // A close is never guessed between two, even with one of them in front.
         elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
-        #expect(resolve(.closeTab(name: "youtube"), snapshot(elements)) == .needsPlanner)
+        #expect(resolve(.closeTab(name: "youtube"), snapshot(elements)) == .ambiguousTabClose(name: "youtube"))
+    }
+
+    @Test(arguments: ["close YouTube", "close the YouTube tab"])
+    func duplicateVisibleTabsCannotReachThePlannerOrDispatchAClose(_ request: String) async throws {
+        var elements = browserElements(selected: 1)
+        elements[2] = tab("t1", "YouTube", x: 0)
+        var screen = snapshot(elements)
+        screen.windowTitle = "YouTube - Browser"
+        let decision = try await TurnRouterEngine().route(
+            transcript: LoopTestFixtures.transcript(request), snapshot: screen, screenImage: nil,
+            context: RouterSessionContext(sessionOpen: true), speculated: nil)
+        guard case let .unableToDecide(message, _) = decision else {
+            Issue.record("Duplicate named tabs must produce a local refusal rather than an action or a plan.")
+            return
+        }
+        #expect(message == SpokenMessages.tabAmbiguous(name: "youtube", said: request))
     }
 
     @Test func aSiteThatNoTabHasOpensAndAnotherNameIsThePlanners() {

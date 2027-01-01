@@ -204,6 +204,75 @@ struct ScrollAreaChooserTests {
         #expect(S.choose(gone, keeping: first.anchor)?.area.id.rawValue == "message")
     }
 
+    private func boundChoice(_ elements: [ScreenElement], window: Int = 7,
+                             keeping: ScrollAnchor? = nil, pointer: Point? = nil) -> ScrollChoice? {
+        var snapshot = S.snapshot(elements)
+        snapshot.windowCaptureIdentity = WindowCaptureIdentity(pid: S.app.pid, token: window, frame: S.window.frame!)
+        return ScrollAreaChooser.choose(in: snapshot, surroundings: PointerSurroundings(pointer: pointer, screens: [S.screen]),
+                                        lastClick: nil, keeping: keeping, requireStablePanel: true)
+    }
+
+    @Test("A kept Windows panel survives focus change but never another panel or HWND")
+    func boundPanelDisappearance() throws {
+        let first = try #require(boundChoice(S.mail(listFocused: true), pointer: Point(x: 100, y: 300)))
+        #expect(first.anchor.stableID == ElementID(rawValue: "listScroll"))
+        #expect(boundChoice(S.mail(listFocused: false), keeping: first.anchor)?.area.id == first.area.id)
+        let gone = S.mail(listFocused: false).filter { !["listScroll", "list"].contains($0.id.rawValue) }
+        #expect(boundChoice(gone, keeping: first.anchor) == nil)
+        #expect(boundChoice(S.mail(listFocused: false), window: 8, keeping: first.anchor) == nil)
+        // The next deliberate, general scroll can choose a fresh area.
+        #expect(boundChoice(gone)?.area.id.rawValue == "message")
+        // A scope-less snapshot cannot inherit the prior protected panel.
+        #expect(S.choose(S.mail(listFocused: false), keeping: first.anchor) == nil)
+    }
+
+    @Test("Duplicate or fully covered kept panels do not create a wheel fallback")
+    func ambiguousBoundPanel() throws {
+        let first = try #require(boundChoice(S.mail(listFocused: true), pointer: Point(x: 100, y: 300)))
+        let duplicate = S.mail(listFocused: false) + [first.area]
+        #expect(boundChoice(duplicate, keeping: first.anchor) == nil)
+        #expect(boundChoice(S.mail(listFocused: true) + [first.area], pointer: Point(x: 100, y: 300)) == nil)
+        let overlappingPanel = S.element("overlap", "AXScrollArea", first.visible, in: "w")
+        #expect(boundChoice(S.mail(listFocused: false) + [overlappingPanel], keeping: first.anchor) == nil)
+    }
+
+    @Test("Geometric containment is not a request to scroll a panel")
+    func protectedTargetVisibility() {
+        let target = S.element("item", "AXButton", Rect(x: 400, y: 300, width: 80, height: 30), in: "message")
+        let away = S.element("away", "AXButton", Rect(x: 400, y: 900, width: 80, height: 30), in: "message")
+        let outside = S.element("outside", "AXButton", Rect(x: 400, y: 300, width: 80, height: 30), in: "w")
+        var snapshot = S.snapshot(S.mail(listFocused: false) + [target, away, outside])
+        snapshot.windowCaptureIdentity = WindowCaptureIdentity(pid: S.app.pid, token: 7, frame: S.window.frame!)
+        #expect(ScrollAreaChooser.scopedRevealVisibility(of: target.id, in: snapshot) == .alreadyInsideViewport)
+        #expect(ScrollAreaChooser.scopedRevealVisibility(of: away.id, in: snapshot) == .outsideViewport)
+        // Geometric coincidence alone establishes no common panel.
+        #expect(ScrollAreaChooser.scopedRevealVisibility(of: outside.id, in: snapshot) == .unavailable)
+        snapshot.elements.append(target)
+        #expect(ScrollAreaChooser.scopedRevealVisibility(of: target.id, in: snapshot) == .unavailable)
+    }
+
+    @Test("Retained panel movement is a deny-only check, not an unrelated tree change")
+    func boundPanelMovement() throws {
+        let first = try #require(boundChoice(S.mail(listFocused: true), pointer: Point(x: 100, y: 300)))
+        let row = S.element("row", "AXButton", Rect(x: 10, y: 200, width: 80, height: 25), in: "list")
+        let unrelated = S.element("other", "AXButton", Rect(x: 400, y: 300, width: 80, height: 25), in: "message")
+        var old = S.snapshot(S.mail(listFocused: true) + [row, unrelated])
+        old.windowCaptureIdentity = first.boundWindow
+        old.capturedAt = Date(timeIntervalSince1970: 1)
+        var new = old
+        new.capturedAt = Date(timeIntervalSince1970: 2)
+        let index = try #require(new.elements.firstIndex(where: { $0.id == row.id }))
+        new.elements[index].frame = Rect(x: 10, y: 175, width: 80, height: 25)
+        #expect(ScrollAreaChooser.observedVerticalMovement(first.anchor, before: old, after: new, dy: -100))
+        #expect(!ScrollAreaChooser.observedVerticalMovement(first.anchor, before: old, after: new, dy: 100))
+        new.elements[index] = row
+        let otherIndex = try #require(new.elements.firstIndex(where: { $0.id == unrelated.id }))
+        new.elements[otherIndex].frame = Rect(x: 400, y: 270, width: 80, height: 25)
+        #expect(!ScrollAreaChooser.observedVerticalMovement(first.anchor, before: old, after: new, dy: -100))
+        new.windowCaptureIdentity = nil
+        #expect(!ScrollAreaChooser.observedVerticalMovement(first.anchor, before: old, after: new, dy: -100))
+    }
+
     /// Ten times the elements cost about ten times the time, and one choice costs about as much as a few plain
     /// passes over the same elements. Both are told against work timed on the same core in the same rounds, so a
     /// slower machine moves both sides alike. (On a fast Mac: under 1 ms with 300 elements, under 5 ms with 3 000.)
@@ -214,12 +283,19 @@ struct ScrollAreaChooserTests {
         let choose: @Sendable (AccessibilitySnapshot) -> Void = {
             _ = ScrollAreaChooser.choose(in: $0, surroundings: surroundings, lastClick: nil, keeping: nil)
         }
+        // The 300-element choice is so short that timer resolution and cache luck in a
+        // single run make the growth denominator noisy (a lucky-fast small run inflates
+        // the ratio past the limit on loaded machines). Time ten small choices as one
+        // workload - same total elements as one large choice - and scale back, so both
+        // sides of the ratio are measured over comparable durations. The limit is the
+        // same 20x for 10x the elements; only the measurement is steadier.
+        let smallRepeats = 10
         let times = await fastestThreadCPUTimes(rounds: 15, [
-            { choose(small) }, { choose(large) }, { Self.plainPass(large) },
+            { for _ in 0..<smallRepeats { choose(small) } }, { choose(large) }, { Self.plainPass(large) },
         ])
-        let growth = times[1] / times[0], passes = times[1] / times[2]
-        print("scroll-choice 300=\(times[0]) 3000=\(times[1]) growth=\(growth) passes=\(passes)")
-        #expect(growth < 20, "300: \(times[0]), 3 000: \(times[1])")
+        let growth = Double(smallRepeats) * (times[1] / times[0]), passes = times[1] / times[2]
+        print("scroll-choice 300x\(smallRepeats)=\(times[0]) 3000=\(times[1]) growth=\(growth) passes=\(passes)")
+        #expect(growth < 20, "300x\(smallRepeats): \(times[0]), 3 000: \(times[1])")
         #expect(passes < 4, "3 000: \(times[1]), one plain pass: \(times[2])")
     }
 

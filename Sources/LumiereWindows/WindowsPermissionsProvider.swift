@@ -60,8 +60,10 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
 
     /// The CapabilityAccessManager consent store records "Deny" for a
     /// blocked microphone; an absent value means consent was never asked.
-    private func microphoneConsentDenied() -> Bool {
+    func microphoneConsentDenied() -> Bool {
         for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            if let desktop = consentStoreValue(root: root, name: "microphone\\NonPackaged", valueName: "Value"),
+               desktop.caseInsensitiveCompare("Deny") == .orderedSame { return true }
             if let value = consentStoreValue(root: root, name: "microphone", valueName: "Value"),
                value.caseInsensitiveCompare("Deny") == .orderedSame {
                 return true
